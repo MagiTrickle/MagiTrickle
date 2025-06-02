@@ -46,7 +46,8 @@ endif
 GO_FLAGS := \
 	$(if $(GOOS),GOOS="$(GOOS)") \
 	$(if $(GOARCH),GOARCH="$(GOARCH)") \
-	$(if $(GOMIPS),GOMIPS="$(GOMIPS)")
+	$(if $(GOMIPS),GOMIPS="$(GOMIPS)") \
+	$(if $(GOARM),GOARM="$(GOARM)")
 GO_PARAMS = -v -trimpath -ldflags="-X 'magitrickle/constant.Version=$(PKG_VERSION)' -w -s" $(if $(GO_TAGS),-tags "$(GO_TAGS)")
 
 all: clear build package
