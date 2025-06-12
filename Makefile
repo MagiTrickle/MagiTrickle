@@ -11,7 +11,7 @@ ifeq ($(strip $(PKG_VERSION)),)
 	TAG := $(shell git describe --tags --abbrev=0 2> /dev/null)
 	COMMITS_SINCE_TAG := $(shell [ -n "$(TAG)" ] && git rev-list $(TAG)..HEAD --count 2>/dev/null || echo 0)
 	ifneq ($(or $(COMMITS_SINCE_TAG),$(if $(TAG),,1)),0)
-		PKG_VERSION_PRERELEASE := $(shell v=$(PKG_VERSION); echo $${v%.*}.$$(( $${v##*.} + 1 )) )
+		PKG_VERSION_PRERELEASE := $(shell echo $(PKG_VERSION) | awk -F. '{printf "%d.%d", $$1, $$2+1}')
 		PRERELEASE_DATE := $(shell date +%Y%m%d%H%M%S)
 		COMMIT := $(shell git rev-parse --short HEAD)
 
@@ -41,6 +41,20 @@ ifeq ($(PLATFORM),entware)
 	ifeq ($(filter %_kn,$(TARGET)),$(TARGET))
 		GO_TAGS += entware_kn
 	endif
+
+	PKG_DEPENDS := libc, iptables, socat
+else ifeq ($(PLATFORM),openwrt)
+	BIN_DIR := $(DATA_DIR)/usr/bin
+	ETC_DIR := $(DATA_DIR)/etc
+	USRSHARE_DIR := $(DATA_DIR)/usr/share
+	VARLIB_DIR := $(DATA_DIR)/var/lib
+
+	GO_TAGS += openwrt
+
+	# В OpenWrt iptables-nft или iptables-legacy может отличаться
+	PKG_DEPENDS := libc, iptables, ip-full, kmod-ipt-nat, ca-bundle
+else
+$(error PLATFORM must be either 'entware' or 'openwrt')
 endif
 
 GO_FLAGS := \
@@ -87,12 +101,19 @@ package:
 	echo 'Description: $(PKG_DESCRIPTION)' >> $(BUILD_DIR)/control/control
 	echo 'Section: net' >> $(BUILD_DIR)/control/control
 	echo 'Priority: optional' >> $(BUILD_DIR)/control/control
-	echo 'Depends: libc, iptables, socat' >> $(BUILD_DIR)/control/control
+	echo 'Depends: $(PKG_DEPENDS)' >> $(BUILD_DIR)/control/control
 
 
 	$(call _copy_files,./files/common)
-	$(if $(filter entware,$(PLATFORM)), $(call _copy_files,./files/entware))
-	$(if $(filter entware,$(PLATFORM)), $(if $(filter %_kn,$(TARGET)),$(call _copy_files,./files/entware_kn)))
+ifeq ($(PLATFORM),entware)
+	$(call _copy_files,./files/entware)
+	ifneq (,$(filter %_kn,$(TARGET)))
+		$(call _copy_files,./files/entware_kn)
+	endif
+endif
+ifeq ($(PLATFORM),openwrt)
+	$(call _copy_files,./files/openwrt)
+endif
 
 	tar -C "$(BUILD_DIR)/control" -czvf "$(BUILD_DIR)/control.tar.gz" --owner=0 --group=0 .
 	tar -C "$(BUILD_DIR)/data" -czvf "$(BUILD_DIR)/data.tar.gz" --owner=0 --group=0 .

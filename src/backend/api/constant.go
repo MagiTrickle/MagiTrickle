@@ -1,5 +1,3 @@
 package api
 
-const (
-	SocketPath = "/opt/var/run/magitrickle.sock"
-)
+var SocketPath = "/var/run/magitrickle.sock"
