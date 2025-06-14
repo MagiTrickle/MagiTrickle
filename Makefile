@@ -50,9 +50,7 @@ else ifeq ($(PLATFORM),openwrt)
 	VARLIB_DIR := $(DATA_DIR)/var/lib
 
 	GO_TAGS += openwrt
-
-	# В OpenWrt iptables-nft или iptables-legacy может отличаться
-	PKG_DEPENDS := libc, iptables, ip-full, kmod-ipt-nat, ca-bundle
+	PKG_DEPENDS := libc, ipset, kmod-nfnetlink, kmod-ipt-ipset, kmod-ipt-nat, kmod-ipt-conntrack-extra, iptables-mod-conntrack-extra, kmod-ipt-ipset, kmod-ipt-conntrack, iptables-nft, ip6tables-nft, ip-full, ca-bundle
 else
 $(error PLATFORM must be either 'entware' or 'openwrt')
 endif
