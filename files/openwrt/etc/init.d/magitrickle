@@ -17,6 +17,5 @@ start_service() {
 }
 
 stop_service() {
-	# procd автоматически завершает процессы
 	return 0
 }

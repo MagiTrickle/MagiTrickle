@@ -11,7 +11,7 @@ ifeq ($(strip $(PKG_VERSION)),)
 	TAG := $(shell git describe --tags --abbrev=0 2> /dev/null)
 	COMMITS_SINCE_TAG := $(shell [ -n "$(TAG)" ] && git rev-list $(TAG)..HEAD --count 2>/dev/null || echo 0)
 	ifneq ($(or $(COMMITS_SINCE_TAG),$(if $(TAG),,1)),0)
-		PKG_VERSION_PRERELEASE := $(shell echo $(PKG_VERSION) | awk -F. '{printf "%d.%d", $$1, $$2+1}')
+		PKG_VERSION_PRERELEASE := $(shell v=$(PKG_VERSION); echo $${v%.*}.$$(( $${v##*.} + 1 )) )
 		PRERELEASE_DATE := $(shell date +%Y%m%d%H%M%S)
 		COMMIT := $(shell git rev-parse --short HEAD)
 
