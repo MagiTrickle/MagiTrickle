@@ -33,6 +33,27 @@ build_keenetic:
       - PLATFORM: entware
         TARGET: aarch64-3.10_kn
         GOARCH: arm64
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(develop|main)$/'
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_MERGE_REQUEST_ID'
+      when: manual
+      allow_failure: true
+  before_script:
+    - wget https://dl-cdn.alpinelinux.org/alpine/v3.21/community/x86_64/upx-4.2.4-r0.apk
+    - apk add nodejs npm git make upx-4.2.4-r0.apk fakeroot tar
+  script:
+    - PLATFORM="${PLATFORM}" TARGET="${TARGET}" GOOS="${GOOS}" GOARCH="${GOARCH}" GOMIPS="${GOMIPS}" GO_TAGS="${GO_TAGS}" make
+  artifacts:
+    paths:
+      - .build/*.ipk
+    expire_in: 1 week
+
+build_openwrt:
+  stage: build
+  image: golang:alpine
+  parallel:
+    matrix:
       - PLATFORM: openwrt
         TARGET: aarch64_cortex-a53
         GOARCH: arm64
@@ -54,7 +75,7 @@ build_keenetic:
 
 upload:
   stage: release
-  needs: ["build_keenetic"]
+  needs: ["build_keenetic", "build_openwrt"]
   image: curlimages/curl:latest
   rules:
     - if: '$CI_COMMIT_TAG'
