@@ -1,8 +1,7 @@
 //go:build entware
 
-// socket_entware.go
 package api
 
-func init() {
+const (
 	SocketPath = "/opt/var/run/magitrickle.sock"
-}
+)
