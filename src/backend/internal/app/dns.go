@@ -155,7 +155,15 @@ func (a *App) processARecord(aRecord dns.A, clientAddr net.Addr, network *string
 					continue
 				}
 				// TODO: Check already existed
-				subnet := netfilterHelper.IPv4Subnet{Address: [4]byte(aRecord.A)}
+				ip4 := aRecord.A.To4()
+				if ip4 == nil {
+					log.Warn().
+						Str("name", aRecord.Hdr.Name).
+						Msg("non-IPv4 A record, skipping")
+					break Rule
+				}
+
+				subnet := netfilterHelper.IPv4Subnet{Address: [4]byte{ip4[0], ip4[1], ip4[2], ip4[3]}}
 				if err := group.AddIPv4Subnet(subnet, &ttlDuration); err != nil {
 					log.Error().
 						Str("subnet", subnet.String()).
