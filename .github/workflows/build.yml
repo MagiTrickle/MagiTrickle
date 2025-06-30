@@ -2,8 +2,6 @@ name: Build and Package OPKG
 
 on:
   push:
-    branches-ignore:
-      - 'refs/tags/*'
     paths-ignore:
       - '**.md'
       - '.github/**'
