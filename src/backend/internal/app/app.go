@@ -1,9 +1,13 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"slices"
 	"sync/atomic"
 
@@ -141,25 +145,87 @@ func (a *App) RemoveGroupByIndex(idx int) {
 	a.groups = append(a.groups[:idx], a.groups[idx+1:]...)
 }
 
-// ListInterfaces возвращает список сетевых интерфейсов, удовлетворяющих заданным критериям
-func (a *App) ListInterfaces() ([]net.Interface, error) {
-	interfaces, err := net.Interfaces()
+// keeneticNames запрашивает у NDMS RCI соответствие <system-name → friendly-name>
+func keeneticNames() (map[string]string, error) {
+	const rciBase = "http://127.0.0.1:79"
+	client := &http.Client{}
+
+	// 1. получаем список интерфейсов
+	resp, err := client.Get(rciBase + "/rci/show/interface")
 	if err != nil {
-		return nil, fmt.Errorf("failed to get interfaces: %w", err)
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var list map[string]json.RawMessage
+	if err = json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return nil, fmt.Errorf("decode interface list: %w", err)
 	}
 
-	if a.config.ShowAllInterfaces {
-		return interfaces, nil
-	}
+	result := make(map[string]string, len(list))
 
-	var filteredInterfaces []net.Interface
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagPointToPoint == 0 || slices.Contains(constant.IgnoredInterfaces, iface.Name) {
+	for id, raw := range list {
+		var meta struct {
+			Description   string `json:"description"`
+			InterfaceName string `json:"interface-name"`
+		}
+		_ = json.Unmarshal(raw, &meta)
+
+		url := fmt.Sprintf("%s/rci/show/interface/system-name?name=%s",
+			rciBase, url.QueryEscape(id))
+
+		r2, err := client.Get(url)
+		if err != nil || r2.StatusCode != http.StatusOK {
+			if r2 != nil {
+				r2.Body.Close()
+			}
 			continue
 		}
-		filteredInterfaces = append(filteredInterfaces, iface)
+		body, _ := io.ReadAll(r2.Body)
+		r2.Body.Close()
+
+		var sysName string
+		if err = json.Unmarshal(body, &sysName); err != nil || sysName == "" {
+			continue
+		}
+
+		friendly := meta.Description
+		if friendly == "" {
+			friendly = meta.InterfaceName
+		}
+		if friendly == "" {
+			friendly = id
+		}
+		result[sysName] = friendly
 	}
-	return filteredInterfaces, nil
+	return result, nil
+}
+
+// ListInterfaces возвращает список сетевых интерфейсов. Если удаётся обратиться к RCI Keenetic — заменяем системные имена на дружественные.
+func (a *App) ListInterfaces() ([]net.Interface, map[string]string, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get interfaces: %w", err)
+	}
+
+	friendlyNames := map[string]string{}
+	if m, err := keeneticNames(); err == nil {
+		friendlyNames = m
+	}
+
+	if !a.config.ShowAllInterfaces {
+		var tmp []net.Interface
+		for _, iface := range interfaces {
+			if iface.Flags&net.FlagPointToPoint == 0 ||
+				slices.Contains(constant.IgnoredInterfaces, iface.Name) {
+				continue
+			}
+			tmp = append(tmp, iface)
+		}
+		interfaces = tmp
+	}
+
+	return interfaces, friendlyNames, nil
 }
 
 // DnsOverrider возвращает dnsOverrider

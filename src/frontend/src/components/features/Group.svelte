@@ -86,7 +86,10 @@
       </div>
       <div class="group-actions">
         <Select
-          options={INTERFACES.map((item) => ({ value: item, label: item }))}
+          options={INTERFACES.map((item) => ({
+            value: item.id,
+            label: item.friendlyId || item.id,
+          }))}
           bind:selected={group.interface}
         />
 

@@ -66,16 +66,21 @@ func (h *Handler) NetfilterDHook(w http.ResponseWriter, r *http.Request) {
 //	@Failure		500		{object}	types.ErrorRes
 //	@Router			/api/v1/system/interfaces [get]
 func (h *Handler) ListInterfaces(w http.ResponseWriter, r *http.Request) {
-	interfaces, err := h.app.ListInterfaces()
+	interfaces, friendlyMap, err := h.app.ListInterfaces()
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, fmt.Errorf("failed to get interfaces: %w", err).Error())
+		WriteError(w, http.StatusInternalServerError,
+			fmt.Errorf("failed to get interfaces: %w", err).Error())
 		return
 	}
-	res := make([]types.InterfaceRes, len(interfaces)+1)
-	res[0] = types.InterfaceRes{ID: "blackhole"}
-	for i, iface := range interfaces {
-		res[i+1] = types.InterfaceRes{ID: iface.Name}
+
+	res := []types.InterfaceRes{{ID: "blackhole"}}
+	for _, iface := range interfaces {
+		res = append(res, types.InterfaceRes{
+			ID:         iface.Name,
+			FriendlyID: friendlyMap[iface.Name],
+		})
 	}
+
 	WriteJson(w, http.StatusOK, types.InterfacesRes{Interfaces: res})
 }
 
