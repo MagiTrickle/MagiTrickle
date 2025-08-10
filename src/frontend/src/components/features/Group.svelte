@@ -88,7 +88,12 @@
         <label class="group-color" style="background: {group.color}">
           <input type="color" bind:value={group.color} />
         </label>
-        <input type="text" placeholder={t("group name...")} class="group-name" bind:value={group.name} />
+        <input
+          type="text"
+          placeholder={t("group name...")}
+          class="group-name"
+          bind:value={group.name}
+        />
       </div>
       <div class="group-actions">
         <Select

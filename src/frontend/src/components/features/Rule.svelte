@@ -54,6 +54,7 @@
     group_id: string;
     rule_index: number;
     group_index: number;
+    name?: string;
   };
 
   function handlerDrop(source: DnDTransferData, target: DnDTransferData) {
@@ -69,47 +70,64 @@
     );
   }
 
-  function onFocusInput(event: FocusEvent) {
-    const target = event.target as HTMLElement;
-    if (!target) return;
-    target.closest(".rule")?.setAttribute("draggable", "false");
-  }
+  function createRuleDragPreview(rowEl: HTMLElement, title: string) {
+    const badge = document.createElement("div");
+    badge.style.cssText =
+      "position:fixed;top:-1000px;left:-1000px;pointer-events:none;z-index:2147483647;transform:translateZ(0);font:600 13px/1.2 var(--font, -apple-system, system-ui, Segoe UI, Roboto, sans-serif);color:var(--text,#e5e7eb);";
+    const inner = document.createElement("div");
+    inner.style.cssText =
+      "display:flex;align-items:center;gap:.5rem;padding:.35rem .6rem;border-radius:.6rem;background:var(--bg-light,rgba(30,30,36,.92));border:1px solid var(--bg-light-extra,rgba(255,255,255,.12));box-shadow:0 6px 18px rgba(0,0,0,.35);backdrop-filter:saturate(120%) blur(6px);";
 
-  function onBlurInput(event: FocusEvent) {
-    const target = event.target as HTMLElement;
-    if (!target) return;
-    target.closest(".rule")?.setAttribute("draggable", "true");
+    const gripClone = rowEl.querySelector(".grip")?.cloneNode(true) as HTMLElement | null;
+    if (gripClone) {
+      gripClone.style.cssText += "opacity:.85;display:flex;align-items:center;";
+      inner.appendChild(gripClone);
+    } else {
+      const dots = document.createElement("span");
+      dots.textContent = "⋮⋮";
+      (dots.style as any).letterSpacing = "2px";
+      dots.style.opacity = "0.85";
+      inner.appendChild(dots);
+    }
+
+    const label = document.createElement("span");
+    label.textContent = title || "rule";
+    label.style.cssText =
+      "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+    inner.appendChild(label);
+
+    badge.appendChild(inner);
+    document.body.appendChild(badge);
+    return badge;
   }
 </script>
 
 <div
-  class="container rule"
+  class="container rule no-native-dnd"
   data-index={rule_index}
   data-group-index={group_index}
   data-uuid={rule_id}
   data-group-uuid={group_id}
   {...rest}
   use:draggable={{
-    data: { rule_id, rule_index, group_id, group_index },
+    data: { rule_id, rule_index, group_id, group_index, name: rule.name } as DnDTransferData,
     scope: "rule",
     onDrop: handlerDrop,
+    handle: ".grip",
+    effects: { effectAllowed: "move", dropEffect: "move" },
+    dragImage: (node) => createRuleDragPreview(node as HTMLElement, rule.name),
   }}
   use:droppable={{
-    data: { rule_id, rule_index, group_id, group_index },
+    data: { rule_id, rule_index, group_id, group_index } as DnDTransferData,
     scope: "rule",
+    canDrop: (src, tgt) => !(src.rule_id === tgt.rule_id && src.group_id === tgt.group_id),
+    dropEffect: "move",
   }}
 >
   <div class="grip" data-index={rule_index} data-group-index={group_index}><Grip /></div>
   <div class="name">
     <div class="label">{t("Name")}</div>
-    <input
-      type="text"
-      placeholder={t("rule name...")}
-      class="table-input"
-      bind:value={rule.name}
-      onfocus={onFocusInput}
-      onblur={onBlurInput}
-    />
+    <input type="text" placeholder={t("rule name...")} class="table-input" bind:value={rule.name} />
   </div>
   <div class="type">
     <div class="label">{t("Type")}</div>
@@ -125,8 +143,6 @@
       bind:this={input}
       oninput={patternValidation}
       onfocusout={patternValidation}
-      onfocus={onFocusInput}
-      onblur={onBlurInput}
     />
   </div>
   <div class="actions">
@@ -156,26 +172,24 @@
 
   .rule:global(.dragover) {
     outline: 1px solid var(--accent);
-    box-shadow: inset 0 0 5px 0 var(--accent);
+    box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 50%, transparent);
+    border-radius: 10px;
   }
 
   .table-input {
-    & {
-      border: none;
-      background-color: transparent;
-      font-size: 1rem;
-      font-family: var(--font);
-      color: var(--text);
-      top: 0.1rem;
-      border-bottom: 1px solid transparent;
-      width: 100%;
-      position: relative;
-    }
-
-    &:focus-visible {
-      outline: none;
-      border-bottom: 1px solid var(--accent);
-    }
+    border: none;
+    background-color: transparent;
+    font-size: 1rem;
+    font-family: var(--font);
+    color: var(--text);
+    top: 0.1rem;
+    border-bottom: 1px solid transparent;
+    width: 100%;
+    position: relative;
+  }
+  .table-input:focus-visible {
+    outline: none;
+    border-bottom: 1px solid var(--accent);
   }
 
   .name,
@@ -195,20 +209,20 @@
   }
 
   .grip {
-    & {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: grab;
-      color: var(--text-2);
-      position: relative;
-      top: -0.05rem;
-      left: 0.1rem;
-    }
-
-    &:hover {
-      color: var(--text);
-    }
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    color: var(--text-2);
+    position: relative;
+    top: -0.05rem;
+    left: 0.1rem;
+    -webkit-user-drag: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .grip:hover {
+    color: var(--text);
   }
 
   :global(.pattern-input.invalid),
@@ -223,6 +237,19 @@
     text-align: right;
     padding-right: 0.2rem;
     display: none;
+  }
+
+  :global(html.dnd-possible),
+  :global(html.dnd-possible *) {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  :global(html.dnd-dragging),
+  :global(html.dnd-dragging *) {
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grabbing !important;
   }
 
   @media (max-width: 700px) {
