@@ -16,9 +16,6 @@
     MoveUp,
     MoveDown,
     Dots,
-    Check,
-    ToggleLeft,
-    ToggleRight,
     ImportList,
   } from "../common/icons";
   import Switch from "../common/Switch.svelte";
@@ -101,10 +98,11 @@
           bind:selected={group.interface}
         />
 
+        <Tooltip value={t(group.enable ? "Disable Group" : "Enable Group")}>
+          <Switch class="enable-group" bind:checked={group.enable} />
+        </Tooltip>
+
         {#if is_desktop}
-          <Tooltip value={t(group.enable ? "Disable Group" : "Enable Group")}>
-            <Switch class="enable-group" bind:checked={group.enable} />
-          </Tooltip>
           <Tooltip value={t("Delete Group")}>
             <Button small onclick={() => deleteGroup(group_index)}>
               <Delete size={20} />
@@ -146,29 +144,12 @@
               <Dots size={20} />
             {/snippet}
             {#snippet item1()}
-              <Button general onclick={() => (group.enable = !group.enable)}>
-                <div class="dd-icon">
-                  {#if group.enable}
-                    <ToggleRight size={20} />
-                  {:else}
-                    <ToggleLeft size={20} />
-                  {/if}
-                </div>
-                <div class="dd-label">{t(group.enable ? "Disable Group" : "Enable Group")}</div>
-                <div class="dd-check">
-                  {#if group.enable}
-                    <Check size={16} />
-                  {/if}
-                </div>
-              </Button>
-            {/snippet}
-            {#snippet item2()}
               <Button general onclick={() => deleteGroup(group_index)}>
                 <div class="dd-icon"><Delete size={20} /></div>
                 <div class="dd-label">{t("Delete Group")}</div>
               </Button>
             {/snippet}
-            {#snippet item3()}
+            {#snippet item2()}
               <Button
                 general
                 onclick={() => {
@@ -180,19 +161,19 @@
                 <div class="dd-label">{t("Add Rule")}</div>
               </Button>
             {/snippet}
-            {#snippet item4()}
+            {#snippet item3()}
               <Button general onclick={() => dispatch("importRules")}>
                 <div class="dd-icon"><ImportList size={20} /></div>
                 <div class="dd-label">{t("Import Rule List")}</div>
               </Button>
             {/snippet}
-            {#snippet item5()}
+            {#snippet item4()}
               <Button general inactive={group_index === 0} onclick={() => groupMoveUp(group_index)}>
                 <div class="dd-icon"><MoveUp size={20} /></div>
                 <div class="dd-label">{t("Move Up")}</div>
               </Button>
             {/snippet}
-            {#snippet item6()}
+            {#snippet item5()}
               <Button
                 general
                 inactive={group_index === total_groups - 1}
@@ -334,7 +315,6 @@
       justify-content: center;
       gap: 0.2rem;
     }
-
     &:global([data-switch-root]) {
       margin: 0 0.3rem;
     }
@@ -431,15 +411,19 @@
 
     .group-actions {
       width: calc(100% - 2rem);
-      justify-content: end;
+      justify-content: stretch;
+      gap: 0.25rem;
       margin-left: 2rem;
     }
 
     :global(.group-actions > *:nth-child(1)) {
       margin-right: auto;
       width: 150px;
+      min-width: 140px;
+      flex: 1 1 auto;
     }
-    :global(.group-actions > *:nth-child(2)) {
+
+    :global(.group-actions > *:nth-child(3)) {
       margin-left: auto;
     }
 
