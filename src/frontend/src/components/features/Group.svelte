@@ -5,7 +5,7 @@
   import { createEventDispatcher } from "svelte";
 
   import { type Group, type Rule } from "../../types";
-  import { droppable } from "../actions/dnd";
+  import { droppable, draggable } from "../actions/dnd";
   import { defaultRule } from "../../utils/defaults";
   import { INTERFACES } from "../../data/interfaces.svelte";
   import {
@@ -13,10 +13,9 @@
     Add,
     GroupExpand,
     GroupCollapse,
-    MoveUp,
-    MoveDown,
     Dots,
     ImportList,
+    Grip,
   } from "../common/icons";
   import Switch from "../common/Switch.svelte";
   import Tooltip from "../common/Tooltip.svelte";
@@ -41,8 +40,6 @@
       to_group_index: number,
       to_rule_index: number,
     ) => void;
-    groupMoveUp: (group_index: number) => void;
-    groupMoveDown: (group_index: number) => void;
     loadMore: (group_index: number) => Promise<void>;
     [key: string]: any;
   };
@@ -57,8 +54,6 @@
     addRuleToGroup,
     deleteRuleFromGroup,
     changeRuleIndex,
-    groupMoveUp,
-    groupMoveDown,
     loadMore,
     ...rest
   }: Props = $props();
@@ -67,11 +62,95 @@
 
   let client_width = $state<number>(Infinity);
   let is_desktop = $derived(client_width > 668);
+
+  type GroupDnD = {
+    group_id: string;
+    group_index: number;
+    name: string;
+    color: string;
+    count: number;
+  };
+
+  function handleGroupDrop(source: GroupDnD, target: GroupDnD) {
+    window.dispatchEvent(
+      new CustomEvent("group_drop", {
+        detail: {
+          from_index: source.group_index,
+          to_index: target.group_index,
+        },
+      }),
+    );
+  }
+
+  function createGroupDragPreview(headerEl: HTMLElement, name: string, color: string, count: number) {
+    const badge = document.createElement("div");
+    badge.style.cssText =
+      "position:fixed;top:-1000px;left:-1000px;pointer-events:none;z-index:2147483647;transform:translateZ(0);font:600 13px/1.2 var(--font, -apple-system, system-ui, Segoe UI, Roboto, sans-serif);color:var(--text,#e5e7eb);";
+
+    const inner = document.createElement("div");
+    inner.style.cssText =
+      "display:flex;align-items:center;gap:.55rem;padding:.42rem .7rem;border-radius:.7rem;background:var(--bg-light,rgba(30,30,36,.92));border:1px solid var(--bg-light-extra,rgba(255,255,255,.12));box-shadow:0 6px 18px rgba(0,0,0,.35);backdrop-filter:saturate(120%) blur(6px);";
+
+    const colorBadge = document.createElement("span");
+    colorBadge.style.cssText =
+      "display:inline-block;width:10px;height:10px;border-radius:999px;box-shadow:0 0 0 1px rgba(255,255,255,.25) inset;";
+    colorBadge.style.background = color || "#888";
+    inner.appendChild(colorBadge);
+
+    const title = document.createElement("span");
+    title.textContent = name || "group";
+    title.style.cssText = "max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+    inner.appendChild(title);
+
+    const cnt = document.createElement("span");
+    cnt.textContent = `• ${count}`;
+    cnt.style.opacity = "0.8";
+    inner.appendChild(cnt);
+
+    const gripClone = headerEl.querySelector(".group-grip")?.cloneNode(true) as HTMLElement | null;
+    if (gripClone) {
+      gripClone.style.cssText += "opacity:.9;display:flex;align-items:center;margin-left:.25rem;";
+      inner.appendChild(gripClone);
+    }
+
+    badge.appendChild(inner);
+    document.body.appendChild(badge);
+    return badge;
+  }
 </script>
 
 <svelte:window bind:innerWidth={client_width} />
 
-<div class="group" data-uuid={group.id}>
+<div
+  class="group"
+  data-uuid={group.id}
+  use:draggable={{
+    data: {
+      group_id: group.id,
+      group_index,
+      name: group.name,
+      color: group.color,
+      count: group.rules.length
+    } as GroupDnD,
+    scope: "group",
+    handle: ".group-grip",
+    onDrop: handleGroupDrop,
+    effects: { effectAllowed: "move", dropEffect: "move" },
+    dragImage: (node) =>
+      createGroupDragPreview(
+        (node.querySelector(".group-header") ?? node) as HTMLElement,
+        group.name,
+        group.color || "",
+        group.rules.length
+      ),
+  }}
+  use:droppable={{
+    data: { group_id: group.id, group_index, name: group.name, color: group.color, count: group.rules.length } as GroupDnD,
+    scope: "group",
+    canDrop: (src: GroupDnD, tgt: GroupDnD) => src.group_id !== tgt.group_id,
+    dropEffect: "move",
+  }}
+>
   <Collapsible.Root bind:open>
     <div
       class="group-header"
@@ -85,6 +164,11 @@
         <label class="group-color" style="background: {group.color}">
           <input type="color" bind:value={group.color} />
         </label>
+
+        <div class="group-grip" title={t("Drag Group")}>
+          <Grip />
+        </div>
+
         <input
           type="text"
           placeholder={t("group name...")}
@@ -92,6 +176,7 @@
           bind:value={group.name}
         />
       </div>
+
       <div class="group-actions">
         <Select
           options={INTERFACES.map((item) => ({ value: item, label: item }))}
@@ -124,20 +209,6 @@
               <ImportList size={20} />
             </Button>
           </Tooltip>
-          <Tooltip value={t("Move Up")}>
-            <Button small inactive={group_index === 0} onclick={() => groupMoveUp(group_index)}>
-              <MoveUp size={20} />
-            </Button>
-          </Tooltip>
-          <Tooltip value={t("Move Down")}>
-            <Button
-              small
-              inactive={group_index === total_groups - 1}
-              onclick={() => groupMoveDown(group_index)}
-            >
-              <MoveDown size={20} />
-            </Button>
-          </Tooltip>
         {:else}
           <DropdownMenu>
             {#snippet trigger()}
@@ -165,22 +236,6 @@
               <Button general onclick={() => dispatch("importRules")}>
                 <div class="dd-icon"><ImportList size={20} /></div>
                 <div class="dd-label">{t("Import Rule List")}</div>
-              </Button>
-            {/snippet}
-            {#snippet item4()}
-              <Button general inactive={group_index === 0} onclick={() => groupMoveUp(group_index)}>
-                <div class="dd-icon"><MoveUp size={20} /></div>
-                <div class="dd-label">{t("Move Up")}</div>
-              </Button>
-            {/snippet}
-            {#snippet item5()}
-              <Button
-                general
-                inactive={group_index === total_groups - 1}
-                onclick={() => groupMoveDown(group_index)}
-              >
-                <div class="dd-icon"><MoveDown size={20} /></div>
-                <div class="dd-label">{t("Move Down")}</div>
               </Button>
             {/snippet}
           </DropdownMenu>
@@ -240,10 +295,17 @@
       background-color: var(--bg-medium);
       border-radius: 0.5rem;
       border: 1px solid var(--bg-light-extra);
+      transition: transform .12s ease, opacity .12s ease, box-shadow .12s ease;
     }
     &:last-child {
       margin-bottom: 0;
     }
+  }
+
+  .group:global(.dragover) {
+    outline: 2px solid var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 40%, transparent);
+    border-radius: 0.5rem;
   }
 
   .group-header {
@@ -266,7 +328,7 @@
   .group-left {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: .4rem;
   }
 
   .group-color {
@@ -288,6 +350,22 @@
     }
   }
 
+  /* Ручка групп */
+  .group-grip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 2.2rem;
+    color: var(--text-2);
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-user-drag: none;
+  }
+  .group-grip:hover {
+    color: var(--text);
+  }
+
   .group-name {
     & {
       border: none;
@@ -299,7 +377,7 @@
       border-bottom: 1px solid transparent;
       position: relative;
       top: 0.1rem;
-      margin-left: 2rem;
+      margin-left: .4rem;
     }
 
     &:focus-visible {
@@ -407,6 +485,10 @@
       & label {
         height: calc(100% + 1px);
       }
+    }
+
+    .group-grip {
+      display: none;
     }
 
     .group-actions {

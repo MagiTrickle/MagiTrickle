@@ -8,7 +8,6 @@
   import { fetcher } from "../../utils/fetcher";
   import { overlay, toast } from "../../utils/events";
   import { persistedState } from "../../utils/persisted-state.svelte";
-  import { INTERFACES } from "../../data/interfaces.svelte";
   import { Add, Upload, Download, Save } from "../common/icons";
   import Tooltip from "../common/Tooltip.svelte";
   import Button from "../common/Button.svelte";
@@ -39,9 +38,17 @@
     groupIndex: null,
   });
 
-  function onRuleDrop(event: CustomEvent) {
-    const { from_group_index, from_rule_index, to_group_index, to_rule_index } = event.detail;
+  function onRuleDrop(ev: Event) {
+    const { from_group_index, from_rule_index, to_group_index, to_rule_index } =
+      (ev as CustomEvent).detail;
     changeRuleIndex(from_group_index, from_rule_index, to_group_index, to_rule_index);
+  }
+
+  function onGroupDrop(ev: Event) {
+    const { from_index, to_index, insert } = (ev as CustomEvent).detail as {
+      from_index: number; to_index: number; insert: "before" | "after";
+    };
+    changeGroupIndex(from_index, to_index, insert);
   }
 
   function unsavedChanges(event: BeforeUnloadEvent) {
@@ -93,11 +100,13 @@
     initOpenState();
     setTimeout(cleanOrphanedOpenState, 5000);
     window.addEventListener("rule_drop", onRuleDrop);
+    window.addEventListener("group_drop", onGroupDrop);
     window.addEventListener("keydown", handleSaveShortcut);
   });
 
   onDestroy(() => {
     window.removeEventListener("rule_drop", onRuleDrop);
+    window.removeEventListener("group_drop", onGroupDrop);
     window.removeEventListener("keydown", handleSaveShortcut);
   });
 
@@ -135,10 +144,32 @@
     to_rule_index: number,
   ) {
     const rule = data[from_group_index].rules[from_rule_index];
-    data[from_group_index].rules.splice(from_rule_index, 1);
-    data[to_group_index].rules.splice(to_rule_index, 0, rule);
+    data[from_group_index].rules.splice(from_group_index === to_group_index && from_rule_index < to_rule_index ? from_rule_index : from_rule_index, 1);
+    const insertAt = from_group_index === to_group_index && from_rule_index < to_rule_index
+      ? to_rule_index - 1
+      : to_rule_index
+    data[to_group_index].rules.splice(insertAt, 0, rule);
     showed_limit[from_group_index]--;
     showed_limit[to_group_index]++;
+  }
+
+  function changeGroupIndex(from_index: number, to_index: number, insert: "before" | "after") {
+    if (from_index === to_index) return;
+
+    const [g] = data.splice(from_index, 1);
+    const [lim] = showed_limit.splice(from_index, 1);
+
+    let target = to_index;
+    if (from_index < to_index) target -= 1;
+
+    // позиция вставки
+    if (insert === "after") target += 1;
+
+    if (target < 0) target = 0;
+    if (target > data.length) target = data.length;
+
+    data.splice(target, 0, g);
+    showed_limit.splice(target, 0, lim);
   }
 
   async function addGroup() {
@@ -157,32 +188,8 @@
     showed_limit.splice(index, 1);
   }
 
-  function groupMoveUp(index: number) {
-    if (index === 0) return;
-    data = [...data.slice(0, index - 1), data[index], data[index - 1], ...data.slice(index + 1)];
-    showed_limit = [
-      ...showed_limit.slice(0, index - 1),
-      showed_limit[index],
-      showed_limit[index - 1],
-      ...showed_limit.slice(index + 1),
-    ];
-  }
-
-  function groupMoveDown(index: number) {
-    if (index === data.length - 1) return;
-    data = [...data.slice(0, index), data[index + 1], data[index], ...data.slice(index + 2)];
-    showed_limit = [
-      ...showed_limit.slice(0, index),
-      showed_limit[index + 1],
-      showed_limit[index],
-      ...showed_limit.slice(index + 2),
-    ];
-  }
-
   function exportConfig() {
-    const blob = new Blob([JSON.stringify({ groups: data })], {
-      type: "application/json",
-    });
+    const blob = new Blob([JSON.stringify({ groups: data })], { type: "application/json" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = "config.mtrickle";
@@ -194,27 +201,19 @@
   function importConfig() {
     const input = document.getElementById("import-config") as HTMLInputElement;
     const file = input.files?.[0];
-
-    console.debug("importing config", file?.name);
     if (file) {
       const reader = new FileReader();
       reader.onload = function (event) {
         try {
           let { groups } = parseConfig(event.target?.result as string);
-          // for (let i = 0; i < groups.length; i++) {
-          // if (!INTERFACES.includes(groups[i].interface)) {
-          //   groups[i].interface = INTERFACES.at(0) ?? ""; // fallback to first interface
-          // }
-          // }
           data = groups;
-          // TODO: eliminate mulitple groups iterations
           showed_limit = data.map((group) =>
             group.rules.length > INITIAL_RULES_LIMIT ? INITIAL_RULES_LIMIT : group.rules.length,
           );
           initOpenState();
           toast.success(t("Config imported"));
         } catch (error) {
-          console.error("Error parsing CONFIG:", error); // why is this not writing to console?
+          console.error("Error parsing CONFIG:", error);
           toast.error(t("Invalid config file"));
         }
       };
@@ -287,8 +286,6 @@
     {addRuleToGroup}
     {deleteRuleFromGroup}
     {changeRuleIndex}
-    {groupMoveUp}
-    {groupMoveDown}
     {loadMore}
     on:importRules={() => openImportRulesModal(group_index)}
   />
