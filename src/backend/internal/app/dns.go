@@ -2,8 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	dnsMitmProxy "magitrickle/dns-mitm-proxy"
@@ -25,27 +30,85 @@ func (a *App) initDNSMITM() {
 }
 
 func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
-	go func() {
-		addr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", a.config.DNSProxy.Host.Address, a.config.DNSProxy.Host.Port))
-		if err != nil {
-			errChan <- fmt.Errorf("failed to resolve udp address: %v", err)
-			return
-		}
-		if err = a.dnsMITM.ListenUDP(ctx, addr); err != nil {
-			errChan <- fmt.Errorf("failed to serve DNS UDP proxy: %v", err)
-		}
-	}()
+	listenAddrs := a.dnsListenAddresses()
 
-	go func() {
-		addr, err := net.ResolveTCPAddr("tcp", fmt.Sprintf("%s:%d", a.config.DNSProxy.Host.Address, a.config.DNSProxy.Host.Port))
-		if err != nil {
-			errChan <- fmt.Errorf("failed to resolve tcp address: %v", err)
-			return
+	for _, addrStr := range listenAddrs {
+		addrStr := addrStr
+		go func() {
+			addr, err := net.ResolveUDPAddr("udp", addrStr)
+			if err != nil {
+				errChan <- fmt.Errorf("failed to resolve udp address %s: %w", addrStr, err)
+				return
+			}
+			if err = a.dnsMITM.ListenUDP(ctx, addr); err != nil {
+				if a.shouldSuppressListenErr(addrStr, err) {
+					log.Debug().Err(err).Str("address", addrStr).Msg("skip duplicate UDP listener")
+					return
+				}
+				errChan <- fmt.Errorf("failed to serve DNS UDP proxy on %s: %w", addrStr, err)
+			}
+		}()
+	}
+
+	for _, addrStr := range listenAddrs {
+		addrStr := addrStr
+		go func() {
+			addr, err := net.ResolveTCPAddr("tcp", addrStr)
+			if err != nil {
+				errChan <- fmt.Errorf("failed to resolve tcp address %s: %w", addrStr, err)
+				return
+			}
+			if err = a.dnsMITM.ListenTCP(ctx, addr); err != nil {
+				if a.shouldSuppressListenErr(addrStr, err) {
+					log.Debug().Err(err).Str("address", addrStr).Msg("skip duplicate TCP listener")
+					return
+				}
+				errChan <- fmt.Errorf("failed to serve DNS TCP proxy on %s: %w", addrStr, err)
+			}
+		}()
+	}
+}
+
+func (a *App) dnsListenAddresses() []string {
+	portStr := strconv.Itoa(int(a.config.DNSProxy.Host.Port))
+	host := strings.TrimSpace(a.config.DNSProxy.Host.Address)
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		host = "::"
+	}
+
+	var addrs []string
+	if ip, err := netip.ParseAddr(host); err == nil {
+		addrs = append(addrs, net.JoinHostPort(ip.String(), portStr))
+		if ip.Is6() && ip.IsUnspecified() {
+			addrs = append(addrs, net.JoinHostPort("0.0.0.0", portStr))
 		}
-		if err = a.dnsMITM.ListenTCP(ctx, addr); err != nil {
-			errChan <- fmt.Errorf("failed to serve DNS TCP proxy: %v", err)
+	} else {
+		if host == "::" {
+			addrs = append(addrs, net.JoinHostPort("::", portStr))
+			addrs = append(addrs, net.JoinHostPort("0.0.0.0", portStr))
+		} else {
+			addrs = append(addrs, net.JoinHostPort(host, portStr))
 		}
-	}()
+	}
+
+	unique := make(map[string]struct{})
+	result := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		if _, ok := unique[addr]; ok {
+			continue
+		}
+		unique[addr] = struct{}{}
+		result = append(result, addr)
+	}
+	return result
+}
+
+func (a *App) shouldSuppressListenErr(addr string, err error) bool {
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		return false
+	}
+	return strings.HasPrefix(addr, "0.0.0.0:")
 }
 
 // dnsRequestHook обрабатывает входящие DNS-запросы

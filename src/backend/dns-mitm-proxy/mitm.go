@@ -151,7 +151,7 @@ func (p DNSMITMProxy) processReq(clientAddr net.Addr, req []byte, network string
 func (p DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 	listener, err := net.ListenTCP("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("failed to listen tcp port: %v", err)
+		return fmt.Errorf("failed to listen tcp port: %w", err)
 	}
 	defer func() { _ = listener.Close() }()
 
@@ -209,7 +209,7 @@ func (p DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 func (p DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 	conn, err := net.ListenUDP("udp", addr)
 	if err != nil {
-		return fmt.Errorf("failed to listen udp port: %v", err)
+		return fmt.Errorf("failed to listen udp port: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 

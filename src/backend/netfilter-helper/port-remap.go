@@ -17,6 +17,7 @@ type PortRemap struct {
 	locker  sync.Mutex
 
 	chainName string
+	postChain string
 	addresses []netlink.Addr
 	from      uint16
 	to        uint16
@@ -68,6 +69,46 @@ func (r *PortRemap) insertIPTablesRules(ipt *iptables.IPTables, table string) er
 		if err != nil {
 			return fmt.Errorf("failed to linking chain: %w", err)
 		}
+
+		if err = r.insertSNATRules(ipt); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (r *PortRemap) insertSNATRules(ipt *iptables.IPTables) error {
+	if ipt == nil {
+		return nil
+	}
+
+	err := ipt.NewChain("nat", r.postChain)
+	if err != nil {
+		if eerr, eok := err.(*iptables.Error); !(eok && eerr.ExitStatus() == 1) {
+			return fmt.Errorf("failed to create post chain: %w", err)
+		}
+	}
+
+	for _, addr := range r.addresses {
+		if addr.IP == nil {
+			continue
+		}
+		if !((ipt.Proto() == iptables.ProtocolIPv4 && len(addr.IP) == net.IPv4len) || (ipt.Proto() == iptables.ProtocolIPv6 && len(addr.IP) == net.IPv6len)) {
+			continue
+		}
+
+		toSource := net.JoinHostPort(addr.IP.String(), fmt.Sprintf("%d", r.from))
+		for _, proto := range []string{"tcp", "udp"} {
+			args := []string{"-p", proto, "-s", addr.IP.String(), "--sport", fmt.Sprintf("%d", r.to), "-j", "SNAT", "--to-source", toSource}
+			if err := ipt.AppendUnique("nat", r.postChain, args...); err != nil {
+				return fmt.Errorf("failed to append snat rule: %w", err)
+			}
+		}
+	}
+
+	if err := ipt.InsertUnique("nat", "POSTROUTING", 1, "-j", r.postChain); err != nil {
+		return fmt.Errorf("failed to link post chain: %w", err)
 	}
 
 	return nil
@@ -92,6 +133,23 @@ func (r *PortRemap) deleteIPTablesRules(ipt *iptables.IPTables) error {
 	err = ipt.DeleteChain("nat", r.chainName)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("failed to delete chain: %w", err))
+	}
+
+	iptErr := new(*iptables.Error)
+
+	err = ipt.ClearChain("nat", r.postChain)
+	if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
+		errs = append(errs, fmt.Errorf("failed to clear post chain: %w", err))
+	}
+
+	err = ipt.DeleteIfExists("nat", "POSTROUTING", "-j", r.postChain)
+	if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
+		errs = append(errs, fmt.Errorf("failed to unlink post chain: %w", err))
+	}
+
+	err = ipt.DeleteChain("nat", r.postChain)
+	if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
+		errs = append(errs, fmt.Errorf("failed to delete post chain: %w", err))
 	}
 
 	return errors.Join(errs...)
@@ -184,6 +242,7 @@ func (nh *NetfilterHelper) PortRemap(name string, from, to uint16, addr []netlin
 	return &PortRemap{
 		nh:        nh,
 		chainName: nh.ChainPrefix + name,
+		postChain: nh.ChainPrefix + name + "POST",
 		addresses: addr,
 		from:      from,
 		to:        to,
