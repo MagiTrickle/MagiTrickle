@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -18,6 +19,29 @@ type DNSMITMProxy struct {
 
 	RequestHook  func(net.Addr, dns.Msg, string) (*dns.Msg, *dns.Msg, error)
 	ResponseHook func(net.Addr, dns.Msg, dns.Msg, string) (*dns.Msg, error)
+}
+
+func readExact(r io.Reader, buf []byte) error {
+	if len(buf) == 0 {
+		return nil
+	}
+	_, err := io.ReadFull(r, buf)
+	return err
+}
+
+func writeAll(w io.Writer, data []byte) error {
+	total := 0
+	for total < len(data) {
+		n, err := w.Write(data[total:])
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrUnexpectedEOF
+		}
+		total += n
+	}
+	return nil
 }
 
 func (p DNSMITMProxy) requestDNS(req []byte, network string) ([]byte, error) {
@@ -39,8 +63,7 @@ func (p DNSMITMProxy) requestDNS(req []byte, network string) ([]byte, error) {
 		}
 	}
 
-	_, err = upstreamConn.Write(req)
-	if err != nil {
+	if err = writeAll(upstreamConn, req); err != nil {
 		return nil, fmt.Errorf("failed to write request: %w", err)
 	}
 
@@ -52,16 +75,19 @@ func (p DNSMITMProxy) requestDNS(req []byte, network string) ([]byte, error) {
 			return nil, fmt.Errorf("failed to read length: %w", err)
 		}
 		resp = make([]byte, respLen)
+		if err = readExact(upstreamConn, resp); err != nil {
+			return nil, fmt.Errorf("failed to read response body: %w", err)
+		}
 	} else {
 		resp = make([]byte, dns.MaxMsgSize)
+		n, err := upstreamConn.Read(resp)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response: %w", err)
+		}
+		resp = resp[:n]
 	}
 
-	n, err := upstreamConn.Read(resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	return resp[:n], nil
+	return resp, nil
 }
 
 func (p DNSMITMProxy) processReq(clientAddr net.Addr, req []byte, network string) ([]byte, error) {
@@ -145,15 +171,13 @@ func (p DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 			defer func() { _ = clientConn.Close() }()
 
 			var respLen uint16
-			err = binary.Read(clientConn, binary.BigEndian, &respLen)
-			if err != nil {
+			if err := binary.Read(clientConn, binary.BigEndian, &respLen); err != nil {
 				log.Error().Err(err).Msg("failed to read length")
 				return
 			}
 
 			req := make([]byte, int(respLen))
-			_, err = clientConn.Read(req)
-			if err != nil {
+			if err := readExact(clientConn, req); err != nil {
 				log.Error().Err(err).Msg("failed to read tcp request")
 				return
 			}
@@ -174,8 +198,7 @@ func (p DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 				log.Error().Err(err).Msg("failed to send length")
 				return
 			}
-			_, err = clientConn.Write(resp)
-			if err != nil {
+			if err := writeAll(clientConn, resp); err != nil {
 				log.Error().Err(err).Msg("failed to send response")
 				return
 			}
@@ -203,9 +226,11 @@ func (p DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 			continue
 		}
 		req = req[:n]
+		reqCopy := make([]byte, len(req))
+		copy(reqCopy, req)
 
-		go func(clientConn *net.UDPConn, clientAddr *net.UDPAddr) {
-			resp, err := p.processReq(clientAddr, req, "udp")
+		go func(clientConn *net.UDPConn, clientAddr *net.UDPAddr, data []byte) {
+			resp, err := p.processReq(clientAddr, data, "udp")
 			if err != nil {
 				var networkErr net.Error
 				if errors.As(err, &networkErr) && networkErr.Timeout() {
@@ -221,6 +246,6 @@ func (p DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 				log.Error().Err(err).Msg("failed to send response")
 				return
 			}
-		}(conn, clientAddr)
+		}(conn, clientAddr, reqCopy)
 	}
 }
