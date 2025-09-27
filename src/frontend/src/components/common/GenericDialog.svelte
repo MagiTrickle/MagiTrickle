@@ -30,7 +30,7 @@
       forceMount
       onOpenAutoFocus={(e) => {
         e.preventDefault();
-        textArea?.focus();
+        // textArea?.focus();
       }}
     >
       {#snippet child({ props, open })}
