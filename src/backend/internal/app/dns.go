@@ -105,10 +105,14 @@ func (a *App) dnsListenAddresses() []string {
 }
 
 func (a *App) shouldSuppressListenErr(addr string, err error) bool {
-	if !errors.Is(err, syscall.EADDRINUSE) {
+	switch {
+	case errors.Is(err, syscall.EADDRINUSE):
+		return strings.HasPrefix(addr, "0.0.0.0:") || strings.HasPrefix(addr, "[::]:")
+	case errors.Is(err, syscall.EADDRNOTAVAIL), errors.Is(err, syscall.EAFNOSUPPORT):
+		return strings.HasPrefix(addr, "[::]:")
+	default:
 		return false
 	}
-	return strings.HasPrefix(addr, "0.0.0.0:")
 }
 
 // dnsRequestHook обрабатывает входящие DNS-запросы
