@@ -17,6 +17,23 @@ export type DraggableOptions<S, T> = {
 
 let idCounter = 0
 
+function isEventFromHandle(
+  target: EventTarget | null,
+  root: HTMLElement,
+  selector: string,
+): boolean {
+  if (!selector) return true
+  if (!(target instanceof Element)) return false
+
+  if (target.matches?.(selector)) return true
+
+  const viaClosest = typeof target.closest === "function" ? target.closest(selector) : null
+  if (viaClosest && root.contains(viaClosest)) return true
+
+  const handleEl = root.querySelector(selector)
+  return !!(handleEl && handleEl.contains(target))
+}
+
 export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, T>) {
   const id = ++idCounter
   const log = (...a: any[]) => options?.debug && console.debug(`[dnd:draggable#${id}]`, ...a)
@@ -67,7 +84,7 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     const needHandle = !!options?.handle && isHandleVisible(node, options.handle!)
 
     if (needHandle) {
-      startedFromHandle = !!(e.target as Element | null)?.closest?.(options.handle!)
+      startedFromHandle = isEventFromHandle(e.target, node, options.handle!)
       node.draggable = startedFromHandle
     } else {
       startedFromHandle = true

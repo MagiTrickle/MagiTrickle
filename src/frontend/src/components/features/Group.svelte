@@ -5,7 +5,7 @@
   import { createEventDispatcher } from "svelte";
 
   import { type Group, type Rule } from "../../types";
-  import { droppable, draggable } from "../actions/dnd";
+  import { droppable, draggable, dnd_state } from "../actions/dnd";
   import { defaultRule } from "../../utils/defaults";
   import { INTERFACES } from "../../data/interfaces.svelte";
   import {
@@ -71,12 +71,30 @@
     count: number;
   };
 
+  const groupDropIntent = new Map<string, "before" | "after">();
+
+  function updateGroupDropIntent(event: DragEvent, groupId: string) {
+    if (dnd_state.source_scope !== "group") return;
+    const target = event.currentTarget as HTMLElement | null;
+    if (!target) return;
+
+    const rect = target.getBoundingClientRect();
+    const after = event.clientY >= rect.top + rect.height / 2;
+    groupDropIntent.set(groupId, after ? "after" : "before");
+  }
+
   function handleGroupDrop(source: GroupDnD, target: GroupDnD) {
+    const intent =
+      groupDropIntent.get(target.group_id) ??
+      (source.group_index < target.group_index ? "after" : "before");
+    groupDropIntent.delete(target.group_id);
+
     window.dispatchEvent(
       new CustomEvent("group_drop", {
         detail: {
           from_index: source.group_index,
           to_index: target.group_index,
+          insert: intent,
         },
       }),
     );
@@ -123,7 +141,10 @@
 
 <div
   class="group"
+  role="listitem"
   data-uuid={group.id}
+  ondragover={(event) => updateGroupDropIntent(event, group.id)}
+  ondragenter={(event) => updateGroupDropIntent(event, group.id)}
   use:draggable={{
     data: {
       group_id: group.id,
@@ -158,6 +179,7 @@
       use:droppable={{
         data: { rule_id: "", rule_index: 0, group_id: group.id, group_index },
         scope: "rule",
+        canDrop: (src) => src.group_id === group.id,
       }}
     >
       <div class="group-left">

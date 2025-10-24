@@ -46,9 +46,9 @@
 
   function onGroupDrop(ev: Event) {
     const { from_index, to_index, insert } = (ev as CustomEvent).detail as {
-      from_index: number; to_index: number; insert: "before" | "after";
+      from_index: number; to_index: number; insert?: "before" | "after";
     };
-    changeGroupIndex(from_index, to_index, insert);
+    changeGroupIndex(from_index, to_index, insert ?? "before");
   }
 
   function unsavedChanges(event: BeforeUnloadEvent) {
@@ -143,27 +143,43 @@
     to_group_index: number,
     to_rule_index: number,
   ) {
-    const rule = data[from_group_index].rules[from_rule_index];
-    data[from_group_index].rules.splice(from_group_index === to_group_index && from_rule_index < to_rule_index ? from_rule_index : from_rule_index, 1);
-    const insertAt = from_group_index === to_group_index && from_rule_index < to_rule_index
-      ? to_rule_index - 1
-      : to_rule_index
-    data[to_group_index].rules.splice(insertAt, 0, rule);
-    showed_limit[from_group_index]--;
-    showed_limit[to_group_index]++;
+    if (from_group_index !== to_group_index) return;
+
+    const rules = data[from_group_index]?.rules;
+    if (!rules?.length) return;
+
+    const maxIndex = rules.length - 1;
+    const from = Math.min(Math.max(from_rule_index, 0), maxIndex);
+    const to = Math.min(Math.max(to_rule_index, 0), maxIndex);
+
+    if (from === to) return;
+
+    const [rule] = rules.splice(from, 1);
+    if (!rule) return;
+
+    const insertAt = from < to ? to - 1 : to;
+    rules.splice(insertAt, 0, rule);
   }
 
-  function changeGroupIndex(from_index: number, to_index: number, insert: "before" | "after") {
-    if (from_index === to_index) return;
+  function changeGroupIndex(
+    from_index: number,
+    to_index: number,
+    insert: "before" | "after" = "before",
+  ) {
+    if (from_index === to_index && insert !== "after") return;
 
-    const [g] = data.splice(from_index, 1);
-    const [lim] = showed_limit.splice(from_index, 1);
+    if (from_index < 0 || from_index >= data.length) return;
 
-    let target = to_index;
-    if (from_index < to_index) target -= 1;
+    const g = data[from_index];
+    const lim = showed_limit[from_index];
+    if (!g) return;
 
-    // позиция вставки
-    if (insert === "after") target += 1;
+    data.splice(from_index, 1);
+    showed_limit.splice(from_index, 1);
+
+    let target = insert === "after" ? to_index + 1 : to_index;
+
+    if (from_index < target) target -= 1;
 
     if (target < 0) target = 0;
     if (target > data.length) target = data.length;

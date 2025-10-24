@@ -58,6 +58,13 @@
   };
 
   function handlerDrop(source: DnDTransferData, target: DnDTransferData) {
+    if (
+      source.group_id !== target.group_id ||
+      source.group_index !== target.group_index
+    ) {
+      return;
+    }
+
     window.dispatchEvent(
       new CustomEvent("rule_drop", {
         detail: {
@@ -120,7 +127,7 @@
   use:droppable={{
     data: { rule_id, rule_index, group_id, group_index } as DnDTransferData,
     scope: "rule",
-    canDrop: (src, tgt) => !(src.rule_id === tgt.rule_id && src.group_id === tgt.group_id),
+    canDrop: (src, tgt) => src.group_id === tgt.group_id && src.rule_id !== tgt.rule_id,
     dropEffect: "move",
   }}
 >
