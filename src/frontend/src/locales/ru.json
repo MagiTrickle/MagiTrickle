@@ -7,6 +7,8 @@
   "Invalid config file": "Некорректный файл конфигурации",
   "Please select a CONFIG file to load.": "Пожалуйста, выберите файл CONFIG для загрузки.",
   "Config imported": "Конфиг импортирован",
+  "Search groups and rules...": "Поиск по группам и правилам...",
+  "No matches found": "Совпадений не найдено",
   "Type": "Тип",
   "Pattern": "Паттерн",
   "Enabled": "Включён",

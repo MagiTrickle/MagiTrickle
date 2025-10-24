@@ -38,6 +38,57 @@
     groupIndex: null,
   });
 
+  type VisibleGroup = {
+    group_index: number;
+    ruleIndices: number[] | null;
+  };
+
+  let searchQuery = $state("");
+  let normalizedSearch = $derived(searchQuery.trim().toLowerCase());
+  let searchActive = $derived(Boolean(normalizedSearch));
+  let visibleGroups: VisibleGroup[] = $state([]);
+
+  $effect(() => {
+    if (!normalizedSearch) {
+      visibleGroups = data.map(
+        (_, index): VisibleGroup => ({ group_index: index, ruleIndices: null }),
+      );
+      return;
+    }
+
+    visibleGroups = data
+      .map<VisibleGroup | null>((group, index) => {
+        if (!group) return null;
+        const query = normalizedSearch;
+        const groupMatch =
+          (group.name?.toLowerCase() ?? "").includes(query) ||
+          (group.interface?.toLowerCase() ?? "").includes(query);
+
+        const matchedRuleIndices = group.rules
+          .map((rule, ruleIndex) => {
+            const ruleName = rule.name?.toLowerCase() ?? "";
+            const rulePattern = rule.rule?.toLowerCase() ?? "";
+            const ruleType = rule.type?.toLowerCase() ?? "";
+            const match =
+              ruleName.includes(query) || rulePattern.includes(query) || ruleType.includes(query);
+            return match ? ruleIndex : -1;
+          })
+          .filter((idx) => idx !== -1);
+
+        if (groupMatch || matchedRuleIndices.length > 0) {
+          return {
+            group_index: index,
+            ruleIndices: groupMatch && matchedRuleIndices.length === 0 ? null : matchedRuleIndices,
+          };
+        }
+
+        return null;
+      })
+      .filter(Boolean) as VisibleGroup[];
+  });
+
+  let noVisibleGroups = $derived(searchActive && visibleGroups.length === 0);
+
   function onRuleDrop(ev: Event) {
     const { from_group_index, from_rule_index, to_group_index, to_rule_index } =
       (ev as CustomEvent).detail;
@@ -264,6 +315,14 @@
 </script>
 
 <div class="group-controls">
+  <div class="group-controls-search">
+    <input
+      type="search"
+      placeholder={t("Search groups and rules...")}
+      class="group-search-input"
+      bind:value={searchQuery}
+    />
+  </div>
   <div class="group-controls-actions">
     {#if counter > 0 && valid_rules}
       <div transition:scale>
@@ -291,20 +350,28 @@
   </div>
 </div>
 
-{#each data as group, group_index (group.id)}
-  <GroupComponent
-    bind:group={data[group_index]}
-    {group_index}
-    bind:total_groups={data.length}
-    bind:showed_limit={showed_limit[group_index]}
-    bind:open={open_state.current[group.id]}
-    {deleteGroup}
-    {addRuleToGroup}
-    {deleteRuleFromGroup}
-    {changeRuleIndex}
-    {loadMore}
-    on:importRules={() => openImportRulesModal(group_index)}
-  />
+{#if noVisibleGroups}
+  <div class="no-groups">{t("No matches found")}</div>
+{/if}
+
+{#each visibleGroups as visible (data[visible.group_index]?.id)}
+  {#if data[visible.group_index]}
+    <GroupComponent
+      bind:group={data[visible.group_index]}
+      group_index={visible.group_index}
+      bind:total_groups={data.length}
+      bind:showed_limit={showed_limit[visible.group_index]}
+      bind:open={open_state.current[data[visible.group_index].id]}
+      {deleteGroup}
+      {addRuleToGroup}
+      {deleteRuleFromGroup}
+      {changeRuleIndex}
+      {loadMore}
+      searchActive={searchActive}
+      visibleRuleIndices={visible.ruleIndices}
+      on:importRules={() => openImportRulesModal(visible.group_index)}
+    />
+  {/if}
 {/each}
 
 <ImportRulesDialog
@@ -328,18 +395,59 @@
 <style>
   .group-controls {
     display: flex;
-    align-items: end;
-    justify-items: end;
-    gap: 0.5rem;
-    padding: 0.5rem 0 0.5rem 0;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.5rem 0;
     margin-bottom: 0.5rem;
+  }
+
+  .group-controls-search {
+    flex: 1 1 220px;
+  }
+
+  .group-search-input {
+    width: 100%;
+    padding: 0.7rem 0.85rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--bg-light-extra);
+    background-color: var(--bg-light);
+    color: var(--text);
+    font: inherit;
+    font-size: 1rem;
+    line-height: 1.3;
+    min-height: 2.7rem;
+    transition: border-color 0.12s ease, box-shadow 0.18s ease, background-color 0.12s ease,
+      color 0.12s ease;
+  }
+
+  .group-search-input:hover {
+    background-color: color-mix(in oklab, var(--bg-light) 92%, var(--bg-light-extra) 8%);
+    border-color: color-mix(in oklab, var(--bg-light-extra) 90%, transparent);
+    color: var(--text);
+  }
+
+  .group-search-input:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent),
+      0 6px 18px -14px color-mix(in oklab, var(--accent) 35%, transparent);
+    background-color: var(--bg-light);
+    color: var(--text);
   }
 
   .group-controls-actions {
     display: flex;
-    align-items: end;
-    justify-content: end;
+    align-items: center;
     gap: 0.5rem;
+  }
+
+  .no-groups {
     width: 100%;
+    text-align: center;
+    padding: 2rem 0;
+    color: color-mix(in oklab, var(--text) 75%, transparent);
   }
 </style>

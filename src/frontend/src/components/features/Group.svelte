@@ -41,6 +41,8 @@
       to_rule_index: number,
     ) => void;
     loadMore: (group_index: number) => Promise<void>;
+    searchActive?: boolean;
+    visibleRuleIndices?: number[] | null;
     [key: string]: any;
   };
 
@@ -55,6 +57,8 @@
     deleteRuleFromGroup,
     changeRuleIndex,
     loadMore,
+    searchActive = false,
+    visibleRuleIndices = null,
     ...rest
   }: Props = $props();
 
@@ -135,6 +139,21 @@
     document.body.appendChild(badge);
     return badge;
   }
+
+  let filteredRuleIndices: number[] | null = $state(null);
+  let displayedRulesCount = $state(0);
+
+  $effect(() => {
+    if (searchActive && Array.isArray(visibleRuleIndices)) {
+      filteredRuleIndices = visibleRuleIndices.length ? visibleRuleIndices : [];
+    } else {
+      filteredRuleIndices = null;
+    }
+
+    displayedRulesCount = Array.isArray(filteredRuleIndices)
+      ? filteredRuleIndices.length
+      : group.rules.length;
+  });
 </script>
 
 <svelte:window bind:innerWidth={client_width} />
@@ -277,10 +296,10 @@
 
     <Collapsible.Content>
       <div transition:slide>
-        {#if group.rules.length > 0}
+        {#if displayedRulesCount > 0}
           <div class="group-rules-header">
             <div class="group-rules-header-column total">
-              #{group.rules.length}
+              #{displayedRulesCount}
             </div>
             <div class="group-rules-header-column">{t("Name")}</div>
             <div class="group-rules-header-column">{t("Type")}</div>
@@ -289,21 +308,37 @@
           </div>
         {/if}
         <div class="group-rules">
-          <InfiniteLoader triggerLoad={() => loadMore(group_index)} loopDetectionTimeout={10}>
-            {#each group.rules.slice(0, showed_limit) as rule, rule_index (rule.id)}
+          {#if Array.isArray(filteredRuleIndices)}
+            {#each filteredRuleIndices as rule_index, visible_index (group.rules[rule_index].id)}
               <RuleComponent
-                key={rule.id}
+                key={group.rules[rule_index].id}
                 bind:rule={group.rules[rule_index]}
                 {rule_index}
                 {group_index}
-                rule_id={rule.id}
+                rule_id={group.rules[rule_index].id}
                 group_id={group.id}
                 onChangeIndex={changeRuleIndex}
                 onDelete={deleteRuleFromGroup}
-                style={rule_index % 2 ? "" : "background-color: var(--bg-light)"}
+                style={visible_index % 2 ? "" : "background-color: var(--bg-light)"}
               />
             {/each}
-          </InfiniteLoader>
+          {:else}
+            <InfiniteLoader triggerLoad={() => loadMore(group_index)} loopDetectionTimeout={10}>
+              {#each group.rules.slice(0, showed_limit) as rule, rule_index (rule.id)}
+                <RuleComponent
+                  key={rule.id}
+                  bind:rule={group.rules[rule_index]}
+                  {rule_index}
+                  {group_index}
+                  rule_id={rule.id}
+                  group_id={group.id}
+                  onChangeIndex={changeRuleIndex}
+                  onDelete={deleteRuleFromGroup}
+                  style={rule_index % 2 ? "" : "background-color: var(--bg-light)"}
+                />
+              {/each}
+            </InfiniteLoader>
+          {/if}
         </div>
       </div>
     </Collapsible.Content>
