@@ -24,6 +24,7 @@ type IPSetToLink struct {
 	chainName string
 	ifaceName string
 	ipsets    map[string]*IPSet
+	ipsetRefs map[string]int
 	nh        *Helper
 	mark      uint32
 	table     int
@@ -444,13 +445,17 @@ func (r *IPSetToLink) AddIPSet(ipset *IPSet) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if _, exists := r.ipsets[ipset.ipsetName]; exists {
+	ref := r.ipsetRefs[ipset.ipsetName]
+	ref++
+	r.ipsetRefs[ipset.ipsetName] = ref
+	r.ipsets[ipset.ipsetName] = ipset
+	if ref > 1 {
 		return nil
 	}
-	r.ipsets[ipset.ipsetName] = ipset
 
 	if err := r.enable(); err != nil {
 		delete(r.ipsets, ipset.ipsetName)
+		delete(r.ipsetRefs, ipset.ipsetName)
 		return err
 	}
 
@@ -470,7 +475,16 @@ func (r *IPSetToLink) RemoveIPSet(ipset *IPSet) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	delete(r.ipsets, ipset.ipsetName)
+	if ref, ok := r.ipsetRefs[ipset.ipsetName]; ok {
+		ref--
+		if ref <= 0 {
+			delete(r.ipsetRefs, ipset.ipsetName)
+			delete(r.ipsets, ipset.ipsetName)
+		} else {
+			r.ipsetRefs[ipset.ipsetName] = ref
+		}
+	}
+
 	if len(r.ipsets) == 0 {
 		return r.disable()
 	}

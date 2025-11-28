@@ -29,6 +29,7 @@ type Group struct {
 	app         *App
 	ipset       *netfilterTools.IPSet
 	ipsetToLink *netfilterTools.IPSetToLink
+	combined    *netfilterTools.CombinedIPSet
 }
 
 func (g *Group) Enabled() bool {
@@ -47,7 +48,10 @@ func (g *Group) Model() *models.Group {
 }
 
 func (g *Group) addIPv4Subnet(subnet netfilterTools.IPv4Subnet, ttl netfilterTools.IPSetTimeout) error {
-	return g.ipset.AddIPv4Subnet(subnet, ttl)
+	if g.combined == nil {
+		return nil
+	}
+	return g.combined.AddIPv4(g.ID, subnet, ttl)
 }
 
 func (g *Group) AddIPv4Subnet(subnet netfilterTools.IPv4Subnet, ttl netfilterTools.IPSetTimeout) error {
@@ -65,7 +69,10 @@ func (g *Group) AddIPv4Subnet(subnet netfilterTools.IPv4Subnet, ttl netfilterToo
 }
 
 func (g *Group) addIPv6Subnet(subnet netfilterTools.IPv6Subnet, ttl netfilterTools.IPSetTimeout) error {
-	return g.ipset.AddIPv6Subnet(subnet, ttl)
+	if g.combined == nil {
+		return nil
+	}
+	return g.combined.AddIPv6(g.ID, subnet, ttl)
 }
 
 func (g *Group) AddIPv6Subnet(subnet netfilterTools.IPv6Subnet, ttl netfilterTools.IPSetTimeout) error {
@@ -83,7 +90,7 @@ func (g *Group) AddIPv6Subnet(subnet netfilterTools.IPv6Subnet, ttl netfilterToo
 }
 
 func (g *Group) delIPv4Subnet(subnet netfilterTools.IPv4Subnet) error {
-	return g.ipset.DelIPv4Subnet(subnet)
+	return nil
 }
 
 func (g *Group) DelIPv4Subnet(subnet netfilterTools.IPv4Subnet) error {
@@ -101,7 +108,7 @@ func (g *Group) DelIPv4Subnet(subnet netfilterTools.IPv4Subnet) error {
 }
 
 func (g *Group) delIPv6Subnet(subnet netfilterTools.IPv6Subnet) error {
-	return g.ipset.DelIPv6Subnet(subnet)
+	return nil
 }
 
 func (g *Group) DelIPv6Subnet(subnet netfilterTools.IPv6Subnet) error {
@@ -119,7 +126,10 @@ func (g *Group) DelIPv6Subnet(subnet netfilterTools.IPv6Subnet) error {
 }
 
 func (g *Group) listIPv4Subnets() (map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout, error) {
-	return g.ipset.ListIPv4Subnets()
+	if g.combined == nil {
+		return nil, nil
+	}
+	return g.combined.ListGroupIPv4(g.ID), nil
 }
 
 func (g *Group) ListIPv4Subnets() (map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout, error) {
@@ -137,7 +147,10 @@ func (g *Group) ListIPv4Subnets() (map[netfilterTools.IPv4Subnet]netfilterTools.
 }
 
 func (g *Group) listIPv6Subnets() (map[netfilterTools.IPv6Subnet]netfilterTools.IPSetTimeout, error) {
-	return g.ipset.ListIPv6Subnets()
+	if g.combined == nil {
+		return nil, nil
+	}
+	return g.combined.ListGroupIPv6(g.ID), nil
 }
 
 func (g *Group) ListIPv6Subnets() (map[netfilterTools.IPv6Subnet]netfilterTools.IPSetTimeout, error) {
@@ -163,14 +176,15 @@ func (g *Group) enable() error {
 		return nil
 	}
 
-	ipset := g.app.nfHelper.IPSet(g.ID.String())
-	if err := ipset.Enable(); err != nil {
+	combined := g.app.nfHelper.SharedIPSet(g.Interface)
+	if err := combined.Enable(); err != nil {
 		return fmt.Errorf("failed to initialize ipset: %w", err)
 	}
-	g.ipset = ipset
+	g.combined = combined
+	g.ipset = combined.IPSet()
 
 	ipsetToLink := g.app.nfHelper.SharedIPSetToLink(g.Interface)
-	if err := ipsetToLink.AddIPSet(ipset); err != nil {
+	if err := ipsetToLink.AddIPSet(g.ipset); err != nil {
 		return fmt.Errorf("failed to link ipset to interface: %w", err)
 	}
 	g.ipsetToLink = ipsetToLink
@@ -210,13 +224,14 @@ func (g *Group) disable() error {
 		return nil
 	}())
 	errs = append(errs, func() error {
-		if g.ipset == nil {
+		if g.combined == nil {
 			return nil
 		}
-		if err := g.ipset.Disable(); err != nil {
+		if err := g.combined.RemoveGroup(g.ID); err != nil {
 			return fmt.Errorf("failed to destroy ipset: %w", err)
 		}
 		g.ipset = nil
+		g.combined = nil
 		return nil
 	}())
 	return errors.Join(errs...)
@@ -301,12 +316,8 @@ RuleLoop:
 		}
 	}
 
-	if err := g.ipset.ReplaceIPv4Subnets(newIPv4SubnetList); err != nil {
-		return fmt.Errorf("failed to sync IPv4 ipset list: %w", err)
-	}
-
-	if err := g.ipset.ReplaceIPv6Subnets(newIPv6SubnetList); err != nil {
-		return fmt.Errorf("failed to sync IPv6 ipset list: %w", err)
+	if err := g.combined.UpdateGroup(g.ID, newIPv4SubnetList, newIPv6SubnetList); err != nil {
+		return fmt.Errorf("failed to sync ipset list: %w", err)
 	}
 
 	return nil

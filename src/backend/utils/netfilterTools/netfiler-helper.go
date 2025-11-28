@@ -9,6 +9,7 @@ import (
 	"github.com/coreos/go-iptables/iptables"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
+	"magitrickle/utils/intID"
 )
 
 type Helper struct {
@@ -25,6 +26,9 @@ type Helper struct {
 
 	linkMu   sync.Mutex
 	linkByIf map[string]*IPSetToLink
+
+	ipsetMu   sync.Mutex
+	ipsetByIf map[string]*CombinedIPSet
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
@@ -54,7 +58,8 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 		nextMarkTable: func(idx uint32) uint32 {
 			return idx
 		}(startIdx),
-		linkByIf: make(map[string]*IPSetToLink),
+		linkByIf:  make(map[string]*IPSetToLink),
+		ipsetByIf: make(map[string]*CombinedIPSet),
 	}, nil
 }
 
@@ -140,7 +145,188 @@ func (nh *Helper) SharedIPSetToLink(ifaceName string) *IPSetToLink {
 		chainName: nh.ChainPrefix + ifaceName,
 		ifaceName: ifaceName,
 		ipsets:    make(map[string]*IPSet),
+		ipsetRefs: make(map[string]int),
 	}
 	nh.linkByIf[ifaceName] = link
 	return link
+}
+
+type groupSubnets struct {
+	v4 map[IPv4Subnet]IPSetTimeout
+	v6 map[IPv6Subnet]IPSetTimeout
+}
+
+type CombinedIPSet struct {
+	ipset  *IPSet
+	groups map[intID.ID]*groupSubnets
+	locker sync.Mutex
+}
+
+func NewCombinedIPSet(ipset *IPSet) *CombinedIPSet {
+	return &CombinedIPSet{
+		ipset:  ipset,
+		groups: make(map[intID.ID]*groupSubnets),
+	}
+}
+
+func (c *CombinedIPSet) ensureGroup(id intID.ID) *groupSubnets {
+	if gs, ok := c.groups[id]; ok {
+		return gs
+	}
+	gs := &groupSubnets{
+		v4: make(map[IPv4Subnet]IPSetTimeout),
+		v6: make(map[IPv6Subnet]IPSetTimeout),
+	}
+	c.groups[id] = gs
+	return gs
+}
+
+func mergeIPv4(groups map[intID.ID]*groupSubnets) map[IPv4Subnet]IPSetTimeout {
+	merged := make(map[IPv4Subnet]IPSetTimeout)
+	for _, g := range groups {
+		for subnet, ttl := range g.v4 {
+			if ttl == nil {
+				merged[subnet] = nil
+				continue
+			}
+			if existing, ok := merged[subnet]; !ok || existing == nil || *ttl > *existing {
+				merged[subnet] = ttl
+			}
+		}
+	}
+	return merged
+}
+
+func mergeIPv6(groups map[intID.ID]*groupSubnets) map[IPv6Subnet]IPSetTimeout {
+	merged := make(map[IPv6Subnet]IPSetTimeout)
+	for _, g := range groups {
+		for subnet, ttl := range g.v6 {
+			if ttl == nil {
+				merged[subnet] = nil
+				continue
+			}
+			if existing, ok := merged[subnet]; !ok || existing == nil || *ttl > *existing {
+				merged[subnet] = ttl
+			}
+		}
+	}
+	return merged
+}
+
+func (c *CombinedIPSet) applyUnionLocked() error {
+	mergedV4 := mergeIPv4(c.groups)
+	mergedV6 := mergeIPv6(c.groups)
+
+	if err := c.ipset.ReplaceIPv4Subnets(mergedV4); err != nil {
+		return err
+	}
+	if err := c.ipset.ReplaceIPv6Subnets(mergedV6); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *CombinedIPSet) UpdateGroup(id intID.ID, v4 map[IPv4Subnet]IPSetTimeout, v6 map[IPv6Subnet]IPSetTimeout) error {
+	c.locker.Lock()
+	defer c.locker.Unlock()
+
+	gs := c.ensureGroup(id)
+	gs.v4 = v4
+	gs.v6 = v6
+	return c.applyUnionLocked()
+}
+
+func (c *CombinedIPSet) RemoveGroup(id intID.ID) error {
+	c.locker.Lock()
+	defer c.locker.Unlock()
+
+	delete(c.groups, id)
+	return c.applyUnionLocked()
+}
+
+func (c *CombinedIPSet) AddIPv4(id intID.ID, subnet IPv4Subnet, ttl IPSetTimeout) error {
+	c.locker.Lock()
+	defer c.locker.Unlock()
+
+	gs := c.ensureGroup(id)
+	if old, ok := gs.v4[subnet]; ok {
+		if old == nil || (ttl != nil && old != nil && *ttl <= *old) {
+			return nil
+		}
+	}
+	gs.v4[subnet] = ttl
+	return c.applyUnionLocked()
+}
+
+func (c *CombinedIPSet) AddIPv6(id intID.ID, subnet IPv6Subnet, ttl IPSetTimeout) error {
+	c.locker.Lock()
+	defer c.locker.Unlock()
+
+	gs := c.ensureGroup(id)
+	if old, ok := gs.v6[subnet]; ok {
+		if old == nil || (ttl != nil && old != nil && *ttl <= *old) {
+			return nil
+		}
+	}
+	gs.v6[subnet] = ttl
+	return c.applyUnionLocked()
+}
+
+func (c *CombinedIPSet) Enable() error {
+	return c.ipset.Enable()
+}
+
+func (c *CombinedIPSet) Disable() error {
+	return c.ipset.Disable()
+}
+
+func (c *CombinedIPSet) IPSet() *IPSet {
+	return c.ipset
+}
+
+func copyIPv4(in map[IPv4Subnet]IPSetTimeout) map[IPv4Subnet]IPSetTimeout {
+	out := make(map[IPv4Subnet]IPSetTimeout, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func copyIPv6(in map[IPv6Subnet]IPSetTimeout) map[IPv6Subnet]IPSetTimeout {
+	out := make(map[IPv6Subnet]IPSetTimeout, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *CombinedIPSet) ListGroupIPv4(id intID.ID) map[IPv4Subnet]IPSetTimeout {
+	c.locker.Lock()
+	defer c.locker.Unlock()
+	if gs, ok := c.groups[id]; ok {
+		return copyIPv4(gs.v4)
+	}
+	return nil
+}
+
+func (c *CombinedIPSet) ListGroupIPv6(id intID.ID) map[IPv6Subnet]IPSetTimeout {
+	c.locker.Lock()
+	defer c.locker.Unlock()
+	if gs, ok := c.groups[id]; ok {
+		return copyIPv6(gs.v6)
+	}
+	return nil
+}
+
+func (nh *Helper) SharedIPSet(ifaceName string) *CombinedIPSet {
+	nh.ipsetMu.Lock()
+	defer nh.ipsetMu.Unlock()
+
+	if cs, ok := nh.ipsetByIf[ifaceName]; ok {
+		return cs
+	}
+	ipset := nh.IPSet(ifaceName)
+	cs := NewCombinedIPSet(ipset)
+	nh.ipsetByIf[ifaceName] = cs
+	return cs
 }

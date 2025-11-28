@@ -87,7 +87,7 @@ package:
 	echo 'Description: $(PKG_DESCRIPTION)' >> $(BUILD_DIR)/control/control
 	echo 'Section: net' >> $(BUILD_DIR)/control/control
 	echo 'Priority: optional' >> $(BUILD_DIR)/control/control
-	echo 'Depends: libc, iptables, socat' >> $(BUILD_DIR)/control/control
+	echo 'Depends: libc, ipset, iptables, socat' >> $(BUILD_DIR)/control/control
 
 
 	$(call _copy_files,./files/common)
