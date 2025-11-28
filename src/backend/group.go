@@ -13,7 +13,6 @@ import (
 	"magitrickle/models"
 	"magitrickle/utils/netfilterTools"
 
-	"github.com/rs/zerolog/log"
 	"github.com/vishvananda/netlink"
 )
 
@@ -165,17 +164,13 @@ func (g *Group) enable() error {
 	}
 
 	ipset := g.app.nfHelper.IPSet(g.ID.String())
-	ipsetToLink := g.app.nfHelper.IPSetToLink(g.ID.String(), g.Interface, ipset)
-	if err := ipsetToLink.ClearIfDisabled(); err != nil {
-		return fmt.Errorf("failed to clear iptables: %w", err)
-	}
-
 	if err := ipset.Enable(); err != nil {
 		return fmt.Errorf("failed to initialize ipset: %w", err)
 	}
 	g.ipset = ipset
 
-	if err := ipsetToLink.Enable(); err != nil {
+	ipsetToLink := g.app.nfHelper.SharedIPSetToLink(g.Interface)
+	if err := ipsetToLink.AddIPSet(ipset); err != nil {
 		return fmt.Errorf("failed to link ipset to interface: %w", err)
 	}
 	g.ipsetToLink = ipsetToLink
@@ -208,7 +203,7 @@ func (g *Group) disable() error {
 		if g.ipsetToLink == nil {
 			return nil
 		}
-		if err := g.ipsetToLink.Disable(); err != nil {
+		if err := g.ipsetToLink.RemoveIPSet(g.ipset); err != nil {
 			return fmt.Errorf("failed to unlink ipset from interface: %w", err)
 		}
 		g.ipsetToLink = nil
@@ -306,82 +301,12 @@ RuleLoop:
 		}
 	}
 
-	oldIPv4SubnetList, err := g.listIPv4Subnets()
-	if err != nil {
-		return fmt.Errorf("failed to get old ipset list: %w", err)
-	}
-	for subnet, newTTL := range newIPv4SubnetList {
-		if oldTTL, ok := oldIPv4SubnetList[subnet]; ok {
-			if oldTTL == nil || (newTTL != nil && *newTTL < *oldTTL) {
-				continue
-			}
-		}
-
-		if err := g.addIPv4Subnet(subnet, newTTL); err != nil {
-			log.Error().
-				Err(err).
-				Str("subnet", subnet.String()).
-				Msg("failed to add subnet")
-		} else {
-			log.Debug().
-				Str("subnet", subnet.String()).
-				Msg("added subnet")
-		}
-	}
-	for subnet := range oldIPv4SubnetList {
-		if _, ok := newIPv4SubnetList[subnet]; ok {
-			continue
-		}
-
-		if err := g.delIPv4Subnet(subnet); err != nil {
-			log.Error().
-				Err(err).
-				Str("subnet", subnet.String()).
-				Msg("failed to delete subnet")
-		} else {
-			log.Debug().
-				Str("subnet", subnet.String()).
-				Msg("deleted subnet")
-		}
+	if err := g.ipset.ReplaceIPv4Subnets(newIPv4SubnetList); err != nil {
+		return fmt.Errorf("failed to sync IPv4 ipset list: %w", err)
 	}
 
-	oldIPv6SubnetList, err := g.listIPv6Subnets()
-	if err != nil {
-		return fmt.Errorf("failed to get old ipset list: %w", err)
-	}
-	for subnet, newTTL := range newIPv6SubnetList {
-		if oldTTL, ok := oldIPv6SubnetList[subnet]; ok {
-			if oldTTL == nil || (newTTL != nil && *newTTL < *oldTTL) {
-				continue
-			}
-		}
-
-		if err := g.addIPv6Subnet(subnet, newTTL); err != nil {
-			log.Error().
-				Err(err).
-				Str("subnet", subnet.String()).
-				Msg("failed to add subnet")
-		} else {
-			log.Debug().
-				Str("subnet", subnet.String()).
-				Msg("added subnet")
-		}
-	}
-	for subnet := range oldIPv6SubnetList {
-		if _, ok := newIPv6SubnetList[subnet]; ok {
-			continue
-		}
-
-		if err := g.delIPv6Subnet(subnet); err != nil {
-			log.Error().
-				Err(err).
-				Str("subnet", subnet.String()).
-				Msg("failed to delete subnet")
-		} else {
-			log.Debug().
-				Str("subnet", subnet.String()).
-				Msg("deleted subnet")
-		}
+	if err := g.ipset.ReplaceIPv6Subnets(newIPv6SubnetList); err != nil {
+		return fmt.Errorf("failed to sync IPv6 ipset list: %w", err)
 	}
 
 	return nil

@@ -4,7 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
+	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -201,21 +202,94 @@ func (r *IPSet) ListIPv6Subnets() (map[IPv6Subnet]IPSetTimeout, error) {
 	return addresses, nil
 }
 
-func (r *IPSet) ipsetCreate() error {
-	err := netlink.IpsetCreate(r.ipsetName+"_4", "hash:net", netlink.IpsetCreateOptions{
-		Timeout: func(i uint32) *uint32 { return &i }(300),
-		Family:  unix.AF_INET,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create ipset: %w", err)
+func formatSubnet(addr []byte, cidr uint8) string {
+	ip := net.IP(addr).String()
+	if cidr == 0 {
+		return ip
+	}
+	return fmt.Sprintf("%s/%d", ip, cidr)
+}
+
+func (r *IPSet) replaceSubnets(setName string, family string, subnets []string, timeouts []IPSetTimeout) error {
+	var builder strings.Builder
+	builder.WriteString(fmt.Sprintf("create %s hash:net family %s timeout 300 -exist\n", setName, family))
+	builder.WriteString(fmt.Sprintf("flush %s\n", setName))
+
+	for i, subnet := range subnets {
+		if timeouts[i] == nil {
+			builder.WriteString(fmt.Sprintf("add %s %s timeout 0 -exist\n", setName, subnet))
+			continue
+		}
+		builder.WriteString(fmt.Sprintf("add %s %s timeout %d -exist\n", setName, subnet, *timeouts[i]))
 	}
 
-	err = netlink.IpsetCreate(r.ipsetName+"_6", "hash:net", netlink.IpsetCreateOptions{
-		Timeout: func(i uint32) *uint32 { return &i }(300),
-		Family:  unix.AF_INET6,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create ipset: %w", err)
+	cmd := exec.Command("ipset", "restore")
+	cmd.Stdin = strings.NewReader(builder.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ipset restore failed: %w, output: %s", err, string(out))
+	}
+	return nil
+}
+
+func (r *IPSet) ReplaceIPv4Subnets(subnets map[IPv4Subnet]IPSetTimeout) error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if !r.enabled.Load() {
+		return nil
+	}
+
+	subnetStrings := make([]string, 0, len(subnets))
+	timeouts := make([]IPSetTimeout, 0, len(subnets))
+	for subnet, ttl := range subnets {
+		subnetStrings = append(subnetStrings, formatSubnet(subnet.Address[:], subnet.CIDR))
+		timeouts = append(timeouts, ttl)
+	}
+
+	return r.replaceSubnets(r.ipsetName+"_4", "inet", subnetStrings, timeouts)
+}
+
+func (r *IPSet) ReplaceIPv6Subnets(subnets map[IPv6Subnet]IPSetTimeout) error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if !r.enabled.Load() {
+		return nil
+	}
+
+	subnetStrings := make([]string, 0, len(subnets))
+	timeouts := make([]IPSetTimeout, 0, len(subnets))
+	for subnet, ttl := range subnets {
+		subnetStrings = append(subnetStrings, formatSubnet(subnet.Address[:], subnet.CIDR))
+		timeouts = append(timeouts, ttl)
+	}
+
+	return r.replaceSubnets(r.ipsetName+"_6", "inet6", subnetStrings, timeouts)
+}
+
+func (r *IPSet) ipsetCreate() error {
+	create := func(name string, family uint8) error {
+		err := netlink.IpsetCreate(name, "hash:net", netlink.IpsetCreateOptions{
+			Timeout: func(i uint32) *uint32 { return &i }(300),
+			Family:  family,
+		})
+		if err != nil && !errors.Is(err, unix.EEXIST) {
+			return fmt.Errorf("failed to create ipset %s: %w", name, err)
+		}
+		if errors.Is(err, unix.EEXIST) {
+			if flushErr := netlink.IpsetFlush(name); flushErr != nil {
+				return fmt.Errorf("failed to flush ipset %s: %w", name, flushErr)
+			}
+		}
+		return nil
+	}
+
+	if err := create(r.ipsetName+"_4", uint8(unix.AF_INET)); err != nil {
+		return err
+	}
+
+	if err := create(r.ipsetName+"_6", uint8(unix.AF_INET6)); err != nil {
+		return err
 	}
 
 	return nil
@@ -223,16 +297,16 @@ func (r *IPSet) ipsetCreate() error {
 
 func (r *IPSet) ipsetDestroy() error {
 	var errs []error
-	err := netlink.IpsetDestroy(r.ipsetName + "_4")
-	if err != nil && !os.IsNotExist(err) {
+
+	if err := netlink.IpsetFlush(r.ipsetName + "_4"); err != nil && !errors.Is(err, unix.ENOENT) {
 		errs = append(errs, err)
 	}
-	err = netlink.IpsetDestroy(r.ipsetName + "_6")
-	if err != nil && !os.IsNotExist(err) {
+	if err := netlink.IpsetFlush(r.ipsetName + "_6"); err != nil && !errors.Is(err, unix.ENOENT) {
 		errs = append(errs, err)
 	}
-	if errs != nil {
-		return fmt.Errorf("failed to destroy ipsets: %w", errors.Join(errs...))
+
+	if len(errs) > 0 {
+		return fmt.Errorf("failed to flush ipsets: %w", errors.Join(errs...))
 	}
 	return nil
 }
@@ -242,17 +316,7 @@ func (r *IPSet) enable() error {
 		return nil
 	}
 
-	err := r.ipsetDestroy()
-	if err != nil {
-		return err
-	}
-
-	err = r.ipsetCreate()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return r.ipsetCreate()
 }
 
 func (r *IPSet) Enable() error {

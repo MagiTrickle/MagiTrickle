@@ -158,6 +158,7 @@ func (r *Records) cleanupRecords() {
 			delete(r.records, name)
 		}
 	}
+
 }
 
 func New() *Records {

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -23,8 +23,7 @@ type IPSetToLink struct {
 
 	chainName string
 	ifaceName string
-	startIdx  uint32
-	ipset     *IPSet
+	ipsets    map[string]*IPSet
 	nh        *Helper
 	mark      uint32
 	table     int
@@ -39,86 +38,57 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables, table string) 
 		return nil
 	}
 
+	var builder strings.Builder
+	if len(r.ipsets) == 0 {
+		return nil
+	}
+
 	if table == "" || table == "filter" {
-		err := ipt.NewChain("filter", r.chainName)
-		if err != nil {
-			// If not "AlreadyExists"
-			if eerr, eok := err.(*iptables.Error); !(eok && eerr.ExitStatus() == 1) {
-				return fmt.Errorf("failed to create chain: %w", err)
-			}
-		}
-
+		builder.WriteString("*filter\n")
+		builder.WriteString(fmt.Sprintf(":%s - [0:0]\n", r.chainName))
 		if r.ifaceName != Blackhole {
-			err = ipt.AppendUnique("filter", r.chainName, "-o", r.ifaceName, "-j", "ACCEPT")
-			if err != nil {
-				return fmt.Errorf("failed to fix protect for IPv4: %w", err)
+			builder.WriteString(fmt.Sprintf("-A %s -o %s -j ACCEPT\n", r.chainName, r.ifaceName))
+		}
+		for _, ipset := range r.ipsets {
+			if ipt.Proto() == iptables.ProtocolIPv4 {
+				builder.WriteString(fmt.Sprintf("-A FORWARD -m set --match-set %s_4 dst -j %s\n", ipset.ipsetName, r.chainName))
+			} else {
+				builder.WriteString(fmt.Sprintf("-A FORWARD -m set --match-set %s_6 dst -j %s\n", ipset.ipsetName, r.chainName))
 			}
 		}
-
-		if ipt.Proto() == iptables.ProtocolIPv4 {
-			err = ipt.AppendUnique("filter", "FORWARD", "-m", "set", "--match-set", r.ipset.ipsetName+"_4", "dst", "-j", r.chainName)
-		} else {
-			err = ipt.AppendUnique("filter", "FORWARD", "-m", "set", "--match-set", r.ipset.ipsetName+"_6", "dst", "-j", r.chainName)
-		}
-		if err != nil {
-			return fmt.Errorf("failed to append rule to PREROUTING: %w", err)
-		}
+		builder.WriteString("COMMIT\n")
 	}
 
 	if table == "" || table == "mangle" {
-		err := ipt.NewChain("mangle", r.chainName)
-		if err != nil {
-			// If not "AlreadyExists"
-			if eerr, eok := err.(*iptables.Error); !(eok && eerr.ExitStatus() == 1) {
-				return fmt.Errorf("failed to create chain: %w", err)
+		builder.WriteString("*mangle\n")
+		builder.WriteString(fmt.Sprintf(":%s - [0:0]\n", r.chainName))
+		builder.WriteString(fmt.Sprintf("-A %s -j MARK --set-mark %d\n", r.chainName, r.mark))
+		builder.WriteString(fmt.Sprintf("-A %s -j CONNMARK --save-mark\n", r.chainName))
+		for _, ipset := range r.ipsets {
+			if ipt.Proto() == iptables.ProtocolIPv4 {
+				builder.WriteString(fmt.Sprintf("-A PREROUTING -m set --match-set %s_4 dst -j %s\n", ipset.ipsetName, r.chainName))
+			} else {
+				builder.WriteString(fmt.Sprintf("-A PREROUTING -m set --match-set %s_6 dst -j %s\n", ipset.ipsetName, r.chainName))
 			}
 		}
-
-		for _, iptablesArgs := range [][]string{
-			{"-j", "MARK", "--set-mark", strconv.Itoa(int(r.mark))},
-			{"-j", "CONNMARK", "--save-mark"},
-		} {
-			err = ipt.AppendUnique("mangle", r.chainName, iptablesArgs...)
-			if err != nil {
-				return fmt.Errorf("failed to append rule: %w", err)
-			}
-		}
-
-		if ipt.Proto() == iptables.ProtocolIPv4 {
-			err = ipt.AppendUnique("mangle", "PREROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_4", "dst", "-j", r.chainName)
-		} else {
-			err = ipt.AppendUnique("mangle", "PREROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_6", "dst", "-j", r.chainName)
-		}
-		if err != nil {
-			return fmt.Errorf("failed to append rule to PREROUTING: %w", err)
-		}
+		builder.WriteString("COMMIT\n")
 	}
 
 	if table == "" || table == "nat" {
-		err := ipt.NewChain("nat", r.chainName)
-		if err != nil {
-			// If not "AlreadyExists"
-			if eerr, eok := err.(*iptables.Error); !(eok && eerr.ExitStatus() == 1) {
-				return fmt.Errorf("failed to create chain: %w", err)
+		builder.WriteString("*nat\n")
+		builder.WriteString(fmt.Sprintf(":%s - [0:0]\n", r.chainName))
+		builder.WriteString(fmt.Sprintf("-A %s -j MASQUERADE\n", r.chainName))
+		for _, ipset := range r.ipsets {
+			if ipt.Proto() == iptables.ProtocolIPv4 {
+				builder.WriteString(fmt.Sprintf("-A POSTROUTING -m set --match-set %s_4 dst -j %s\n", ipset.ipsetName, r.chainName))
+			} else {
+				builder.WriteString(fmt.Sprintf("-A POSTROUTING -m set --match-set %s_6 dst -j %s\n", ipset.ipsetName, r.chainName))
 			}
 		}
-
-		err = ipt.AppendUnique("nat", r.chainName, "-j", "MASQUERADE")
-		if err != nil {
-			return fmt.Errorf("failed to create rule: %w", err)
-		}
-
-		if ipt.Proto() == iptables.ProtocolIPv4 {
-			err = ipt.AppendUnique("nat", "POSTROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_4", "dst", "-j", r.chainName)
-		} else {
-			err = ipt.AppendUnique("nat", "POSTROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_6", "dst", "-j", r.chainName)
-		}
-		if err != nil {
-			return fmt.Errorf("failed to append rule to POSTROUTING: %w", err)
-		}
+		builder.WriteString("COMMIT\n")
 	}
 
-	return nil
+	return applyRestore(ipt.Proto(), builder.String())
 }
 
 func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
@@ -134,13 +104,15 @@ func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
 		errs = append(errs, fmt.Errorf("failed to clear chain: %w", err))
 	}
 
-	if ipt.Proto() == iptables.ProtocolIPv4 {
-		err = ipt.DeleteIfExists("filter", "FORWARD", "-m", "set", "--match-set", r.ipset.ipsetName+"_4", "dst", "-j", r.chainName)
-	} else {
-		err = ipt.DeleteIfExists("filter", "FORWARD", "-m", "set", "--match-set", r.ipset.ipsetName+"_6", "dst", "-j", r.chainName)
-	}
-	if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
-		errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+	for _, ipset := range r.ipsets {
+		if ipt.Proto() == iptables.ProtocolIPv4 {
+			err = ipt.DeleteIfExists("filter", "FORWARD", "-m", "set", "--match-set", ipset.ipsetName+"_4", "dst", "-j", r.chainName)
+		} else {
+			err = ipt.DeleteIfExists("filter", "FORWARD", "-m", "set", "--match-set", ipset.ipsetName+"_6", "dst", "-j", r.chainName)
+		}
+		if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
+			errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+		}
 	}
 
 	err = ipt.DeleteChain("filter", r.chainName)
@@ -153,13 +125,15 @@ func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
 		errs = append(errs, fmt.Errorf("failed to clear chain: %w", err))
 	}
 
-	if ipt.Proto() == iptables.ProtocolIPv4 {
-		err = ipt.DeleteIfExists("mangle", "PREROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_4", "dst", "-j", r.chainName)
-	} else {
-		err = ipt.DeleteIfExists("mangle", "PREROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_6", "dst", "-j", r.chainName)
-	}
-	if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
-		errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+	for _, ipset := range r.ipsets {
+		if ipt.Proto() == iptables.ProtocolIPv4 {
+			err = ipt.DeleteIfExists("mangle", "PREROUTING", "-m", "set", "--match-set", ipset.ipsetName+"_4", "dst", "-j", r.chainName)
+		} else {
+			err = ipt.DeleteIfExists("mangle", "PREROUTING", "-m", "set", "--match-set", ipset.ipsetName+"_6", "dst", "-j", r.chainName)
+		}
+		if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
+			errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+		}
 	}
 
 	err = ipt.DeleteChain("mangle", r.chainName)
@@ -172,13 +146,15 @@ func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
 		errs = append(errs, fmt.Errorf("failed to clear chain: %w", err))
 	}
 
-	if ipt.Proto() == iptables.ProtocolIPv4 {
-		err = ipt.DeleteIfExists("nat", "POSTROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_4", "dst", "-j", r.chainName)
-	} else {
-		err = ipt.DeleteIfExists("nat", "POSTROUTING", "-m", "set", "--match-set", r.ipset.ipsetName+"_6", "dst", "-j", r.chainName)
-	}
-	if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
-		errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+	for _, ipset := range r.ipsets {
+		if ipt.Proto() == iptables.ProtocolIPv4 {
+			err = ipt.DeleteIfExists("nat", "POSTROUTING", "-m", "set", "--match-set", ipset.ipsetName+"_4", "dst", "-j", r.chainName)
+		} else {
+			err = ipt.DeleteIfExists("nat", "POSTROUTING", "-m", "set", "--match-set", ipset.ipsetName+"_6", "dst", "-j", r.chainName)
+		}
+		if err != nil && !(errors.As(err, iptErr) && (*iptErr).ExitStatus() == 2) {
+			errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+		}
 	}
 
 	err = ipt.DeleteChain("nat", r.chainName)
@@ -380,37 +356,28 @@ func (r *IPSetToLink) deleteIPRoute() error {
 }
 
 func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
-	// Find unused mark and table
-	markMap := make(map[uint32]struct{})
-	tableMap := map[int]struct{}{0: {}, 253: {}, 254: {}, 255: {}}
+	return r.nh.NextMarkAndTable()
+}
 
-	rules, err := netlink.RuleList(nl.FAMILY_ALL)
-	if err != nil {
-		return 0, fmt.Errorf("error while getting rules: %w", err)
-	}
-	for _, rule := range rules {
-		markMap[rule.Mark] = struct{}{}
-		tableMap[rule.Table] = struct{}{}
+func (r *IPSetToLink) applyTablesLocked(table string) error {
+	if len(r.ipsets) == 0 {
+		return nil
 	}
 
-	routes, err := netlink.RouteListFiltered(nl.FAMILY_ALL, &netlink.Route{}, netlink.RT_FILTER_TABLE)
-	if err != nil {
-		return 0, fmt.Errorf("error while getting routes: %w", err)
+	if err := r.deleteIPTablesRules(r.nh.IPTables4); err != nil {
+		return err
 	}
-	for _, route := range routes {
-		tableMap[route.Table] = struct{}{}
-	}
-
-	for idx = r.startIdx; idx < 0x7ffffffe; idx++ {
-		if _, exists := tableMap[int(idx)]; !exists {
-			break
-		}
-		if _, exists := markMap[idx]; !exists {
-			break
-		}
+	if err := r.deleteIPTablesRules(r.nh.IPTables6); err != nil {
+		return err
 	}
 
-	return idx, nil
+	if err := r.insertIPTablesRules(r.nh.IPTables4, table); err != nil {
+		return err
+	}
+	if err := r.insertIPTablesRules(r.nh.IPTables6, table); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (r *IPSetToLink) enable() error {
@@ -425,23 +392,7 @@ func (r *IPSetToLink) enable() error {
 	}
 	r.mark, r.table = idx, int(idx)
 
-	err = r.deleteIPTablesRules(r.nh.IPTables4)
-	if err != nil {
-		return err
-	}
-
-	err = r.insertIPTablesRules(r.nh.IPTables4, "")
-	if err != nil {
-		return err
-	}
-
-	err = r.deleteIPTablesRules(r.nh.IPTables6)
-	if err != nil {
-		return err
-	}
-
-	err = r.insertIPTablesRules(r.nh.IPTables6, "")
-	if err != nil {
+	if err := r.applyTablesLocked(""); err != nil {
 		return err
 	}
 
@@ -462,17 +413,7 @@ func (r *IPSetToLink) Enable() error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	err := r.enable()
-	if err != nil {
-		r.disable()
-	} else {
-		log.Debug().
-			Int("table", r.table).
-			Int("mark", int(r.mark)).
-			Msg("using ip table and mark")
-	}
-
-	return err
+	return r.enable()
 }
 
 func (r *IPSetToLink) disable() error {
@@ -496,20 +437,45 @@ func (r *IPSetToLink) Disable() error {
 	return r.disable()
 }
 
-func (r *IPSetToLink) ClearIfDisabled() error {
+func (r *IPSetToLink) AddIPSet(ipset *IPSet) error {
+	if ipset == nil {
+		return nil
+	}
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if r.enabled.Load() {
+	if _, exists := r.ipsets[ipset.ipsetName]; exists {
 		return nil
 	}
+	r.ipsets[ipset.ipsetName] = ipset
 
-	var errs []error
-	errs = append(errs, r.deleteIPRoute())
-	errs = append(errs, r.deleteIPRule())
-	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables4))
-	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables6))
-	return errors.Join(errs...)
+	if err := r.enable(); err != nil {
+		delete(r.ipsets, ipset.ipsetName)
+		return err
+	}
+
+	log.Debug().
+		Int("table", r.table).
+		Int("mark", int(r.mark)).
+		Str("ipset", ipset.ipsetName).
+		Msg("linked ipset to interface")
+
+	return r.applyTablesLocked("")
+}
+
+func (r *IPSetToLink) RemoveIPSet(ipset *IPSet) error {
+	if ipset == nil {
+		return nil
+	}
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	delete(r.ipsets, ipset.ipsetName)
+	if len(r.ipsets) == 0 {
+		return r.disable()
+	}
+
+	return r.applyTablesLocked("")
 }
 
 func (r *IPSetToLink) NetfilterDHook(iptType, table string) error {
@@ -521,14 +487,12 @@ func (r *IPSetToLink) NetfilterDHook(iptType, table string) error {
 	}
 
 	if iptType == "" || iptType == "iptables" {
-		err := r.insertIPTablesRules(r.nh.IPTables4, table)
-		if err != nil {
+		if err := r.applyTablesLocked(table); err != nil {
 			return err
 		}
 	}
 	if iptType == "" || iptType == "ip6tables" {
-		err := r.insertIPTablesRules(r.nh.IPTables6, table)
-		if err != nil {
+		if err := r.applyTablesLocked(table); err != nil {
 			return err
 		}
 	}
@@ -550,11 +514,5 @@ func (r *IPSetToLink) LinkUpdateHook(event netlink.LinkUpdate) error {
 }
 
 func (nh *Helper) IPSetToLink(name string, ifaceName string, ipset *IPSet) *IPSetToLink {
-	return &IPSetToLink{
-		nh:        nh,
-		chainName: nh.ChainPrefix + name,
-		ifaceName: ifaceName,
-		ipset:     ipset,
-		startIdx:  nh.StartIdx,
-	}
+	return nh.SharedIPSetToLink(ifaceName)
 }

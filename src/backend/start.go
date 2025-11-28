@@ -60,17 +60,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 
 	a.startDNSListeners(newCtx, errChan)
 
-	var interfaceAddrs []netlink.Addr
-	for _, linkName := range a.config.Link {
-		link, err := netlink.LinkByName(linkName)
-		if err != nil {
-			return fmt.Errorf("failed to find link %s: %w", linkName, err)
-		}
-		linkAddrList, err := netlink.AddrList(link, nl.FAMILY_ALL)
-		if err != nil {
-			return fmt.Errorf("failed to list address of interface %s: %w", linkName, err)
-		}
-		interfaceAddrs = append(interfaceAddrs, linkAddrList...)
+	interfaceAddrs, err := a.getInterfaceAddresses()
+	if err != nil {
+		return err
 	}
 
 	if !a.config.DNSProxy.DisableRemap53 {

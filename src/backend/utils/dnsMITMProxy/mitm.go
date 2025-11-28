@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -18,9 +20,51 @@ type DNSMITMProxy struct {
 
 	RequestHook  func(net.Addr, dns.Msg, string) (*dns.Msg, *dns.Msg, error)
 	ResponseHook func(net.Addr, dns.Msg, dns.Msg, string) (*dns.Msg, error)
+
+	udpBufPool sync.Pool
+	tcpBufPool sync.Pool
+	udpWorkers int
+	tcpWorkers int
 }
 
-func (p DNSMITMProxy) requestDNS(req []byte, network string) ([]byte, error) {
+func (p *DNSMITMProxy) initPools() {
+	if p.udpWorkers <= 0 {
+		p.udpWorkers = 32
+	}
+	if p.tcpWorkers <= 0 {
+		p.tcpWorkers = 32
+	}
+	if p.udpBufPool.New == nil {
+		p.udpBufPool.New = func() any {
+			return make([]byte, dns.MaxMsgSize)
+		}
+	}
+	if p.tcpBufPool.New == nil {
+		p.tcpBufPool.New = func() any {
+			return make([]byte, dns.MaxMsgSize)
+		}
+	}
+}
+
+func (p *DNSMITMProxy) getUDPBuffer() []byte {
+	p.initPools()
+	return p.udpBufPool.Get().([]byte)
+}
+
+func (p *DNSMITMProxy) putUDPBuffer(buf []byte) {
+	p.udpBufPool.Put(buf[:cap(buf)])
+}
+
+func (p *DNSMITMProxy) getTCPBuffer() []byte {
+	p.initPools()
+	return p.tcpBufPool.Get().([]byte)
+}
+
+func (p *DNSMITMProxy) putTCPBuffer(buf []byte) {
+	p.tcpBufPool.Put(buf[:cap(buf)])
+}
+
+func (p *DNSMITMProxy) requestDNS(req []byte, network string) ([]byte, error) {
 	upstreamConn, err := net.Dial(network, net.JoinHostPort(p.UpstreamDNSAddress, fmt.Sprintf("%d", p.UpstreamDNSPort)))
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial DNS upstream: %w", err)
@@ -64,7 +108,7 @@ func (p DNSMITMProxy) requestDNS(req []byte, network string) ([]byte, error) {
 	return resp[:n], nil
 }
 
-func (p DNSMITMProxy) processReq(clientAddr net.Addr, req []byte, network string) ([]byte, error) {
+func (p *DNSMITMProxy) processReq(clientAddr net.Addr, req []byte, network string) ([]byte, error) {
 	var reqMsg dns.Msg
 	if p.RequestHook != nil || p.ResponseHook != nil {
 		err := reqMsg.Unpack(req)
@@ -122,12 +166,15 @@ func (p DNSMITMProxy) processReq(clientAddr net.Addr, req []byte, network string
 	return resp, nil
 }
 
-func (p DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
+func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
+	p.initPools()
 	listener, err := net.ListenTCP("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("failed to listen tcp port: %v", err)
 	}
 	defer func() { _ = listener.Close() }()
+
+	sem := make(chan struct{}, p.tcpWorkers)
 
 	for {
 		// Exit if context is done
@@ -141,24 +188,42 @@ func (p DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 			continue
 		}
 
+		select {
+		case sem <- struct{}{}:
+		default:
+			log.Warn().Msg("tcp worker limit reached, dropping connection")
+			_ = conn.Close()
+			continue
+		}
+
 		go func(clientConn net.Conn) {
-			defer func() { _ = clientConn.Close() }()
+			defer func() {
+				<-sem
+				_ = clientConn.Close()
+			}()
 
 			var respLen uint16
-			err = binary.Read(clientConn, binary.BigEndian, &respLen)
-			if err != nil {
+			if err = binary.Read(clientConn, binary.BigEndian, &respLen); err != nil {
 				log.Error().Err(err).Msg("failed to read length")
 				return
 			}
 
-			req := make([]byte, int(respLen))
-			_, err = clientConn.Read(req)
-			if err != nil {
+			buf := p.getTCPBuffer()
+			if int(respLen) > len(buf) {
+				p.putTCPBuffer(buf)
+				log.Error().Msg("tcp request length exceeds buffer")
+				return
+			}
+
+			req := buf[:int(respLen)]
+			if _, err = io.ReadFull(clientConn, req); err != nil {
+				p.putTCPBuffer(buf)
 				log.Error().Err(err).Msg("failed to read tcp request")
 				return
 			}
 
 			resp, err := p.processReq(clientConn.RemoteAddr(), req, "tcp")
+			p.putTCPBuffer(buf)
 			if err != nil {
 				var networkErr net.Error
 				if errors.As(err, &networkErr) && networkErr.Timeout() {
@@ -183,12 +248,50 @@ func (p DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 	}
 }
 
-func (p DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
+func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
+	p.initPools()
 	conn, err := net.ListenUDP("udp", addr)
 	if err != nil {
 		return fmt.Errorf("failed to listen udp port: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
+
+	type udpJob struct {
+		buffer []byte
+		data   []byte
+		addr   *net.UDPAddr
+	}
+
+	jobs := make(chan udpJob, p.udpWorkers*2)
+	for i := 0; i < p.udpWorkers; i++ {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case job := <-jobs:
+					if job.buffer == nil {
+						continue
+					}
+					resp, err := p.processReq(job.addr, job.data, "udp")
+					p.putUDPBuffer(job.buffer)
+					if err != nil {
+						var networkErr net.Error
+						if errors.As(err, &networkErr) && networkErr.Timeout() {
+							log.Warn().Err(err).Msg("connection deadline exceeded")
+						} else {
+							log.Error().Err(err).Msg("failed to process request")
+						}
+						continue
+					}
+
+					if _, err = conn.WriteToUDP(resp, job.addr); err != nil {
+						log.Error().Err(err).Msg("failed to send response")
+					}
+				}
+			}
+		}()
+	}
 
 	for {
 		// Exit if context is done
@@ -196,31 +299,25 @@ func (p DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 			return nil
 		}
 
-		req := make([]byte, dns.MaxMsgSize)
-		n, clientAddr, err := conn.ReadFromUDP(req)
+		buf := p.getUDPBuffer()
+		n, clientAddr, err := conn.ReadFromUDP(buf)
 		if err != nil {
+			p.putUDPBuffer(buf)
 			log.Error().Err(err).Msg("failed to read udp request")
 			continue
 		}
-		req = req[:n]
 
-		go func(clientConn *net.UDPConn, clientAddr *net.UDPAddr) {
-			resp, err := p.processReq(clientAddr, req, "udp")
-			if err != nil {
-				var networkErr net.Error
-				if errors.As(err, &networkErr) && networkErr.Timeout() {
-					log.Warn().Err(err).Msg("connection deadline exceeded")
-				} else {
-					log.Error().Err(err).Msg("failed to process request")
-				}
-				return
-			}
+		job := udpJob{
+			buffer: buf,
+			data:   buf[:n],
+			addr:   clientAddr,
+		}
 
-			_, err = clientConn.WriteToUDP(resp, clientAddr)
-			if err != nil {
-				log.Error().Err(err).Msg("failed to send response")
-				return
-			}
-		}(conn, clientAddr)
+		select {
+		case jobs <- job:
+		default:
+			p.putUDPBuffer(buf)
+			log.Warn().Msg("udp worker backlog full, dropping packet")
+		}
 	}
 }

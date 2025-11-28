@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -28,46 +28,36 @@ func (r *PortRemap) insertIPTablesRules(ipt *iptables.IPTables, table string) er
 		return nil
 	}
 	if table == "" || table == "nat" {
-		err := ipt.NewChain("nat", r.chainName)
-		if err != nil {
-			// If not "AlreadyExists"
-			if eerr, eok := err.(*iptables.Error); !(eok && eerr.ExitStatus() == 1) {
-				return fmt.Errorf("failed to create chain: %w", err)
-			}
-		}
+		_ = ipt.DeleteIfExists("nat", "PREROUTING", "-j", r.chainName)
 
+		var builder strings.Builder
+		builder.WriteString("*nat\n")
+		builder.WriteString(fmt.Sprintf(":%s - [0:0]\n", r.chainName))
+
+		ruleCount := 0
 		for _, addr := range r.addresses {
 			if !((ipt.Proto() == iptables.ProtocolIPv4 && len(addr.IP) == net.IPv4len) || (ipt.Proto() == iptables.ProtocolIPv6 && len(addr.IP) == net.IPv6len)) {
 				continue
 			}
 
 			if ipt.Proto() != iptables.ProtocolIPv6 {
-				for _, iptablesArgs := range [][]string{
-					{"-p", "tcp", "-d", addr.IP.String(), "--dport", fmt.Sprintf("%d", r.from), "-j", "REDIRECT", "--to-port", fmt.Sprintf("%d", r.to)},
-					{"-p", "udp", "-d", addr.IP.String(), "--dport", fmt.Sprintf("%d", r.from), "-j", "REDIRECT", "--to-port", fmt.Sprintf("%d", r.to)},
-				} {
-					err = ipt.AppendUnique("nat", r.chainName, iptablesArgs...)
-					if err != nil {
-						return fmt.Errorf("failed to append rule: %w", err)
-					}
-				}
+				builder.WriteString(fmt.Sprintf("-A %s -p tcp -d %s --dport %d -j REDIRECT --to-port %d\n", r.chainName, addr.IP.String(), r.from, r.to))
+				builder.WriteString(fmt.Sprintf("-A %s -p udp -d %s --dport %d -j REDIRECT --to-port %d\n", r.chainName, addr.IP.String(), r.from, r.to))
 			} else {
-				for _, iptablesArgs := range [][]string{
-					{"-p", "tcp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
-					{"-p", "udp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
-				} {
-					err = ipt.AppendUnique("nat", r.chainName, iptablesArgs...)
-					if err != nil {
-						return fmt.Errorf("failed to append rule: %w", err)
-					}
-				}
+				builder.WriteString(fmt.Sprintf("-A %s -p tcp -d %s --dport %d -j DNAT --to-destination :%d\n", r.chainName, addr.IP.String(), r.from, r.to))
+				builder.WriteString(fmt.Sprintf("-A %s -p udp -d %s --dport %d -j DNAT --to-destination :%d\n", r.chainName, addr.IP.String(), r.from, r.to))
 			}
+			ruleCount++
 		}
 
-		err = ipt.InsertUnique("nat", "PREROUTING", 1, "-j", r.chainName)
-		if err != nil {
-			return fmt.Errorf("failed to linking chain: %w", err)
+		if ruleCount == 0 {
+			return nil
 		}
+
+		builder.WriteString(fmt.Sprintf("-I PREROUTING 1 -j %s\n", r.chainName))
+		builder.WriteString("COMMIT\n")
+
+		return applyRestore(ipt.Proto(), builder.String())
 	}
 
 	return nil
