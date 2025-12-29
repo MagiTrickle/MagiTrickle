@@ -1,4 +1,21 @@
 #!/bin/sh
+action="$1"
+version="$2"
+
+case "$action" in
+  upgrade)
+    if opkg compare-versions "$version" "<<" "0.2.4~git20251229000000.0000000"; then
+      echo "Migrating old config from version << 0.2.4~git20251229*."
+      if [ -f "/etc/var_lib/magitrickle/config.yaml-opkg.backup" ]; then
+        mv "/etc/var_lib/magitrickle/config.yaml-opkg.backup" "/etc/magitrickle/state/config.yaml"
+      fi
+      if [ -f "/etc/var_lib/magitrickle/config.yaml-opkg" ]; then
+        rm "/etc/var_lib/magitrickle/config.yaml-opkg"
+      fi
+    fi
+    ;;
+esac
+
 [ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
 [ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0
 . ${IPKG_INSTROOT}/lib/functions.sh
