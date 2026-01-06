@@ -137,7 +137,7 @@
   .rule-type-select :global(.select-root),
   .rule-type-select :global(button) {
     height: 2.5rem;
-    font-size: 0.85rem;
+    font-size: 0.95rem;
     color: var(--text);
     border: 1px solid var(--bg-light-extra);
     border-radius: 0.5rem;
