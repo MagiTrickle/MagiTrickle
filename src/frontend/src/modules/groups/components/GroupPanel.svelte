@@ -489,7 +489,7 @@
       }
       & input[type="text"] {
         width: calc(100% - 2rem);
-        margin-left: 2.5rem;
+        margin-left: 2rem;
       }
       & label {
         height: calc(100% + 1px);
