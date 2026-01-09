@@ -15,6 +15,8 @@ import (
 func NewRouter(a app.Main) chi.Router {
 	h := NewHandler(a)
 	r := chi.NewRouter()
+	r.Use(authMiddleware)
+	r.Get("/auth/check", h.AuthCheck)
 	r.Route("/groups", func(r chi.Router) {
 		r.Get("/", h.GetGroups)
 		r.Put("/", h.PutGroups)

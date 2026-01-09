@@ -1,16 +1,30 @@
 import { t } from "../data/locale.svelte";
+import { API_BASE } from "./api";
+import { authCredentials, getAuthHeader, markUnauthorized } from "./auth.svelte";
 import { toast } from "./events";
 
-// @ts-ignore: vite specific
-export const API_BASE = import.meta.env.DEV ? "http://localhost:6969/api/v1" : "/api/v1";
+export class AuthError extends Error {}
 
 // TODO: proper error handling
 export async function fetcher<T>(...args: any[]): Promise<T> {
   const url = args.shift();
+  const options = args[0] ?? {};
+  const headers = new Headers(options.headers ?? {});
+  const authHeader = getAuthHeader();
+  if (authHeader) {
+    headers.set("Authorization", authHeader);
+  }
+  options.headers = headers;
 
   try {
-    const res = await fetch(`${API_BASE}${url}`, ...args);
+    const res = await fetch(`${API_BASE}${url}`, options);
     if (!res.ok || res.status < 200 || res.status > 299) {
+      if (res.status === 401) {
+        const hasCredentials =
+          authCredentials.current.username.length > 0 && authCredentials.current.password.length > 0;
+        markUnauthorized(hasCredentials ? "invalid" : "required");
+        throw new AuthError("unauthorized");
+      }
       if (res.body) {
         throw new Error(await res.text());
       } else {
@@ -19,8 +33,10 @@ export async function fetcher<T>(...args: any[]): Promise<T> {
     }
     return (await res.json()) as T;
   } catch (e) {
-    console.error("Fetch error:", e);
-    toast.error(t("Request failed"));
+    if (!(e instanceof AuthError)) {
+      console.error("Fetch error:", e);
+      toast.error(t("Request failed"));
+    }
     throw e;
   }
 }

@@ -44,5 +44,13 @@
   "saving changes...": "сохранение изменений...",
   "Saved": "Сохранено",
   "Imported rules: ": "Импортировано правил: ",
-  "Request failed": "Не удалось выполнить запрос"
+  "Request failed": "Не удалось выполнить запрос",
+  "Authorization required": "Требуется авторизация",
+  "Enter system login and password": "Введите системный логин и пароль",
+  "Login": "Логин",
+  "Password": "Пароль",
+  "Sign In": "Войти",
+  "Checking...": "Проверка...",
+  "Invalid login or password": "Неверный логин или пароль",
+  "Authentication failed": "Ошибка авторизации"
 }

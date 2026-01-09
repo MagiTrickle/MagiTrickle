@@ -9,6 +9,7 @@
   import Toast from "../feedback/Toast.svelte";
   import ScrollToTop from "../feedback/ScrollToTop.svelte";
   import HeaderSettings from "./HeaderSettings.svelte";
+  import AuthGate from "../auth/AuthGate.svelte";
 
   let active_tab = $state("groups");
 </script>
@@ -20,6 +21,7 @@
 <Overlay />
 <ScrollToTop />
 <SnowField variant="front" />
+<AuthGate />
 
 <main>
   <Tabs.Root bind:value={active_tab}>

@@ -1,6 +1,6 @@
 // deno-lint-ignore-file prefer-const
-export function persistedState<T>(key: string, defaults: T) {
-  const stored = localStorage.getItem(key);
+export function persistedState<T>(key: string, defaults: T, storage: Storage = localStorage) {
+  const stored = storage.getItem(key);
   let value = { value: defaults }
   if (stored) {
     try {
@@ -10,7 +10,7 @@ export function persistedState<T>(key: string, defaults: T) {
 
   let state = $state(value);
   $effect.root(() => {
-    $effect(() => localStorage.setItem(key, JSON.stringify(state)));
+    $effect(() => storage.setItem(key, JSON.stringify(state)));
   });
 
   return {
