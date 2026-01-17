@@ -20,12 +20,9 @@
   import { smoothReflow } from "../../lib/smooth-reflow.svelte";
 
   const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-  const INITIAL_RULES_LIMIT = 30 as const;
-  const INCREMENT_RULES_LIMIT = 40 as const;
 
   let tracker = $state(new ChangeTracker<Group[]>([]));
   let data = $derived(tracker.data);
-  let showed_limit: number[] = $state([]);
   let dataRevision = $state(0);
   let valid_rules = $state(true);
   let canSave = $derived(tracker.isDirty && valid_rules);
@@ -94,7 +91,7 @@
   let visibleGroups: VisibleGroup[] = $state([]);
   let searchActive = $state(false);
   let searchPending = $state(false);
-
+  let visibilityMap = $derived(new Map(visibleGroups.map((v) => [v.group_index, v.ruleIndices])));
   function handleSaveShortcut(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
       if (canSave) {
@@ -180,9 +177,6 @@
     const fetched =
       (await fetcher.get<{ groups: Group[] }>("/groups?with_rules=true"))?.groups ?? [];
     tracker = new ChangeTracker(fetched);
-    showed_limit = fetched.map((group) =>
-      group.rules.length > INITIAL_RULES_LIMIT ? INITIAL_RULES_LIMIT : group.rules.length,
-    );
     initOpenState();
     dataRevision = 0;
     setTimeout(checkRulesValidityState, 10);
@@ -218,7 +212,6 @@
     const group = data[group_index];
     if (!group) return;
     group.rules.unshift(rule);
-    showed_limit[group_index] = (showed_limit[group_index] ?? 0) + 1;
     markDataRevision();
     if (!rule.rule || !rule.name) {
       valid_rules = false;
@@ -245,9 +238,6 @@
     group.rules.splice(rule_index, 1);
     if (removed) {
       removeForcedRule(group.id, removed.id);
-    }
-    if (showed_limit[group_index] !== undefined) {
-      showed_limit[group_index] = Math.min(showed_limit[group_index], group.rules.length);
     }
     markDataRevision();
   }
@@ -301,22 +291,6 @@
 
     insertIndex = clamp(insertIndex, 0, targetRules.length);
     targetRules.splice(insertIndex, 0, movedRule);
-
-    const nextShowedLimit = [...showed_limit];
-    if (!isSameGroup) {
-      const fromLimit = nextShowedLimit[from_group_index] ?? sourceRules.length;
-      nextShowedLimit[from_group_index] = Math.min(fromLimit, sourceRules.length);
-    }
-    const targetRulesCount = targetRules.length;
-    const targetLimit = nextShowedLimit[to_group_index] ?? targetRulesCount;
-    const ensureVisibleCount = isSameGroup
-      ? Math.min(insertIndex + 1, targetRulesCount)
-      : Math.min(targetRulesCount, Math.max(insertIndex + 1, targetLimit + 1));
-    if (targetLimit < ensureVisibleCount) {
-      nextShowedLimit[to_group_index] = ensureVisibleCount;
-    }
-
-    showed_limit = nextShowedLimit;
     markDataRevision();
   }
 
@@ -331,10 +305,8 @@
 
     const g = data[from_index];
     if (!g) return;
-    const lim = showed_limit[from_index] ?? Math.min(g.rules.length, INITIAL_RULES_LIMIT);
 
     data.splice(from_index, 1);
-    showed_limit.splice(from_index, 1);
 
     let target = insert === "after" ? to_index + 1 : to_index;
 
@@ -344,8 +316,6 @@
     if (target > data.length) target = data.length;
 
     data.splice(target, 0, g);
-    showed_limit.splice(target, 0, lim ?? 0);
-    showed_limit = [...showed_limit];
     markGroupOrderChanged();
     markDataRevision();
   }
@@ -353,7 +323,6 @@
   async function addGroup() {
     const group = defaultGroup();
     data.unshift(group);
-    showed_limit.unshift(INITIAL_RULES_LIMIT);
     open_state.current[group.id] = true;
     markGroupOrderChanged();
     markDataRevision();
@@ -370,12 +339,10 @@
     if (!confirm(t("Delete this group?"))) return;
     const removed = data[index];
     data.splice(index, 1);
-    showed_limit.splice(index, 1);
     if (removed) {
       removeForcedGroup(removed.id);
       delete open_state.current[removed.id];
     }
-    showed_limit = [...showed_limit];
     markGroupOrderChanged();
     markDataRevision();
   }
@@ -427,15 +394,6 @@
     };
     reader.readAsText(file);
     input.value = "";
-  }
-
-  async function loadMore(group_index: number): Promise<void> {
-    const group = data[group_index];
-    if (!group) return;
-    const totalRules = group.rules.length;
-    const currentLimit = showed_limit[group_index] ?? 0;
-    if (currentLimit >= totalRules) return;
-    showed_limit[group_index] = Math.min(currentLimit + INCREMENT_RULES_LIMIT, totalRules);
   }
 
   async function copyToClipboard(text: string) {
@@ -510,51 +468,49 @@
   {/if}
 
   <div class="group-list" oninput={markDataRevision} onchange={markDataRevision}>
-    {#each visibleGroups as visible, index (data[visible.group_index]?.id)}
-      {#if data[visible.group_index]}
-        <div class="group-wrapper">
-          {#if index === 0}
-            <div
-              class="group-drop-slot group-drop-slot--top"
-              aria-hidden="true"
-              use:droppable={{
-                data: { group_index: visible.group_index, insert: "before" } as GroupDropSlotData,
-                scope: "group",
-                canDrop: (source: GroupDragData, target: GroupDropSlotData) =>
-                  source.group_index !== target.group_index,
-                dropEffect: "move",
-                onDrop: handleGroupSlotDrop,
-              }}
-            ></div>
-          {/if}
-          <GroupPanel
-            bind:group={data[visible.group_index]}
-            group_index={visible.group_index}
-            bind:total_groups={data.length}
-            bind:showed_limit={showed_limit[visible.group_index]}
-            bind:open={open_state.current[data[visible.group_index].id]}
-            {deleteGroup}
-            {addRuleToGroup}
-            {deleteRuleFromGroup}
-            {changeRuleIndex}
-            {loadMore}
-            {searchActive}
-            visibleRuleIndices={visible.ruleIndices}
-            on:importRules={() => openImportRulesModal(visible.group_index)}
-          />
-          <div
-            class="group-drop-slot group-drop-slot--bottom"
-            aria-hidden="true"
-            use:droppable={{
-              data: { group_index: visible.group_index, insert: "after" } as GroupDropSlotData,
-              scope: "group",
-              canDrop: () => true,
-              dropEffect: "move",
-              onDrop: handleGroupSlotDrop,
-            }}
-          ></div>
-        </div>
-      {/if}
+    {#each data as group, group_index (group.id)}
+      {@const ruleIndices = visibilityMap.get(group_index)}
+      {@const isVisible = !searchActive || visibilityMap.has(group_index)}
+      <div class="group-wrapper" style={isVisible ? "" : "display: none"}>
+        <div
+          class="group-drop-slot group-drop-slot--top"
+          aria-hidden="true"
+          use:droppable={{
+            data: { group_index: group_index, insert: "before" } as GroupDropSlotData,
+            scope: "group",
+            canDrop: (source: GroupDragData, target: GroupDropSlotData) =>
+              source.group_index !== target.group_index,
+            dropEffect: "move",
+            onDrop: handleGroupSlotDrop,
+          }}
+        ></div>
+
+        <GroupPanel
+          bind:group={data[group_index]}
+          {group_index}
+          bind:total_groups={data.length}
+          bind:open={open_state.current[group.id]}
+          {deleteGroup}
+          {addRuleToGroup}
+          {deleteRuleFromGroup}
+          {changeRuleIndex}
+          {searchActive}
+          visibleRuleIndices={ruleIndices}
+          on:importRules={() => openImportRulesModal(group_index)}
+        />
+
+        <div
+          class="group-drop-slot group-drop-slot--bottom"
+          aria-hidden="true"
+          use:droppable={{
+            data: { group_index: group_index, insert: "after" } as GroupDropSlotData,
+            scope: "group",
+            canDrop: () => true,
+            dropEffect: "move",
+            onDrop: handleGroupSlotDrop,
+          }}
+        ></div>
+      </div>
     {/each}
   </div>
 </div>
@@ -568,12 +524,6 @@
     const group = data[group_index];
     if (!group) return;
     group.rules.unshift(...rules);
-    const currentLimit = showed_limit[group_index] ?? 0;
-    if (rules.length > 500) {
-      showed_limit[group_index] = Math.max(currentLimit, INITIAL_RULES_LIMIT);
-    } else {
-      showed_limit[group_index] = Math.min(currentLimit + rules.length, group.rules.length);
-    }
     markDataRevision();
   }}
 />
@@ -589,9 +539,6 @@
     for (let i = imported.length - 1; i >= 0; i--) {
       const group = imported[i];
       data.unshift(group);
-      showed_limit.unshift(
-        group.rules.length > INITIAL_RULES_LIMIT ? INITIAL_RULES_LIMIT : group.rules.length,
-      );
       open_state.current[group.id] = true;
     }
     markGroupOrderChanged();
@@ -602,20 +549,15 @@
 
 <style>
   .group-list {
-    min-height: 1px;
+    position: relative;
+    padding: 1rem 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
 
   .group-wrapper {
     position: relative;
-    margin: 1rem 0;
-  }
-
-  .group-wrapper:first-of-type {
-    margin-top: 1rem;
-  }
-
-  .group-wrapper:last-of-type {
-    margin-bottom: 1rem;
   }
 
   .group-drop-slot {

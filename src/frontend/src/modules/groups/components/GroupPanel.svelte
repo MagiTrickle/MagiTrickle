@@ -2,8 +2,6 @@
   import { Collapsible } from "bits-ui";
   import { slide } from "svelte/transition";
   import { createEventDispatcher } from "svelte";
-  import { InfiniteLoader, LoaderState } from "svelte-infinite";
-
   import { type Group, type Rule } from "../../../types";
   import { defaultRule } from "../../../utils/defaults";
   import { INTERFACES } from "../../../data/interfaces.svelte";
@@ -29,7 +27,6 @@
     group: Group;
     group_index: number;
     total_groups: number;
-    showed_limit: number;
     open: boolean;
     deleteGroup: (index: number) => void;
     addRuleToGroup: (group_index: number, rule: Rule, focus?: boolean) => void;
@@ -40,7 +37,6 @@
       to_group_index: number,
       to_rule_index: number,
     ) => void;
-    loadMore: (group_index: number) => Promise<void>;
     searchActive?: boolean;
     visibleRuleIndices?: number[] | null;
     [key: string]: any;
@@ -50,24 +46,26 @@
     group = $bindable(),
     group_index,
     total_groups = $bindable(),
-    showed_limit = $bindable(),
     open = $bindable(),
     deleteGroup,
     addRuleToGroup,
     deleteRuleFromGroup,
     changeRuleIndex,
-    loadMore,
     searchActive = false,
     visibleRuleIndices = null,
     ...rest
   }: Props = $props();
 
   const dispatch = createEventDispatcher();
-  const loaderState = new LoaderState();
-  const triggerLoad = () => loadMore(group_index);
 
   let client_width = $state<number>(Infinity);
   let is_desktop = $derived(client_width > 668);
+
+  let effectiveOpen = $derived(open);
+
+  function toggleOpen() {
+    open = !open;
+  }
 
   type GroupDnD = {
     group_id: string;
@@ -77,7 +75,12 @@
     count: number;
   };
 
-  function createGroupDragPreview(headerEl: HTMLElement, name: string, color: string, count: number) {
+  function createGroupDragPreview(
+    headerEl: HTMLElement,
+    name: string,
+    color: string,
+    count: number,
+  ) {
     const badge = document.createElement("div");
     badge.style.cssText =
       "position:fixed;top:-1000px;left:-1000px;pointer-events:none;z-index:2147483647;transform:translateZ(0);font:600 13px/1.2 var(--font, -apple-system, system-ui, Segoe UI, Roboto, sans-serif);color:var(--text,#e5e7eb);";
@@ -94,7 +97,8 @@
 
     const title = document.createElement("span");
     title.textContent = name || "group";
-    title.style.cssText = "max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+    title.style.cssText =
+      "max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
     inner.appendChild(title);
 
     const cnt = document.createElement("span");
@@ -113,21 +117,16 @@
     return badge;
   }
 
-  let filteredRuleIndices: number[] | null = $state(null);
+  let filteredRuleIndicesSet = $derived(
+    Array.isArray(visibleRuleIndices) ? new Set(visibleRuleIndices) : null,
+  );
   let displayedRulesCount = $state(0);
 
   $effect(() => {
-    if (searchActive && Array.isArray(visibleRuleIndices)) {
-      filteredRuleIndices = visibleRuleIndices.length ? visibleRuleIndices : [];
-    } else {
-      filteredRuleIndices = null;
-    }
-
-    displayedRulesCount = Array.isArray(filteredRuleIndices)
-      ? filteredRuleIndices.length
+    displayedRulesCount = Array.isArray(visibleRuleIndices)
+      ? visibleRuleIndices.length
       : group.rules.length;
   });
-
 </script>
 
 <svelte:window bind:innerWidth={client_width} />
@@ -142,7 +141,7 @@
       group_index,
       name: group.name,
       color: group.color,
-      count: group.rules.length
+      count: group.rules.length,
     } as GroupDnD,
     scope: "group",
     handle: ".group-grip",
@@ -152,11 +151,11 @@
         (node.querySelector(".group-header") ?? node) as HTMLElement,
         group.name,
         group.color || "",
-        group.rules.length
+        group.rules.length,
       ),
   }}
 >
-  <Collapsible.Root bind:open>
+  <Collapsible.Root open={effectiveOpen} onOpenChange={toggleOpen}>
     <div
       class="group-header"
       data-group-index={group_index}
@@ -221,22 +220,22 @@
               <Dots size={20} />
             {/snippet}
             {#snippet item1()}
-            <Button
-            general
-            onclick={() => {
-              addRuleToGroup(group_index, defaultRule(), true);
-              open = true;
-            }}
+              <Button
+                general
+                onclick={() => {
+                  addRuleToGroup(group_index, defaultRule(), true);
+                  open = true;
+                }}
               >
-              <div class="dd-icon"><Add size={20} /></div>
-              <div class="dd-label">{t("Add Rule")}</div>
-            </Button>
+                <div class="dd-icon"><Add size={20} /></div>
+                <div class="dd-label">{t("Add Rule")}</div>
+              </Button>
             {/snippet}
             {#snippet item2()}
-            <Button general onclick={() => dispatch("importRules")}>
-              <div class="dd-icon"><ImportList size={20} /></div>
-              <div class="dd-label">{t("Import Rule List")}</div>
-            </Button>
+              <Button general onclick={() => dispatch("importRules")}>
+                <div class="dd-icon"><ImportList size={20} /></div>
+                <div class="dd-label">{t("Import Rule List")}</div>
+              </Button>
             {/snippet}
             {#snippet item3()}
               <Button general onclick={() => deleteGroup(group_index)}>
@@ -247,9 +246,9 @@
           </DropdownMenu>
         {/if}
 
-        <Tooltip value={t(open ? "Collapse Group" : "Expand Group")}>
+        <Tooltip value={t(effectiveOpen ? "Collapse Group" : "Expand Group")}>
           <Collapsible.Trigger>
-            {#if open}
+            {#if effectiveOpen}
               <GroupCollapse size={20} />
             {:else}
               <GroupExpand size={20} />
@@ -260,8 +259,8 @@
     </div>
 
     <Collapsible.Content>
-      <div transition:slide>
-        {#if displayedRulesCount > 0}
+      <div transition:slide={searchActive ? { duration: 0 } : {}}>
+        {#if group.rules.length > 0}
           <div class="group-rules-header">
             <div class="group-rules-header-column total">
               #{displayedRulesCount}
@@ -273,38 +272,26 @@
           </div>
         {/if}
         <div class="group-rules">
-          {#if displayedRulesCount > 0}
-            {#if Array.isArray(filteredRuleIndices)}
-              {#each filteredRuleIndices as rule_index, visible_index (group.rules[rule_index].id)}
+          {#if group.rules.length > 0}
+            {#each group.rules as rule, rule_index (rule.id)}
+              {@const isVisible =
+                !searchActive ||
+                filteredRuleIndicesSet === null ||
+                filteredRuleIndicesSet.has(rule_index)}
+              <div style={isVisible ? "" : "display: none"}>
                 <RuleRow
-                  key={group.rules[rule_index].id}
+                  key={rule.id}
                   bind:rule={group.rules[rule_index]}
                   {rule_index}
                   {group_index}
-                  rule_id={group.rules[rule_index].id}
+                  rule_id={rule.id}
                   group_id={group.id}
                   onChangeIndex={changeRuleIndex}
                   onDelete={deleteRuleFromGroup}
-                  style={visible_index % 2 ? "" : "background-color: var(--bg-light)"}
+                  style={rule_index % 2 ? "" : "background-color: var(--bg-light)"}
                 />
-              {/each}
-            {:else}
-              <InfiniteLoader {loaderState} {triggerLoad} loopDetectionTimeout={10}>
-                {#each group.rules.slice(0, showed_limit) as rule, rule_index (rule.id)}
-                  <RuleRow
-                    key={rule.id}
-                    bind:rule={group.rules[rule_index]}
-                    {rule_index}
-                    {group_index}
-                    rule_id={rule.id}
-                    group_id={group.id}
-                    onChangeIndex={changeRuleIndex}
-                    onDelete={deleteRuleFromGroup}
-                    style={rule_index % 2 ? "" : "background-color: var(--bg-light)"}
-                  />
-                {/each}
-              </InfiniteLoader>
-            {/if}
+              </div>
+            {/each}
           {/if}
         </div>
       </div>
@@ -318,7 +305,10 @@
       background-color: var(--bg-medium);
       border-radius: 0.5rem;
       border: 1px solid var(--bg-light-extra);
-      transition: transform .12s ease, opacity .12s ease, box-shadow .12s ease;
+      transition:
+        transform 0.12s ease,
+        opacity 0.12s ease,
+        box-shadow 0.12s ease;
     }
   }
 
@@ -342,7 +332,7 @@
   .group-left {
     display: flex;
     align-items: center;
-    gap: .4rem;
+    gap: 0.4rem;
   }
 
   .group-color {
@@ -391,7 +381,7 @@
       border-bottom: 1px solid transparent;
       position: relative;
       top: 0.1rem;
-      margin-left: .4rem;
+      margin-left: 0.4rem;
     }
 
     &:focus-visible {
