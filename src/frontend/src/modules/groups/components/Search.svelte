@@ -9,6 +9,7 @@
   };
 
   type SearchControls = {
+    markGroupOrderChanged: () => void;
     forceVisibleGroup: (groupId: string) => void;
     forceVisibleRule: (groupId: string, ruleId: string) => void;
     removeForcedGroup: (groupId: string) => void;
@@ -109,6 +110,10 @@
     targetForced.add(ruleId);
   }
 
+  function markGroupOrderChanged() {
+    performSearch();
+  }
+
   function performSearch() {
     const query = normalizedSearch;
     resetForcedVisibility(query);
@@ -168,6 +173,7 @@
   });
 
   const controlsImpl: SearchControls = {
+    markGroupOrderChanged,
     forceVisibleGroup,
     forceVisibleRule,
     removeForcedGroup,

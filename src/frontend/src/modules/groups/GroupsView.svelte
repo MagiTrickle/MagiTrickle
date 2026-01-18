@@ -544,6 +544,7 @@
     markGroupOrderChanged();
     markDataRevision();
     toast.success(`${t("Config imported")}: ${imported.length}`);
+    resetImportConfigModal();
   }}
 />
 
