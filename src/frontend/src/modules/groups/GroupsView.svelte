@@ -12,7 +12,7 @@
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
 
   import { Add, Export, Import, Save } from "../../components/ui/icons";
-  import { droppable } from "../../lib/dnd";
+  import { dnd_state, droppable } from "../../lib/dnd";
   import { toast } from "../../utils/events";
   import { parseConfig, type Group, type Rule } from "../../types";
   import {
@@ -57,6 +57,22 @@
 
   function closeImportRulesModal() {
     importRulesModal = { open: false, groupIndex: null };
+  }
+
+  function getDraggingGroupIndex() {
+    if (!dnd_state.is_dragging || dnd_state.source_scope !== "group") return -1;
+    const source = dnd_state.source as GroupDragData | null;
+    return typeof source?.group_index === "number" ? source.group_index : -1;
+  }
+
+  function isNoopTopSlot(slotGroupIndex: number) {
+    const draggingGroupIndex = getDraggingGroupIndex();
+    return draggingGroupIndex === slotGroupIndex || draggingGroupIndex + 1 === slotGroupIndex;
+  }
+
+  function isNoopBottomSlot(slotGroupIndex: number) {
+    const draggingGroupIndex = getDraggingGroupIndex();
+    return draggingGroupIndex === slotGroupIndex || draggingGroupIndex === slotGroupIndex + 1;
   }
 
   function exportConfig() {
@@ -241,9 +257,11 @@
   >
     {#each store.data.slice(0, store.renderGroupsLimit) as group, group_index (group.id)}
       {@const isVisible = !store.searchActive || store.visibilityMap.has(group_index)}
+      {@const hideTopDropSlot = isNoopTopSlot(group_index)}
+      {@const hideBottomDropSlot = isNoopBottomSlot(group_index)}
 
       <div class="group-wrapper" style={isVisible ? "" : "display: none"}>
-        {#if group_index === store.firstVisibleGroupIndex}
+        {#if group_index === store.firstVisibleGroupIndex && !hideTopDropSlot}
           <div
             class="group-drop-slot group-drop-slot--top"
             aria-hidden="true"
@@ -251,7 +269,8 @@
               data: { group_index, insert: "before" } as GroupDropSlotData,
               scope: "group",
               canDrop: (source: GroupDragData, target: GroupDropSlotData) =>
-                source.group_index !== target.group_index,
+                source.group_index !== target.group_index &&
+                source.group_index + 1 !== target.group_index,
               dropEffect: "move",
               onDrop: store.handleGroupSlotDrop,
             }}
@@ -260,17 +279,21 @@
 
         <GroupPanel {group_index} on:importRules={() => openImportRulesModal(group_index)} />
 
-        <div
-          class="group-drop-slot group-drop-slot--bottom"
-          aria-hidden="true"
-          use:droppable={{
-            data: { group_index, insert: "after" } as GroupDropSlotData,
-            scope: "group",
-            canDrop: () => true,
-            dropEffect: "move",
-            onDrop: store.handleGroupSlotDrop,
-          }}
-        ></div>
+        {#if !hideBottomDropSlot}
+          <div
+            class="group-drop-slot group-drop-slot--bottom"
+            aria-hidden="true"
+            use:droppable={{
+              data: { group_index, insert: "after" } as GroupDropSlotData,
+              scope: "group",
+              canDrop: (source: GroupDragData, target: GroupDropSlotData) =>
+                source.group_index !== target.group_index &&
+                source.group_index !== target.group_index + 1,
+              dropEffect: "move",
+              onDrop: store.handleGroupSlotDrop,
+            }}
+          ></div>
+        {/if}
       </div>
     {/each}
   </div>

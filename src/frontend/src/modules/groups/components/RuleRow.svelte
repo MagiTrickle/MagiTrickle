@@ -6,12 +6,12 @@
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
+  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
 
   import { Delete, Grip } from "../../../components/ui/icons";
-  import { dnd_state, draggable, droppable } from "../../../lib/dnd";
+  import { draggable } from "../../../lib/dnd";
   import { RULE_TYPES, type Rule } from "../../../types";
   import { VALIDATOP_MAP } from "../../../utils/rule-validators";
-  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
 
   type Props = {
     rule: Rule;
@@ -22,14 +22,7 @@
     [key: string]: any;
   };
 
-  let {
-    rule = $bindable(),
-    rule_index,
-    group_index,
-    rule_id,
-    group_id,
-    ...rest
-  }: Props = $props();
+  let { rule = $bindable(), rule_index, group_index, rule_id, group_id, ...rest }: Props = $props();
 
   const store = getContext<GroupsStore>(GROUPS_STORE_CONTEXT);
   if (!store) {
@@ -55,63 +48,7 @@
     rule_index: number;
     group_index: number;
     name?: string;
-    drop_position?: "before" | "after";
   };
-
-  let dropEdge = $state<"before" | "after">("before");
-
-  const dropData = $derived<DnDTransferData>({
-    rule_id,
-    group_id,
-    rule_index,
-    group_index,
-    drop_position: dropEdge,
-  });
-
-  function applyDropEdge(after: boolean) {
-    dropEdge = after ? "after" : "before";
-  }
-
-  function updateDropIntent(event: DragEvent) {
-    if (dnd_state.source_scope !== "rule") return;
-    const target = event.currentTarget as HTMLElement | null;
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
-    const after = event.clientY - rect.top > rect.height / 2;
-    applyDropEdge(after);
-  }
-
-  function resetDropIntent(delay = false) {
-    const reset = () => {
-      dropEdge = "before";
-    };
-    if (delay) {
-      setTimeout(reset, 0);
-    } else {
-      reset();
-    }
-  }
-
-  $effect(() => {
-    void rule_id;
-    void group_id;
-    dropEdge = "before";
-  });
-
-  function handlerDrop(source: DnDTransferData, target: DnDTransferData) {
-    if (source.rule_id === target.rule_id && source.group_id === target.group_id) {
-      return;
-    }
-
-    store.changeRuleIndex(
-      source.group_index,
-      source.rule_index,
-      target.group_index,
-      target.rule_index,
-      target.rule_id,
-      target.drop_position ?? (target.rule_id ? "before" : "after"),
-    );
-  }
 
   function createRuleDragPreview(rowEl: HTMLElement, title: string) {
     const badge = document.createElement("div");
@@ -151,7 +88,6 @@
   data-group-index={group_index}
   data-uuid={rule_id}
   data-group-uuid={group_id}
-  data-drop-edge={dropEdge}
   {...rest}
   use:draggable={{
     data: { rule_id, rule_index, group_id, group_index, name: rule.name } as DnDTransferData,
@@ -161,22 +97,8 @@
     dragImage: (node) =>
       createRuleDragPreview((node.querySelector(".rule-row") ?? node) as HTMLElement, rule.name),
   }}
-  use:droppable={{
-    data: dropData,
-    scope: "rule",
-    canDrop: (src, tgt) => src.rule_id !== tgt.rule_id || src.group_id !== tgt.group_id,
-    dropEffect: "move",
-    onDrop: handlerDrop,
-  }}
 >
-  <div
-    class="rule-row"
-    role="presentation"
-    ondragenter={updateDropIntent}
-    ondragover={updateDropIntent}
-    ondragleave={() => resetDropIntent()}
-    ondrop={() => resetDropIntent(true)}
-  >
+  <div class="rule-row" role="presentation">
     <div class="grip" data-index={rule_index} data-group-index={group_index} title={t("Drag Rule")}>
       <Grip />
     </div>
@@ -235,12 +157,6 @@
     padding: 0.1rem;
     background: inherit;
     border-radius: inherit;
-  }
-
-  .rule:global(.dragover) {
-    outline: 1px solid var(--accent);
-    box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 50%, transparent);
-    border-radius: 10px;
   }
 
   .table-input {

@@ -11,6 +11,7 @@
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
+  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
   import RuleRow from "./RuleRow.svelte";
 
   import {
@@ -29,7 +30,6 @@
   import { type Rule } from "../../../types";
   import { defaultRule } from "../../../utils/defaults";
   import { type SortDirection, type SortField } from "../../../utils/rule-sorter";
-  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
 
   type Props = {
     group_index: number;
@@ -52,7 +52,7 @@
   let group = $derived(store.data[group_index]);
   let searchActive = $derived(store.searchActive);
   let visibleRuleIndices = $derived(store.visibilityMap.get(group_index));
-  let effectiveOpen = $derived(group ? store.open_state[group.id] ?? false : false);
+  let effectiveOpen = $derived(group ? (store.open_state[group.id] ?? false) : false);
 
   function toggleOpen() {
     if (!group) return;
@@ -67,6 +67,29 @@
     count: number;
   };
 
+  type RuleDnD = {
+    rule_id: string;
+    group_id: string;
+    rule_index: number;
+    group_index: number;
+    drop_position?: "before" | "after";
+  };
+
+  function handleRuleDrop(source: RuleDnD, target: RuleDnD) {
+    if (source.rule_id === target.rule_id && source.group_id === target.group_id) {
+      return;
+    }
+
+    store.changeRuleIndex(
+      source.group_index,
+      source.rule_index,
+      target.group_index,
+      target.rule_index,
+      target.rule_id,
+      target.drop_position ?? (target.rule_id ? "before" : "after"),
+    );
+  }
+
   function createGroupDragPreview(
     headerEl: HTMLElement,
     name: string,
@@ -80,6 +103,19 @@
     const inner = document.createElement("div");
     inner.style.cssText =
       "display:flex;align-items:center;gap:.55rem;padding:.42rem .7rem;border-radius:.7rem;background:var(--bg-light,rgba(30,30,36,.92));border:1px solid var(--bg-light-extra,rgba(255,255,255,.12));box-shadow:0 6px 18px rgba(0,0,0,.35);backdrop-filter:saturate(120%) blur(6px);";
+
+    const gripClone = headerEl.querySelector(".group-grip")?.cloneNode(true) as HTMLElement | null;
+    if (gripClone) {
+      gripClone.style.cssText +=
+        "opacity:.9;display:flex;align-items:center;margin:0;flex:0 0 auto;";
+      inner.appendChild(gripClone);
+    } else {
+      const dots = document.createElement("span");
+      dots.textContent = "⋮⋮";
+      (dots.style as any).letterSpacing = "2px";
+      dots.style.opacity = "0.9";
+      inner.appendChild(dots);
+    }
 
     const colorBadge = document.createElement("span");
     colorBadge.style.cssText =
@@ -98,12 +134,6 @@
     cnt.style.opacity = "0.8";
     inner.appendChild(cnt);
 
-    const gripClone = headerEl.querySelector(".group-grip")?.cloneNode(true) as HTMLElement | null;
-    if (gripClone) {
-      gripClone.style.cssText += "opacity:.9;display:flex;align-items:center;margin-left:.25rem;";
-      inner.appendChild(gripClone);
-    }
-
     badge.appendChild(inner);
     document.body.appendChild(badge);
     return badge;
@@ -112,7 +142,7 @@
   let totalRulesCount = $derived(
     searchActive && Array.isArray(visibleRuleIndices)
       ? visibleRuleIndices.length
-      : group?.rules.length ?? 0,
+      : (group?.rules.length ?? 0),
   );
 
   let usePagination = $derived(totalRulesCount > PAGE_SIZE);
@@ -232,17 +262,23 @@
           group.rules.length,
         ),
     }}
+    use:droppable={{
+      data: {
+        rule_id: "",
+        rule_index: group.rules.length,
+        group_id: group.id,
+        group_index,
+        drop_position: "after",
+      } as RuleDnD,
+      scope: "rule",
+      canDrop: (src: RuleDnD) =>
+        !(src.group_id === group.id && src.rule_index === group.rules.length - 1),
+      dropEffect: "move",
+      onDrop: handleRuleDrop,
+    }}
   >
     <Collapsible.Root open={effectiveOpen} onOpenChange={toggleOpen}>
-      <div
-        class="group-header"
-        data-group-index={group_index}
-        use:droppable={{
-          data: { rule_id: "", rule_index: 0, group_id: group.id, group_index },
-          scope: "rule",
-          canDrop: (src) => src.group_id === group.id,
-        }}
-      >
+      <div class="group-header" data-group-index={group_index}>
         <div class="group-left">
           <label class="group-color" style="background: {group.color}">
             <input type="color" bind:value={group.color} />
@@ -337,7 +373,7 @@
       </div>
 
       <Collapsible.Content>
-        <div transition:slide={searchActive ? { duration: 0 } : {}}>
+        <div class="group-body" transition:slide={searchActive ? { duration: 0 } : {}}>
           {#if totalRulesCount > 0}
             <div class="group-rules-header">
               <div class="group-rules-header-column total">
@@ -362,7 +398,10 @@
               <div class="group-rules-header-column">{t("Type")}</div>
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div class="group-rules-header-column clickable" onclick={() => handleSort("pattern")}>
+              <div
+                class="group-rules-header-column clickable"
+                onclick={() => handleSort("pattern")}
+              >
                 {t("Pattern")}
                 <div class="sort-icon">
                   {#if sortField === "pattern" && sortDirection === "desc"}
@@ -412,6 +451,11 @@
         opacity 0.12s ease,
         box-shadow 0.12s ease;
     }
+
+    &:global(.dragover) {
+      outline: 1px solid var(--accent);
+      box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 40%, transparent);
+    }
   }
 
   .group-header {
@@ -423,11 +467,6 @@
       border-radius: 0.5rem;
       background-color: var(--bg-light);
       position: relative;
-    }
-
-    &:global(.dragover) {
-      outline: 1px solid var(--accent);
-      box-shadow: inset 0 0 5px 0 var(--accent);
     }
   }
 
@@ -503,6 +542,11 @@
     }
   }
 
+  .group-body {
+    border-radius: 0 0 0.5rem 0.5rem;
+    min-height: 0.75rem;
+  }
+
   .group-rules-header {
     display: grid;
     grid-template-columns: 4rem 2.1fr 1fr 3fr 1fr;
@@ -514,6 +558,10 @@
     padding-top: 0.6rem;
     padding-bottom: 0.2rem;
     border-bottom: 1px solid var(--bg-light-extra);
+  }
+
+  .group-rules {
+    min-height: 0.5rem;
   }
 
   .group-rules-header-column {

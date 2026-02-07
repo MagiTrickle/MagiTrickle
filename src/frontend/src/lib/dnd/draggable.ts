@@ -58,6 +58,7 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
   let savedWebkitUserSelect = "";
   let pointerUpReset: number | null = null;
   let activeDrag = false;
+  const POINTER_UP_RESET_DELAY_MS = 120;
 
   function preventSelect(e: Event) {
     e.preventDefault();
@@ -83,11 +84,17 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     style.webkitUserSelect = savedWebkitUserSelect;
   }
 
-  function onPointerDown(e: PointerEvent) {
+  function clearPointerUpReset() {
+    if (pointerUpReset == null) return;
+    window.clearTimeout(pointerUpReset);
+    pointerUpReset = null;
+  }
+
+  function beginPossibleDrag(target: EventTarget | null) {
     const needHandle = !!options?.handle && isHandleVisible(node, options.handle!);
 
     if (needHandle) {
-      startedFromHandle = isEventFromHandle(e.target, node, options.handle!);
+      startedFromHandle = isEventFromHandle(target, node, options.handle!);
       node.draggable = startedFromHandle;
     } else {
       startedFromHandle = true;
@@ -100,8 +107,19 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     }
   }
 
+  function onPointerDown(e: PointerEvent) {
+    clearPointerUpReset();
+    beginPossibleDrag(e.target);
+  }
+
+  function onMouseDown(e: MouseEvent) {
+    if (e.button !== 0) return;
+    clearPointerUpReset();
+    beginPossibleDrag(e.target);
+  }
+
   function onPointerUp() {
-    if (pointerUpReset != null) window.clearTimeout(pointerUpReset);
+    clearPointerUpReset();
     // Safari может завершить pointer sequence до события dragstart.
     pointerUpReset = window.setTimeout(() => {
       if (dnd_state.is_dragging) return;
@@ -110,7 +128,7 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
       document.documentElement.classList.remove("dnd-possible");
       removeBlockers();
       pointerUpReset = null;
-    }, 0);
+    }, POINTER_UP_RESET_DELAY_MS);
   }
 
   function makeTransparentDragImage() {
@@ -160,6 +178,7 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
 
   function handleDragStart(ev: DragEvent) {
     if (ev.target !== node) return;
+    clearPointerUpReset();
     log("dragstart", { target: ev.target, handle: options?.handle, startedFromHandle });
 
     const needHandle = !!options?.handle && isHandleVisible(node, options.handle!);
@@ -201,6 +220,7 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
 
   function handleDragEnd(_ev: DragEvent) {
     if (!activeDrag) return;
+    clearPointerUpReset();
     activeDrag = false;
 
     if (dnd_state.valid_droppable && options?.onDrop) {
@@ -231,6 +251,7 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
   }
 
   node.addEventListener("pointerdown", onPointerDown, true);
+  node.addEventListener("mousedown", onMouseDown, true);
   window.addEventListener("pointerup", onPointerUp, true);
   node.addEventListener("dragstart", handleDragStart, true);
   node.addEventListener("dragend", handleDragEnd);
@@ -244,11 +265,12 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     },
     destroy() {
       node.removeEventListener("pointerdown", onPointerDown, true);
+      node.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("pointerup", onPointerUp, true);
       node.removeEventListener("dragstart", handleDragStart, true);
       node.removeEventListener("dragend", handleDragEnd);
       window.removeEventListener("drop", handleDragEnd as any);
-      if (pointerUpReset != null) window.clearTimeout(pointerUpReset);
+      clearPointerUpReset();
       activeDrag = false;
       removeBlockers();
       document.documentElement.classList.remove("dnd-dragging", "dnd-possible");
