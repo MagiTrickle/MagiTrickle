@@ -544,7 +544,6 @@
 
   .group-body {
     border-radius: 0 0 0.5rem 0.5rem;
-    min-height: 0.75rem;
   }
 
   .group-rules-header {
@@ -558,10 +557,6 @@
     padding-top: 0.6rem;
     padding-bottom: 0.2rem;
     border-bottom: 1px solid var(--bg-light-extra);
-  }
-
-  .group-rules {
-    min-height: 0.5rem;
   }
 
   .group-rules-header-column {
