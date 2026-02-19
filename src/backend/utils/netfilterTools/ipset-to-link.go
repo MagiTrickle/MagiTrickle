@@ -2,6 +2,7 @@ package netfilterTools
 
 import (
 	"errors"
+	"expvar"
 	"fmt"
 	"net"
 	"strconv"
@@ -17,6 +18,14 @@ import (
 )
 
 const Blackhole = "blackhole"
+
+var ErrNoFreeMarkTable = errors.New("no free fwmark/table index")
+
+var (
+	ruleListFn          = netlink.RuleList
+	routeListFilteredFn = netlink.RouteListFiltered
+	markTableAllocFails = expvar.NewInt("mark_table_alloc_failures")
+)
 
 type IPSetToLink struct {
 	enabled atomic.Bool
@@ -349,7 +358,7 @@ func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
 	markMap := make(map[uint32]struct{})
 	tableMap := map[int]struct{}{0: {}, 253: {}, 254: {}, 255: {}}
 
-	rules, err := netlink.RuleList(nl.FAMILY_ALL)
+	rules, err := ruleListFn(nl.FAMILY_ALL)
 	if err != nil {
 		return 0, fmt.Errorf("error while getting rules: %w", err)
 	}
@@ -358,7 +367,7 @@ func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
 		tableMap[rule.Table] = struct{}{}
 	}
 
-	routes, err := netlink.RouteListFiltered(nl.FAMILY_ALL, &netlink.Route{}, netlink.RT_FILTER_TABLE)
+	routes, err := routeListFilteredFn(nl.FAMILY_ALL, &netlink.Route{}, netlink.RT_FILTER_TABLE)
 	if err != nil {
 		return 0, fmt.Errorf("error while getting routes: %w", err)
 	}
@@ -367,15 +376,17 @@ func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
 	}
 
 	for idx = r.startIdx; idx < 0x7ffffffe; idx++ {
-		if _, exists := tableMap[int(idx)]; !exists {
-			break
+		if _, tableUsed := tableMap[int(idx)]; tableUsed {
+			continue
 		}
-		if _, exists := markMap[idx]; !exists {
-			break
+		if _, markUsed := markMap[idx]; markUsed {
+			continue
 		}
+		return idx, nil
 	}
 
-	return idx, nil
+	markTableAllocFails.Add(1)
+	return 0, ErrNoFreeMarkTable
 }
 
 func (r *IPSetToLink) enable() error {
