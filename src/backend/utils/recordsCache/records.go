@@ -27,6 +27,10 @@ type Records struct {
 
 	// Обратный индекс: alias → []domains, которые на него ссылаются
 	reverseAliases map[string][]string
+
+	maxDomains            uint32
+	maxAddressesPerDomain uint32
+	maxAliasDepth         uint32
 }
 
 func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
@@ -36,6 +40,16 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 
 	r.locker.Lock()
 	defer r.locker.Unlock()
+
+	if r.maxDomains > 0 {
+		if _, exists := r.addresses[domainName]; !exists {
+			if _, exists = r.aliases[domainName]; !exists {
+				if uint32(len(r.addresses)+len(r.aliases)) >= r.maxDomains {
+					return
+				}
+			}
+		}
+	}
 
 	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
 
@@ -72,6 +86,17 @@ func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
+	if r.maxDomains > 0 {
+		if _, exists := r.addresses[domainName]; !exists {
+			if _, exists = r.aliases[domainName]; !exists {
+				if uint32(len(r.addresses)+len(r.aliases)) >= r.maxDomains {
+					return
+				}
+			}
+		}
+	}
+
+	addr = append(net.IP(nil), addr...)
 	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
 
 	addresses := r.addresses[domainName]
@@ -80,6 +105,10 @@ func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
 			aRecord.Deadline = deadline
 			return
 		}
+	}
+
+	if r.maxAddressesPerDomain > 0 && uint32(len(addresses)) >= r.maxAddressesPerDomain {
+		return
 	}
 
 	r.addresses[domainName] = append(addresses, &Address{
@@ -93,22 +122,33 @@ func (r *Records) GetAliases(domainName string) []string {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
+	type queueItem struct {
+		domain string
+		depth  uint32
+	}
+
 	result := []string{domainName}
-	queue := []string{domainName}
+	queue := []queueItem{{domain: domainName, depth: 0}}
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
 
 	for len(queue) > 0 {
 		current := queue[0]
 		queue = queue[1:]
+		if r.maxAliasDepth > 0 && current.depth >= r.maxAliasDepth {
+			continue
+		}
 
-		for _, pointing := range r.reverseAliases[current] {
+		for _, pointing := range r.reverseAliases[current.domain] {
 			if _, ok := seen[pointing]; ok {
 				continue
 			}
 			seen[pointing] = struct{}{}
 			result = append(result, pointing)
-			queue = append(queue, pointing)
+			queue = append(queue, queueItem{
+				domain: pointing,
+				depth:  current.depth + 1,
+			})
 		}
 	}
 
@@ -122,6 +162,7 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 	now := time.Now()
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
+	var depth uint32
 
 	for {
 		if addresses, ok := r.addresses[domainName]; ok && len(addresses) > 0 {
@@ -129,7 +170,10 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 			var valid []*Address
 			for _, addr := range addresses {
 				if !now.After(addr.Deadline) {
-					valid = append(valid, addr)
+					valid = append(valid, &Address{
+						Address:  append(net.IP(nil), addr.Address...),
+						Deadline: addr.Deadline,
+					})
 				}
 			}
 			if len(valid) > 0 {
@@ -142,12 +186,17 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 			return nil
 		}
 
+		if r.maxAliasDepth > 0 && depth >= r.maxAliasDepth {
+			return nil
+		}
+
 		// Защита от циклов
 		if _, ok := seen[alias.Alias]; ok {
 			return nil
 		}
 		seen[alias.Alias] = struct{}{}
 		domainName = alias.Alias
+		depth++
 	}
 }
 
@@ -223,9 +272,16 @@ func (r *Records) StartCleanup(ctx context.Context, interval time.Duration) {
 }
 
 func New() *Records {
+	return NewWithLimits(0, 0, 0)
+}
+
+func NewWithLimits(maxDomains, maxAddressesPerDomain, maxAliasDepth uint32) *Records {
 	return &Records{
-		addresses:      make(map[string][]*Address),
-		aliases:        make(map[string]*Alias),
-		reverseAliases: make(map[string][]string),
+		addresses:             make(map[string][]*Address),
+		aliases:               make(map[string]*Alias),
+		reverseAliases:        make(map[string][]string),
+		maxDomains:            maxDomains,
+		maxAddressesPerDomain: maxAddressesPerDomain,
+		maxAliasDepth:         maxAliasDepth,
 	}
 }

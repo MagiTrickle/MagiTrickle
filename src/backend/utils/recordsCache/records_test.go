@@ -2,6 +2,7 @@ package recordsCache
 
 import (
 	"bytes"
+	"net"
 	"slices"
 	"testing"
 	"time"
@@ -314,5 +315,65 @@ func TestGetAliasesUnknownDomain(t *testing.T) {
 	aliases := r.GetAliases("unknown.com")
 	if len(aliases) != 1 || aliases[0] != "unknown.com" {
 		t.Fatal("unknown domain should return only itself")
+	}
+}
+
+func TestAddAddressCopiesInputIP(t *testing.T) {
+	r := New()
+	ip := net.IP{1, 2, 3, 4}
+	r.AddAddress("example.com", ip, 60)
+
+	ip[0] = 9
+
+	records := r.GetAddresses("example.com")
+	if records == nil || !bytes.Equal(records[0].Address, net.IP{1, 2, 3, 4}) {
+		t.Fatal("stored address must not be affected by source buffer mutations")
+	}
+}
+
+func TestGetAddressesReturnsCopies(t *testing.T) {
+	r := New()
+	r.AddAddress("example.com", net.IP{1, 2, 3, 4}, 60)
+
+	first := r.GetAddresses("example.com")
+	first[0].Address[0] = 9
+
+	second := r.GetAddresses("example.com")
+	if !bytes.Equal(second[0].Address, net.IP{1, 2, 3, 4}) {
+		t.Fatal("GetAddresses must return copies, not internal pointers")
+	}
+}
+
+func TestMaxAddressesPerDomainLimit(t *testing.T) {
+	r := NewWithLimits(0, 1, 0)
+	r.AddAddress("example.com", net.IP{1, 1, 1, 1}, 60)
+	r.AddAddress("example.com", net.IP{2, 2, 2, 2}, 60)
+
+	records := r.GetAddresses("example.com")
+	if len(records) != 1 {
+		t.Fatalf("expected 1 address due to limit, got %d", len(records))
+	}
+}
+
+func TestMaxDomainsLimit(t *testing.T) {
+	r := NewWithLimits(1, 0, 0)
+	r.AddAddress("first.com", net.IP{1, 1, 1, 1}, 60)
+	r.AddAddress("second.com", net.IP{2, 2, 2, 2}, 60)
+
+	domains := r.ListKnownDomains()
+	if len(domains) != 1 {
+		t.Fatalf("expected only one domain due to maxDomains limit, got %d", len(domains))
+	}
+}
+
+func TestMaxAliasDepthLimit(t *testing.T) {
+	r := NewWithLimits(0, 0, 1)
+	r.AddAddress("target.com", net.IP{1, 1, 1, 1}, 60)
+	r.AddAlias("mid.com", "target.com", 60)
+	r.AddAlias("start.com", "mid.com", 60)
+
+	records := r.GetAddresses("start.com")
+	if records != nil {
+		t.Fatal("expected nil due to maxAliasDepth limit")
 	}
 }
