@@ -58,7 +58,7 @@ func NewRouter(a app.Main) chi.Router {
 								return
 							}
 							groupIdx, _ := strconv.Atoi(r.Header.Get("groupIdx"))
-							for idx, rule := range h.app.Groups()[groupIdx].Model().Rules {
+							for idx, rule := range h.app.Groups()[groupIdx].RulesSnapshot() {
 								if rule.ID == id {
 									r.Header.Set("ruleIdx", strconv.Itoa(idx))
 									next.ServeHTTP(w, r)

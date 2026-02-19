@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"magitrickle/internal/dnsttl"
+	"magitrickle/internal/observability"
 	"magitrickle/models"
 	"magitrickle/utils/netfilterTools"
 
@@ -19,11 +21,20 @@ type Group struct {
 	*models.Group
 
 	enabled atomic.Bool
-	locker  sync.Mutex
+	locker  sync.RWMutex
 
 	app         *App
 	ipset       *netfilterTools.IPSet
 	ipsetToLink *netfilterTools.IPSetToLink
+	ruleIndex   groupRuleIndex
+}
+
+type groupRuleIndex struct {
+	exactDomains map[string]struct{}
+	namespaces   []string
+	wildcard     []*models.Rule
+	regex        []*models.Rule
+	fallback     []*models.Rule
 }
 
 func (g *Group) Enabled() bool {
@@ -31,14 +42,190 @@ func (g *Group) Enabled() bool {
 }
 
 func NewGroup(group *models.Group, app *App) (*Group, error) {
-	return &Group{
-		Group: group,
+	clonedGroup := cloneGroupModel(group)
+	g := &Group{
+		Group: clonedGroup,
 		app:   app,
-	}, nil
+	}
+	g.rebuildRuleIndexLocked(clonedGroup.Rules)
+	return g, nil
 }
 
 func (g *Group) Model() *models.Group {
-	return g.Group
+	g.locker.RLock()
+	defer g.locker.RUnlock()
+	return cloneGroupModel(g.Group)
+}
+
+func cloneRuleModel(rule *models.Rule) *models.Rule {
+	if rule == nil {
+		return nil
+	}
+
+	return &models.Rule{
+		ID:     rule.ID,
+		Name:   rule.Name,
+		Type:   rule.Type,
+		Rule:   rule.Rule,
+		Enable: rule.Enable,
+	}
+}
+
+func cloneRules(rules []*models.Rule) []*models.Rule {
+	out := make([]*models.Rule, len(rules))
+	for i, rule := range rules {
+		out[i] = cloneRuleModel(rule)
+	}
+	return out
+}
+
+func cloneGroupModel(group *models.Group) *models.Group {
+	if group == nil {
+		return nil
+	}
+
+	return &models.Group{
+		ID:        group.ID,
+		Name:      group.Name,
+		Color:     group.Color,
+		Interface: group.Interface,
+		Enable:    group.Enable,
+		Rules:     cloneRules(group.Rules),
+	}
+}
+
+func buildGroupRuleIndex(rules []*models.Rule) groupRuleIndex {
+	idx := groupRuleIndex{
+		exactDomains: make(map[string]struct{}),
+	}
+	for _, rule := range rules {
+		if rule == nil || !rule.IsEnabled() {
+			continue
+		}
+
+		switch rule.Type {
+		case models.RuleTypeDomain:
+			idx.exactDomains[rule.Rule] = struct{}{}
+		case models.RuleTypeNamespace:
+			idx.namespaces = append(idx.namespaces, rule.Rule)
+		case models.RuleTypeWildcard:
+			idx.wildcard = append(idx.wildcard, rule)
+		case models.RuleTypeRegEx:
+			idx.regex = append(idx.regex, rule)
+		default:
+			idx.fallback = append(idx.fallback, rule)
+		}
+	}
+
+	return idx
+}
+
+func namespaceRuleMatch(domainName string, namespace string) bool {
+	if domainName == namespace {
+		return true
+	}
+
+	ruleLen := len(namespace)
+	domainLen := len(domainName)
+	if domainLen < ruleLen+1 {
+		return false
+	}
+	return domainName[domainLen-ruleLen-1] == '.' && domainName[domainLen-ruleLen:] == namespace
+}
+
+func (g *Group) rebuildRuleIndexLocked(rules []*models.Rule) {
+	g.ruleIndex = buildGroupRuleIndex(rules)
+}
+
+func (g *Group) RulesSnapshot() []*models.Rule {
+	g.locker.RLock()
+	defer g.locker.RUnlock()
+
+	rules := make([]*models.Rule, len(g.Group.Rules))
+	copy(rules, g.Group.Rules)
+	return rules
+}
+
+func (g *Group) ReplaceRules(rules []*models.Rule) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	g.Group.Rules = cloneRules(rules)
+	g.rebuildRuleIndexLocked(g.Group.Rules)
+}
+
+func (g *Group) AppendRule(rule *models.Rule) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	g.Group.Rules = append(g.Group.Rules, cloneRuleModel(rule))
+	g.rebuildRuleIndexLocked(g.Group.Rules)
+}
+
+func (g *Group) UpdateRule(ruleIdx int, rule *models.Rule) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	if ruleIdx < 0 || ruleIdx >= len(g.Group.Rules) {
+		return
+	}
+	g.Group.Rules[ruleIdx] = cloneRuleModel(rule)
+	g.rebuildRuleIndexLocked(g.Group.Rules)
+}
+
+func (g *Group) DeleteRule(ruleIdx int) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	if ruleIdx < 0 || ruleIdx >= len(g.Group.Rules) {
+		return
+	}
+	g.Group.Rules = append(g.Group.Rules[:ruleIdx], g.Group.Rules[ruleIdx+1:]...)
+	g.rebuildRuleIndexLocked(g.Group.Rules)
+}
+
+func (g *Group) ReplaceModel(model *models.Group) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	g.Group = cloneGroupModel(model)
+	g.rebuildRuleIndexLocked(g.Group.Rules)
+}
+
+func (g *Group) MatchAnyDomain(domainNames []string) (string, bool) {
+	start := time.Now()
+	defer observability.ObserveRuleMatchDuration(time.Since(start))
+
+	g.locker.RLock()
+	idx := g.ruleIndex
+	g.locker.RUnlock()
+
+	for _, domainName := range domainNames {
+		if _, ok := idx.exactDomains[domainName]; ok {
+			return domainName, true
+		}
+
+		for _, namespace := range idx.namespaces {
+			if namespaceRuleMatch(domainName, namespace) {
+				return domainName, true
+			}
+		}
+
+		for _, rule := range idx.wildcard {
+			if rule.IsMatch(domainName) {
+				return domainName, true
+			}
+		}
+
+		for _, rule := range idx.regex {
+			if rule.IsMatch(domainName) {
+				return domainName, true
+			}
+		}
+
+		for _, rule := range idx.fallback {
+			if rule.IsMatch(domainName) {
+				return domainName, true
+			}
+		}
+	}
+
+	return "", false
 }
 
 func (g *Group) addIPv4Subnet(subnet netfilterTools.IPv4Subnet, ttl netfilterTools.IPSetTimeout) error {
@@ -118,8 +305,8 @@ func (g *Group) listIPv4Subnets() (map[netfilterTools.IPv4Subnet]netfilterTools.
 }
 
 func (g *Group) ListIPv4Subnets() (map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout, error) {
-	g.locker.Lock()
-	defer g.locker.Unlock()
+	g.locker.RLock()
+	defer g.locker.RUnlock()
 	if !g.Enabled() {
 		return nil, nil
 	}
@@ -136,8 +323,8 @@ func (g *Group) listIPv6Subnets() (map[netfilterTools.IPv6Subnet]netfilterTools.
 }
 
 func (g *Group) ListIPv6Subnets() (map[netfilterTools.IPv6Subnet]netfilterTools.IPSetTimeout, error) {
-	g.locker.Lock()
-	defer g.locker.Unlock()
+	g.locker.RLock()
+	defer g.locker.RUnlock()
 	if !g.Enabled() {
 		return nil, nil
 	}
@@ -229,6 +416,7 @@ func (g *Group) Disable() error {
 
 func (g *Group) sync() error {
 	now := time.Now()
+	maxDynamicTTL := g.app.Config().Netfilter.IPSet.MaxDynamicTTLSeconds
 	newIPv4SubnetList := make(map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout)
 	newIPv6SubnetList := make(map[netfilterTools.IPv6Subnet]netfilterTools.IPSetTimeout)
 	knownDomains := g.app.recordsCache.ListKnownDomains()
@@ -333,20 +521,19 @@ func (g *Group) sync() error {
 				}
 				domainAddresses := g.app.recordsCache.GetAddresses(domainName)
 				for _, address := range domainAddresses {
-					ttlDuration := address.Deadline.Sub(now).Seconds()
-					if ttlDuration <= 0 {
+					ttl, ok := dnsttl.NormalizeFromDuration(address.Deadline.Sub(now), maxDynamicTTL)
+					if !ok {
 						continue
 					}
-					ttl := uint32(ttlDuration)
 					if len(address.Address) == net.IPv4len {
 						subnet := netfilterTools.IPv4Subnet{Address: [4]byte(address.Address)}
 						if oldTTL, exists := newIPv4SubnetList[subnet]; !exists || (oldTTL != nil && ttl > *oldTTL) {
-							newIPv4SubnetList[subnet] = &ttl
+							newIPv4SubnetList[subnet] = netfilterTools.NewIPSetTimeout(ttl)
 						}
 					} else if len(address.Address) == net.IPv6len {
 						subnet := netfilterTools.IPv6Subnet{Address: [16]byte(address.Address)}
 						if oldTTL, exists := newIPv6SubnetList[subnet]; !exists || (oldTTL != nil && ttl > *oldTTL) {
-							newIPv6SubnetList[subnet] = &ttl
+							newIPv6SubnetList[subnet] = netfilterTools.NewIPSetTimeout(ttl)
 						}
 					}
 				}

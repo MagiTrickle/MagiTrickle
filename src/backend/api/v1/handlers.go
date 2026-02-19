@@ -258,6 +258,7 @@ func (h *Handler) PutGroup(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	groupWrapper.ReplaceModel(updatedGroup)
 
 	if enabled {
 		if err := groupWrapper.Enable(); err != nil {
@@ -319,7 +320,7 @@ func (h *Handler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 //	@Router			/api/v1/groups/{groupID}/rules [get]
 func (h *Handler) GetRules(w http.ResponseWriter, r *http.Request) {
 	groupIdx, _ := strconv.Atoi(r.Header.Get("groupIdx"))
-	rules := h.app.Groups()[groupIdx].Model().Rules
+	rules := h.app.Groups()[groupIdx].RulesSnapshot()
 	utils.WriteJson(w, http.StatusOK, RespFromRules(rules))
 }
 
@@ -351,13 +352,14 @@ func (h *Handler) PutRules(w http.ResponseWriter, r *http.Request) {
 	groupIdx, _ := strconv.Atoi(r.Header.Get("groupIdx"))
 	groupWrapper := h.app.Groups()[groupIdx]
 	enabled := groupWrapper.Enabled()
+	currentRules := groupWrapper.RulesSnapshot()
 
 	newRules := make([]*models.Rule, len(*req.Rules))
 	for i, rr := range *req.Rules {
 		id := intID.RandomID()
 		if rr.ID != nil {
 			found := false
-			for _, oldRule := range groupWrapper.Model().Rules {
+			for _, oldRule := range currentRules {
 				if oldRule.ID == *rr.ID {
 					id = *rr.ID
 					found = true
@@ -377,7 +379,7 @@ func (h *Handler) PutRules(w http.ResponseWriter, r *http.Request) {
 			Enable: rr.Enable,
 		}
 	}
-	groupWrapper.Model().Rules = newRules
+	groupWrapper.ReplaceRules(newRules)
 	if enabled {
 		if err := groupWrapper.Sync(); err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, fmt.Sprintf("failed to sync group: %v", err))
@@ -417,12 +419,12 @@ func (h *Handler) CreateRule(w http.ResponseWriter, r *http.Request) {
 	groupWrapper := h.app.Groups()[groupIdx]
 	enabled := groupWrapper.Enabled()
 
-	rule, err := RuleFromReq(req, groupWrapper.Model().Rules)
+	rule, err := RuleFromReq(req, groupWrapper.RulesSnapshot())
 	if err != nil {
 		utils.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	groupWrapper.Model().Rules = append(groupWrapper.Model().Rules, rule)
+	groupWrapper.AppendRule(rule)
 	if enabled {
 		if err := groupWrapper.Sync(); err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, fmt.Sprintf("failed to sync group: %v", err))
@@ -452,7 +454,7 @@ func (h *Handler) CreateRule(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) GetRule(w http.ResponseWriter, r *http.Request) {
 	groupIdx, _ := strconv.Atoi(r.Header.Get("groupIdx"))
 	ruleIdx, _ := strconv.Atoi(r.Header.Get("ruleIdx"))
-	rule := h.app.Groups()[groupIdx].Model().Rules[ruleIdx]
+	rule := h.app.Groups()[groupIdx].RulesSnapshot()[ruleIdx]
 	utils.WriteJson(w, http.StatusOK, RespFromRule(rule))
 }
 
@@ -483,11 +485,15 @@ func (h *Handler) PutRule(w http.ResponseWriter, r *http.Request) {
 	enabled := groupWrapper.Enabled()
 
 	ruleIdx, _ := strconv.Atoi(r.Header.Get("ruleIdx"))
-	rule := groupWrapper.Model().Rules[ruleIdx]
-	rule.Name = req.Name
-	rule.Type = req.Type
-	rule.Rule = req.Rule
-	rule.Enable = req.Enable
+	currentRule := groupWrapper.RulesSnapshot()[ruleIdx]
+	updatedRule := &models.Rule{
+		ID:     currentRule.ID,
+		Name:   req.Name,
+		Type:   req.Type,
+		Rule:   req.Rule,
+		Enable: req.Enable,
+	}
+	groupWrapper.UpdateRule(ruleIdx, updatedRule)
 
 	if enabled {
 		if err := groupWrapper.Sync(); err != nil {
@@ -495,7 +501,7 @@ func (h *Handler) PutRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	utils.WriteJson(w, http.StatusOK, RespFromRule(rule))
+	utils.WriteJson(w, http.StatusOK, RespFromRule(updatedRule))
 	if r.URL.Query().Get("save") == "true" {
 		if err := h.app.SaveConfig(); err != nil {
 			log.Error().Err(err).Msg("failed to save config file")
@@ -522,7 +528,7 @@ func (h *Handler) DeleteRule(w http.ResponseWriter, r *http.Request) {
 	enabled := groupWrapper.Enabled()
 
 	ruleIdx, _ := strconv.Atoi(r.Header.Get("ruleIdx"))
-	groupWrapper.Model().Rules = append(groupWrapper.Model().Rules[:ruleIdx], groupWrapper.Model().Rules[ruleIdx+1:]...)
+	groupWrapper.DeleteRule(ruleIdx)
 	if enabled {
 		if err := groupWrapper.Sync(); err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, fmt.Sprintf("failed to sync group: %v", err))

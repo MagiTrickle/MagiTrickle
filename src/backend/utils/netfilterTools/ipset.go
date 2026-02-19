@@ -42,6 +42,11 @@ type IPSetTimeout *uint32
 
 var zeroTimeout = IPSetTimeout(new(uint32))
 
+func NewIPSetTimeout(timeout uint32) IPSetTimeout {
+	t := timeout
+	return &t
+}
+
 type IPSet struct {
 	enabled atomic.Bool
 	locker  sync.Mutex

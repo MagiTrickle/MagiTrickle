@@ -30,6 +30,12 @@ type Main interface {
 type Group interface {
 	Enabled() bool
 	Model() *models.Group
+	RulesSnapshot() []*models.Rule
+	ReplaceRules(rules []*models.Rule)
+	AppendRule(rule *models.Rule)
+	UpdateRule(ruleIdx int, rule *models.Rule)
+	DeleteRule(ruleIdx int)
+	ReplaceModel(model *models.Group)
 	AddIPv4Subnet(subnet netfilterTools.IPv4Subnet, ttl netfilterTools.IPSetTimeout) error
 	AddIPv6Subnet(subnet netfilterTools.IPv6Subnet, ttl netfilterTools.IPSetTimeout) error
 	DelIPv4Subnet(subnet netfilterTools.IPv4Subnet) error
