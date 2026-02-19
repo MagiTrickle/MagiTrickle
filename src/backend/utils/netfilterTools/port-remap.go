@@ -24,6 +24,12 @@ type PortRemap struct {
 	nh        *Helper
 }
 
+func cloneNetlinkAddrList(addrs []netlink.Addr) []netlink.Addr {
+	out := make([]netlink.Addr, len(addrs))
+	copy(out, addrs)
+	return out
+}
+
 func (r *PortRemap) insertIPTablesRules(ipt *iptables.IPTables) error {
 	if ipt == nil {
 		return nil
@@ -138,8 +144,25 @@ func (nh *Helper) PortRemap(name string, from, to uint16, addr []netlink.Addr) *
 	return &PortRemap{
 		nh:        nh,
 		chainName: nh.ChainPrefix + name,
-		addresses: addr,
+		addresses: cloneNetlinkAddrList(addr),
 		from:      from,
 		to:        to,
 	}
+}
+
+func (r *PortRemap) Reconfigure(addresses []netlink.Addr) error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	r.addresses = cloneNetlinkAddrList(addresses)
+	if !r.enabled.Load() {
+		return nil
+	}
+
+	var errs []error
+	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables4))
+	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables6))
+	errs = append(errs, r.insertIPTablesRules(r.nh.IPTables4))
+	errs = append(errs, r.insertIPTablesRules(r.nh.IPTables6))
+	return errors.Join(errs...)
 }

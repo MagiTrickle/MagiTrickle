@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"magitrickle/api"
+	"magitrickle/internal/dnsapply"
+	"magitrickle/internal/observability"
 	"magitrickle/utils/dnsMITMProxy"
 	"magitrickle/utils/iptables"
 	"magitrickle/utils/netfilterTools"
 	"magitrickle/utils/recordsCache"
 
 	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 )
@@ -36,12 +39,13 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 
 	a.setupLogging()
+	cfg := a.Config()
 
 	a.dnsMITM = dnsMITMProxy.NewDNSMITMProxy(
-		net.JoinHostPort(a.config.DNSProxy.Upstream.Address, strconv.Itoa(int(a.config.DNSProxy.Upstream.Port))),
-		a.config.DNSProxy.MaxIdleConns,
-		a.config.DNSProxy.MaxConcurrent,
-		a.config.DNSProxy.Timeout,
+		net.JoinHostPort(cfg.DNSProxy.Upstream.Address, strconv.Itoa(int(cfg.DNSProxy.Upstream.Port))),
+		cfg.DNSProxy.MaxIdleConns,
+		cfg.DNSProxy.MaxConcurrent,
+		cfg.DNSProxy.Timeout,
 	)
 	a.dnsMITM.RequestHook = a.dnsRequestHook
 	a.dnsMITM.ResponseHook = a.dnsResponseHook
@@ -51,10 +55,21 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 	}()
 
-	a.recordsCache = recordsCache.New()
+	a.recordsCache = recordsCache.NewWithLimits(
+		cfg.Cache.MaxDomains,
+		cfg.Cache.MaxAddressesPerDomain,
+		cfg.Cache.MaxAliasDepth,
+	)
 	a.recordsCache.StartCleanup(ctx, 30*time.Second)
+	a.dnsApplyQueue = dnsapply.New(
+		cfg.DNSProxy.ApplyQueueSize,
+		cfg.DNSProxy.ApplyFlushDelay,
+		observability.SetDNSApplyQueueDepth,
+		observability.IncIPSetApplyErrors,
+	)
+	a.dnsApplyQueue.Start(ctx)
 
-	nfh, err := netfilterTools.New(a.config.Netfilter.IPTables.ChainPrefix, a.config.Netfilter.IPSet.TablePrefix, a.config.Netfilter.DisableIPv4, a.config.Netfilter.DisableIPv6, a.config.Netfilter.StartMarkTableIndex)
+	nfh, err := netfilterTools.New(cfg.Netfilter.IPTables.ChainPrefix, cfg.Netfilter.IPSet.TablePrefix, cfg.Netfilter.DisableIPv4, cfg.Netfilter.DisableIPv6, cfg.Netfilter.StartMarkTableIndex)
 	if err != nil {
 		return fmt.Errorf("netfilter helper init fail: %w", err)
 	}
@@ -76,46 +91,47 @@ func (a *App) Start(ctx context.Context) (err error) {
 
 	newCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	errChan := make(chan error)
+	errChan := make(chan error, 8)
 
 	httpServer, err := api.SetupHTTP(a, errChan)
 	if err != nil {
 		return fmt.Errorf("setup http fail: %w", err)
 	}
-	defer httpServer.Close()
+	if httpServer != nil {
+		defer httpServer.Close()
+	}
 
 	unixServer, err := api.SetupUnixSocket(a, errChan)
 	if err != nil {
 		return fmt.Errorf("setup unix socket fail: %w", err)
 	}
-	defer unixServer.Close()
+	if unixServer != nil {
+		defer unixServer.Close()
+	}
 
 	a.startDNSListeners(newCtx, errChan)
 
-	var interfaceAddrs []netlink.Addr
-	for _, linkName := range a.config.Link {
-		link, err := netlink.LinkByName(linkName)
-		if err != nil {
-			return fmt.Errorf("failed to find link %s: %w", linkName, err)
-		}
-		linkAddrList, err := netlink.AddrList(link, nl.FAMILY_ALL)
-		if err != nil {
-			return fmt.Errorf("failed to list address of interface %s: %w", linkName, err)
-		}
-		interfaceAddrs = append(interfaceAddrs, linkAddrList...)
-	}
+	interfaceAddrs, _ := a.getInterfaceAddresses()
 
-	if !a.config.DNSProxy.DisableRemap53 {
-		a.dnsOverrider = a.nfHelper.PortRemap("DNSOR", 53, a.config.DNSProxy.Host.Port, interfaceAddrs)
-		if err := a.dnsOverrider.Enable(); err != nil {
+	if !cfg.DNSProxy.DisableRemap53 {
+		overrider := a.nfHelper.PortRemap("DNSOR", 53, cfg.DNSProxy.Host.Port, interfaceAddrs)
+		if err := overrider.Enable(); err != nil {
 			return fmt.Errorf("failed to override DNS: %v", err)
 		}
+		a.locker.Lock()
+		a.dnsOverrider = overrider
+		a.locker.Unlock()
 		defer func() {
-			_ = a.dnsOverrider.Disable()
+			a.locker.RLock()
+			dnsOverrider := a.dnsOverrider
+			a.locker.RUnlock()
+			if dnsOverrider != nil {
+				_ = dnsOverrider.Disable()
+			}
 		}()
 	}
 
-	for _, group := range a.groups {
+	for _, group := range a.groupSnapshot() {
 		if err := group.Enable(); err != nil {
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
@@ -124,7 +140,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 	}
 	defer func() {
-		for _, group := range a.groups {
+		for _, group := range a.groupSnapshot() {
 			_ = group.Disable()
 		}
 	}()
@@ -170,7 +186,7 @@ func (a *App) ForceCommitIPTables() error {
 }
 
 func (a *App) setupLogging() {
-	switch a.config.LogLevel {
+	switch a.Config().LogLevel {
 	case "trace":
 		zerolog.SetGlobalLevel(zerolog.TraceLevel)
 	case "debug":
@@ -195,17 +211,55 @@ func (a *App) setupLogging() {
 }
 
 func (a *App) getInterfaceAddresses() ([]netlink.Addr, error) {
+	a.locker.RLock()
+	links := append([]string(nil), a.config.Link...)
+	a.locker.RUnlock()
+
 	var addrList []netlink.Addr
-	for _, linkName := range a.config.Link {
+	for _, linkName := range links {
 		link, err := netlink.LinkByName(linkName)
 		if err != nil {
-			return nil, fmt.Errorf("failed to find link %s: %w", linkName, err)
+			log.Warn().Err(err).Str("iface", linkName).Msg("failed to find interface for DNS remap, skipping")
+			continue
 		}
 		linkAddrList, err := netlink.AddrList(link, nl.FAMILY_ALL)
 		if err != nil {
-			return nil, fmt.Errorf("failed to list address of interface %s: %w", linkName, err)
+			log.Warn().Err(err).Str("iface", linkName).Msg("failed to list interface addresses for DNS remap, skipping")
+			continue
 		}
 		addrList = append(addrList, linkAddrList...)
 	}
 	return addrList, nil
+}
+
+func (a *App) refreshDNSOverrider() {
+	a.locker.RLock()
+	disableRemap := a.config.DNSProxy.DisableRemap53
+	dnsPort := a.config.DNSProxy.Host.Port
+	a.locker.RUnlock()
+
+	if disableRemap || a.nfHelper == nil {
+		return
+	}
+
+	interfaceAddrs, _ := a.getInterfaceAddresses()
+
+	a.locker.RLock()
+	overrider := a.dnsOverrider
+	a.locker.RUnlock()
+	if overrider == nil {
+		overrider = a.nfHelper.PortRemap("DNSOR", 53, dnsPort, interfaceAddrs)
+		if err := overrider.Enable(); err != nil {
+			log.Error().Err(err).Msg("failed to initialize DNS remap after link update")
+			return
+		}
+		a.locker.Lock()
+		a.dnsOverrider = overrider
+		a.locker.Unlock()
+		return
+	}
+
+	if err := overrider.Reconfigure(interfaceAddrs); err != nil {
+		log.Error().Err(err).Msg("failed to reconfigure DNS remap after link update")
+	}
 }

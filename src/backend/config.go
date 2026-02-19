@@ -59,6 +59,7 @@ func (a *App) ImportConfig(cfg config.Config) error {
 		return ErrConfigUnsupportedVersion
 	}
 
+	a.locker.Lock()
 	if cfg.App != nil {
 		if cfg.App.HTTPWeb != nil {
 			if cfg.App.HTTPWeb.Enabled != nil {
@@ -118,6 +119,12 @@ func (a *App) ImportConfig(cfg config.Config) error {
 			if cfg.App.DNSProxy.Timeout != nil {
 				a.config.DNSProxy.Timeout = time.Duration(*cfg.App.DNSProxy.Timeout) * time.Millisecond
 			}
+			if cfg.App.DNSProxy.ApplyQueueSize != nil {
+				a.config.DNSProxy.ApplyQueueSize = *cfg.App.DNSProxy.ApplyQueueSize
+			}
+			if cfg.App.DNSProxy.ApplyFlushMs != nil {
+				a.config.DNSProxy.ApplyFlushDelay = time.Duration(*cfg.App.DNSProxy.ApplyFlushMs) * time.Millisecond
+			}
 		}
 
 		if cfg.App.Netfilter != nil {
@@ -133,6 +140,9 @@ func (a *App) ImportConfig(cfg config.Config) error {
 				if cfg.App.Netfilter.IPSet.AdditionalTTL != nil {
 					a.config.Netfilter.IPSet.AdditionalTTL = *cfg.App.Netfilter.IPSet.AdditionalTTL
 				}
+				if cfg.App.Netfilter.IPSet.MaxDynamicTTLSeconds != nil {
+					a.config.Netfilter.IPSet.MaxDynamicTTLSeconds = *cfg.App.Netfilter.IPSet.MaxDynamicTTLSeconds
+				}
 			}
 			if cfg.App.Netfilter.DisableIPv4 != nil {
 				a.config.Netfilter.DisableIPv4 = *cfg.App.Netfilter.DisableIPv4
@@ -142,6 +152,18 @@ func (a *App) ImportConfig(cfg config.Config) error {
 			}
 			if cfg.App.Netfilter.StartMarkTableIndex != nil {
 				a.config.Netfilter.StartMarkTableIndex = *cfg.App.Netfilter.StartMarkTableIndex
+			}
+		}
+
+		if cfg.App.Cache != nil {
+			if cfg.App.Cache.MaxDomains != nil {
+				a.config.Cache.MaxDomains = *cfg.App.Cache.MaxDomains
+			}
+			if cfg.App.Cache.MaxAddressesPerDomain != nil {
+				a.config.Cache.MaxAddressesPerDomain = *cfg.App.Cache.MaxAddressesPerDomain
+			}
+			if cfg.App.Cache.MaxAliasDepth != nil {
+				a.config.Cache.MaxAliasDepth = *cfg.App.Cache.MaxAliasDepth
 			}
 		}
 
@@ -157,13 +179,11 @@ func (a *App) ImportConfig(cfg config.Config) error {
 			a.config.LogLevel = *cfg.App.LogLevel
 		}
 	}
+	a.locker.Unlock()
 
 	if cfg.Groups != nil {
 		// отключаем старые группы и очищаем срез
-		for _, group := range a.groups {
-			_ = group.Disable()
-		}
-		a.groups = a.groups[:0]
+		a.ClearGroups()
 
 		// импортируем новые группы
 		for _, group := range *cfg.Groups {
@@ -204,17 +224,23 @@ func (a *App) ImportConfig(cfg config.Config) error {
 }
 
 func (a *App) ExportConfig() config.Config {
-	groups := make([]config.Group, len(a.groups))
-	for idx, group := range a.groups {
+	a.locker.RLock()
+	appCfg := a.config
+	a.locker.RUnlock()
+
+	groupSnapshot := a.groupSnapshot()
+	groups := make([]config.Group, len(groupSnapshot))
+	for idx, group := range groupSnapshot {
+		model := group.Model()
 		groupCfg := config.Group{
-			ID:        group.ID,
-			Name:      group.Name,
-			Color:     group.Color,
-			Interface: group.Interface,
-			Enable:    &group.Group.Enable,
-			Rules:     make([]config.Rule, len(group.Rules)),
+			ID:        model.ID,
+			Name:      model.Name,
+			Color:     model.Color,
+			Interface: model.Interface,
+			Enable:    &model.Enable,
+			Rules:     make([]config.Rule, len(model.Rules)),
 		}
-		for idx, rule := range group.Rules {
+		for idx, rule := range model.Rules {
 			groupCfg.Rules[idx] = config.Rule{
 				ID:     rule.ID,
 				Name:   rule.Name,
@@ -230,47 +256,55 @@ func (a *App) ExportConfig() config.Config {
 		ConfigVersion: "0.1.3",
 		App: &config.App{
 			HTTPWeb: &config.HTTPWeb{
-				Enabled: &a.config.HTTPWeb.Enabled,
+				Enabled: &appCfg.HTTPWeb.Enabled,
 				Auth: &config.Auth{
-					Enabled: &a.config.HTTPWeb.Auth.Enabled,
+					Enabled: &appCfg.HTTPWeb.Auth.Enabled,
 				},
 				Host: &config.HTTPWebServer{
-					Address: &a.config.HTTPWeb.Host.Address,
-					Port:    &a.config.HTTPWeb.Host.Port,
+					Address: &appCfg.HTTPWeb.Host.Address,
+					Port:    &appCfg.HTTPWeb.Host.Port,
 				},
-				Skin: &a.config.HTTPWeb.Skin,
+				Skin: &appCfg.HTTPWeb.Skin,
 			},
 			DNSProxy: &config.DNSProxy{
 				Host: &config.DNSProxyServer{
-					Address: &a.config.DNSProxy.Host.Address,
-					Port:    &a.config.DNSProxy.Host.Port,
+					Address: &appCfg.DNSProxy.Host.Address,
+					Port:    &appCfg.DNSProxy.Host.Port,
 				},
 				Upstream: &config.DNSProxyServer{
-					Address: &a.config.DNSProxy.Upstream.Address,
-					Port:    &a.config.DNSProxy.Upstream.Port,
+					Address: &appCfg.DNSProxy.Upstream.Address,
+					Port:    &appCfg.DNSProxy.Upstream.Port,
 				},
-				DisableRemap53:  &a.config.DNSProxy.DisableRemap53,
-				DisableFakePTR:  &a.config.DNSProxy.DisableFakePTR,
-				DisableDropAAAA: &a.config.DNSProxy.DisableDropAAAA,
-				MaxIdleConns:    &a.config.DNSProxy.MaxIdleConns,
-				MaxConcurrent:   &a.config.DNSProxy.MaxConcurrent,
-				Timeout:         func(u uint) *uint { return &u }(uint(a.config.DNSProxy.Timeout.Milliseconds())),
+				DisableRemap53:  &appCfg.DNSProxy.DisableRemap53,
+				DisableFakePTR:  &appCfg.DNSProxy.DisableFakePTR,
+				DisableDropAAAA: &appCfg.DNSProxy.DisableDropAAAA,
+				MaxIdleConns:    &appCfg.DNSProxy.MaxIdleConns,
+				MaxConcurrent:   &appCfg.DNSProxy.MaxConcurrent,
+				Timeout:         func(u uint) *uint { return &u }(uint(appCfg.DNSProxy.Timeout.Milliseconds())),
+				ApplyQueueSize:  &appCfg.DNSProxy.ApplyQueueSize,
+				ApplyFlushMs:    func(u uint) *uint { return &u }(uint(appCfg.DNSProxy.ApplyFlushDelay.Milliseconds())),
 			},
 			Netfilter: &config.Netfilter{
 				IPTables: &config.IPTables{
-					ChainPrefix: &a.config.Netfilter.IPTables.ChainPrefix,
+					ChainPrefix: &appCfg.Netfilter.IPTables.ChainPrefix,
 				},
 				IPSet: &config.IPSet{
-					TablePrefix:   &a.config.Netfilter.IPSet.TablePrefix,
-					AdditionalTTL: &a.config.Netfilter.IPSet.AdditionalTTL,
+					TablePrefix:          &appCfg.Netfilter.IPSet.TablePrefix,
+					AdditionalTTL:        &appCfg.Netfilter.IPSet.AdditionalTTL,
+					MaxDynamicTTLSeconds: &appCfg.Netfilter.IPSet.MaxDynamicTTLSeconds,
 				},
-				DisableIPv4:         &a.config.Netfilter.DisableIPv4,
-				DisableIPv6:         &a.config.Netfilter.DisableIPv6,
-				StartMarkTableIndex: &a.config.Netfilter.StartMarkTableIndex,
+				DisableIPv4:         &appCfg.Netfilter.DisableIPv4,
+				DisableIPv6:         &appCfg.Netfilter.DisableIPv6,
+				StartMarkTableIndex: &appCfg.Netfilter.StartMarkTableIndex,
 			},
-			Link:              &a.config.Link,
-			ShowAllInterfaces: &a.config.ShowAllInterfaces,
-			LogLevel:          &a.config.LogLevel,
+			Cache: &config.Cache{
+				MaxDomains:            &appCfg.Cache.MaxDomains,
+				MaxAddressesPerDomain: &appCfg.Cache.MaxAddressesPerDomain,
+				MaxAliasDepth:         &appCfg.Cache.MaxAliasDepth,
+			},
+			Link:              &appCfg.Link,
+			ShowAllInterfaces: &appCfg.ShowAllInterfaces,
+			LogLevel:          &appCfg.LogLevel,
 		},
 		Groups: &groups,
 	}

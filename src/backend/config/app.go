@@ -4,6 +4,7 @@ type App struct {
 	HTTPWeb           *HTTPWeb   `yaml:"httpWeb"`
 	DNSProxy          *DNSProxy  `yaml:"dnsProxy"`
 	Netfilter         *Netfilter `yaml:"netfilter"`
+	Cache             *Cache     `yaml:"cache"`
 	Link              *[]string  `yaml:"link"`
 	ShowAllInterfaces *bool      `yaml:"showAllInterfaces"`
 	LogLevel          *string    `yaml:"logLevel"`
@@ -34,6 +35,8 @@ type DNSProxy struct {
 	MaxIdleConns    *uint           `yaml:"maxIdleConns"`
 	MaxConcurrent   *uint           `yaml:"maxConcurrent"`
 	Timeout         *uint           `yaml:"timeout"`
+	ApplyQueueSize  *uint           `yaml:"applyQueueSize"`
+	ApplyFlushMs    *uint           `yaml:"applyFlushIntervalMs"`
 }
 
 type DNSProxyServer struct {
@@ -54,6 +57,13 @@ type IPTables struct {
 }
 
 type IPSet struct {
-	TablePrefix   *string `yaml:"tablePrefix"`
-	AdditionalTTL *uint32 `yaml:"additionalTTL"`
+	TablePrefix          *string `yaml:"tablePrefix"`
+	AdditionalTTL        *uint32 `yaml:"additionalTTL"`
+	MaxDynamicTTLSeconds *uint32 `yaml:"maxDynamicTTLSeconds"`
+}
+
+type Cache struct {
+	MaxDomains            *uint32 `yaml:"maxDomains"`
+	MaxAddressesPerDomain *uint32 `yaml:"maxAddressesPerDomain"`
+	MaxAliasDepth         *uint32 `yaml:"maxAliasDepth"`
 }

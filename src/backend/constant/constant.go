@@ -16,6 +16,8 @@ var DefaultAppConfig = models.AppConfig{
 		MaxIdleConns:    10,
 		MaxConcurrent:   100,
 		Timeout:         5000 * time.Millisecond,
+		ApplyQueueSize:  2048,
+		ApplyFlushDelay: 100 * time.Millisecond,
 	},
 	HTTPWeb: models.AppConfigHTTPWeb{
 		Enabled: true,
@@ -33,12 +35,18 @@ var DefaultAppConfig = models.AppConfig{
 			ChainPrefix: "MT_",
 		},
 		IPSet: models.AppConfigIPSet{
-			TablePrefix:   "mt_",
-			AdditionalTTL: 3600,
+			TablePrefix:          "mt_",
+			AdditionalTTL:        3600,
+			MaxDynamicTTLSeconds: 86400,
 		},
 		DisableIPv4:         false,
 		DisableIPv6:         false,
 		StartMarkTableIndex: 0x4D616769, // Magi
+	},
+	Cache: models.AppConfigCache{
+		MaxDomains:            50000,
+		MaxAddressesPerDomain: 16,
+		MaxAliasDepth:         16,
 	},
 	Link:              []string{"br0"},
 	ShowAllInterfaces: false,

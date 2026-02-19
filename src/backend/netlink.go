@@ -31,7 +31,7 @@ func (a *App) handleLink(event netlink.LinkUpdate) {
 				Int("type", int(event.Header.Type)).
 				Msg("interface add")
 		}
-		for _, group := range a.groups {
+		for _, group := range a.groupSnapshot() {
 			if group.Interface != ifaceName {
 				continue
 			}
@@ -42,10 +42,12 @@ func (a *App) handleLink(event netlink.LinkUpdate) {
 					Msg("error while handling interface up")
 			}
 		}
+		a.refreshDNSOverrider()
 	case unix.RTM_DELLINK:
 		log.Debug().
 			Str("interface", event.Link.Attrs().Name).
 			Int("type", int(event.Header.Type)).
 			Msg("interface del")
+		a.refreshDNSOverrider()
 	}
 }

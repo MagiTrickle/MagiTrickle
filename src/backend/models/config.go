@@ -6,6 +6,7 @@ type AppConfig struct {
 	HTTPWeb           AppConfigHTTPWeb
 	DNSProxy          AppConfigDNSProxy
 	Netfilter         AppConfigNetfilter
+	Cache             AppConfigCache
 	Link              []string
 	ShowAllInterfaces bool
 	LogLevel          string
@@ -36,6 +37,8 @@ type AppConfigDNSProxy struct {
 	MaxIdleConns    uint
 	MaxConcurrent   uint
 	Timeout         time.Duration
+	ApplyQueueSize  uint
+	ApplyFlushDelay time.Duration
 }
 
 type AppConfigDNSProxyServer struct {
@@ -56,6 +59,13 @@ type AppConfigIPTables struct {
 }
 
 type AppConfigIPSet struct {
-	TablePrefix   string
-	AdditionalTTL uint32
+	TablePrefix          string
+	AdditionalTTL        uint32
+	MaxDynamicTTLSeconds uint32
+}
+
+type AppConfigCache struct {
+	MaxDomains            uint32
+	MaxAddressesPerDomain uint32
+	MaxAliasDepth         uint32
 }

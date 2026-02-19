@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"magitrickle/app"
 	"magitrickle/constant"
+	"magitrickle/internal/dnsapply"
 	"magitrickle/models"
 	"magitrickle/utils/dnsMITMProxy"
 	"magitrickle/utils/netfilterTools"
@@ -27,14 +29,16 @@ var (
 // App – основная структура ядра приложения
 type App struct {
 	enabled atomic.Bool
+	locker  sync.RWMutex
 
 	config models.AppConfig
 
-	dnsMITM      *dnsMITMProxy.DNSMITMProxy
-	nfHelper     *netfilterTools.Helper
-	recordsCache *recordsCache.Records
-	groups       []*Group
-	dnsOverrider *netfilterTools.PortRemap
+	dnsMITM       *dnsMITMProxy.DNSMITMProxy
+	nfHelper      *netfilterTools.Helper
+	recordsCache  *recordsCache.Records
+	dnsApplyQueue *dnsapply.Queue
+	groups        []*Group
+	dnsOverrider  *netfilterTools.PortRemap
 }
 
 // New создаёт новый экземпляр App
@@ -50,11 +54,16 @@ func New() *App {
 
 // Config возвращает конфигурацию
 func (a *App) Config() models.AppConfig {
+	a.locker.RLock()
+	defer a.locker.RUnlock()
 	return a.config
 }
 
 // Groups возвращает список групп
 func (a *App) Groups() []app.Group {
+	a.locker.RLock()
+	defer a.locker.RUnlock()
+
 	groups := make([]app.Group, len(a.groups))
 	for i, g := range a.groups {
 		groups[i] = g
@@ -62,18 +71,34 @@ func (a *App) Groups() []app.Group {
 	return groups
 }
 
+func (a *App) groupSnapshot() []*Group {
+	a.locker.RLock()
+	defer a.locker.RUnlock()
+
+	groups := make([]*Group, len(a.groups))
+	copy(groups, a.groups)
+	return groups
+}
+
 // ClearGroups отключает все группы и очищает список
 func (a *App) ClearGroups() {
-	for _, g := range a.groups {
+	a.locker.Lock()
+	groups := make([]*Group, len(a.groups))
+	copy(groups, a.groups)
+	a.groups = a.groups[:0]
+	a.locker.Unlock()
+
+	for _, g := range groups {
 		_ = g.Disable()
 	}
-	a.groups = a.groups[:0]
 }
 
 // AddGroup добавляет новую группу
 func (a *App) AddGroup(groupModel *models.Group) error {
+	a.locker.Lock()
 	for _, group := range a.groups {
 		if groupModel.ID == group.ID {
+			a.locker.Unlock()
 			return ErrGroupIDConflict
 		}
 	}
@@ -81,6 +106,7 @@ func (a *App) AddGroup(groupModel *models.Group) error {
 	dup := make(map[[4]byte]struct{})
 	for _, rule := range groupModel.Rules {
 		if _, exists := dup[rule.ID]; exists {
+			a.locker.Unlock()
 			return ErrRuleIDConflict
 		}
 		dup[rule.ID] = struct{}{}
@@ -88,9 +114,11 @@ func (a *App) AddGroup(groupModel *models.Group) error {
 
 	grp, err := NewGroup(groupModel, a)
 	if err != nil {
+		a.locker.Unlock()
 		return fmt.Errorf("failed to create group: %w", err)
 	}
 	a.groups = append(a.groups, grp)
+	a.locker.Unlock()
 
 	log.Info().
 		Str("id", grp.ID.String()).
@@ -111,6 +139,8 @@ func (a *App) AddGroup(groupModel *models.Group) error {
 
 // RemoveGroupByIndex удаляет группу по индексу
 func (a *App) RemoveGroupByIndex(idx int) {
+	a.locker.Lock()
+	defer a.locker.Unlock()
 	a.groups = append(a.groups[:idx], a.groups[idx+1:]...)
 }
 
@@ -121,7 +151,7 @@ func (a *App) ListInterfaces() ([]net.Interface, error) {
 		return nil, fmt.Errorf("failed to get interfaces: %w", err)
 	}
 
-	if a.config.ShowAllInterfaces {
+	if a.Config().ShowAllInterfaces {
 		return interfaces, nil
 	}
 
@@ -137,5 +167,7 @@ func (a *App) ListInterfaces() ([]net.Interface, error) {
 
 // DnsOverrider возвращает dnsOverrider
 func (a *App) DnsOverrider() *netfilterTools.PortRemap {
+	a.locker.RLock()
+	defer a.locker.RUnlock()
 	return a.dnsOverrider
 }
