@@ -126,7 +126,9 @@ func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.M
 // handleMessage обрабатывает полученное DNS-сообщение
 func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) {
 	start := time.Now()
-	defer observability.ObserveDNSRequestLatency(time.Since(start))
+	defer func() {
+		observability.ObserveDNSRequestLatency(time.Since(start))
+	}()
 
 	idStr := formatID(msg.Id)
 	var clientAddrStr string

@@ -189,7 +189,9 @@ func (g *Group) ReplaceModel(model *models.Group) {
 
 func (g *Group) MatchAnyDomain(domainNames []string) (string, bool) {
 	start := time.Now()
-	defer observability.ObserveRuleMatchDuration(time.Since(start))
+	defer func() {
+		observability.ObserveRuleMatchDuration(time.Since(start))
+	}()
 
 	g.locker.RLock()
 	idx := g.ruleIndex
