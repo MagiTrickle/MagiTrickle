@@ -366,6 +366,18 @@ func TestMaxDomainsLimit(t *testing.T) {
 	}
 }
 
+func TestMaxDomainsLimitCountsUniqueDomainNames(t *testing.T) {
+	r := NewWithLimits(2, 0, 0)
+	r.AddAddress("shared.com", net.IP{1, 1, 1, 1}, 60)
+	r.AddAlias("shared.com", "target.com", 60)
+	r.AddAddress("second.com", net.IP{2, 2, 2, 2}, 60)
+
+	domains := r.ListKnownDomains()
+	if len(domains) != 2 {
+		t.Fatalf("expected 2 unique domains due to maxDomains limit, got %d", len(domains))
+	}
+}
+
 func TestMaxAliasDepthLimit(t *testing.T) {
 	r := NewWithLimits(0, 0, 1)
 	r.AddAddress("target.com", net.IP{1, 1, 1, 1}, 60)

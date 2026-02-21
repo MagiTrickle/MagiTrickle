@@ -33,6 +33,28 @@ type Records struct {
 	maxAliasDepth         uint32
 }
 
+func (r *Records) canAddDomainLocked(domainName string) bool {
+	if r.maxDomains == 0 {
+		return true
+	}
+
+	if _, exists := r.addresses[domainName]; exists {
+		return true
+	}
+	if _, exists := r.aliases[domainName]; exists {
+		return true
+	}
+
+	var uniqueDomains uint32 = uint32(len(r.addresses))
+	for domain := range r.aliases {
+		if _, exists := r.addresses[domain]; !exists {
+			uniqueDomains++
+		}
+	}
+
+	return uniqueDomains < r.maxDomains
+}
+
 func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 	if domainName == alias {
 		return
@@ -41,14 +63,8 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if r.maxDomains > 0 {
-		if _, exists := r.addresses[domainName]; !exists {
-			if _, exists = r.aliases[domainName]; !exists {
-				if uint32(len(r.addresses)+len(r.aliases)) >= r.maxDomains {
-					return
-				}
-			}
-		}
+	if !r.canAddDomainLocked(domainName) {
+		return
 	}
 
 	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
@@ -86,14 +102,8 @@ func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if r.maxDomains > 0 {
-		if _, exists := r.addresses[domainName]; !exists {
-			if _, exists = r.aliases[domainName]; !exists {
-				if uint32(len(r.addresses)+len(r.aliases)) >= r.maxDomains {
-					return
-				}
-			}
-		}
+	if !r.canAddDomainLocked(domainName) {
+		return
 	}
 
 	addr = append(net.IP(nil), addr...)

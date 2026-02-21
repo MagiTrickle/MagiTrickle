@@ -140,10 +140,7 @@ func (g *Group) rebuildRuleIndexLocked(rules []*models.Rule) {
 func (g *Group) RulesSnapshot() []*models.Rule {
 	g.locker.RLock()
 	defer g.locker.RUnlock()
-
-	rules := make([]*models.Rule, len(g.Group.Rules))
-	copy(rules, g.Group.Rules)
-	return rules
+	return cloneRules(g.Group.Rules)
 }
 
 func (g *Group) ReplaceRules(rules []*models.Rule) {

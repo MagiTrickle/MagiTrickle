@@ -30,6 +30,8 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return ErrAlreadyRunning
 	}
 	defer a.enabled.Store(false)
+	newCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -67,7 +69,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		observability.SetDNSApplyQueueDepth,
 		observability.IncIPSetApplyErrors,
 	)
-	a.dnsApplyQueue.Start(ctx)
+	a.dnsApplyQueue.Start(newCtx)
 
 	nfh, err := netfilterTools.New(cfg.Netfilter.IPTables.ChainPrefix, cfg.Netfilter.IPSet.TablePrefix, cfg.Netfilter.DisableIPv4, cfg.Netfilter.DisableIPv6, cfg.Netfilter.StartMarkTableIndex)
 	if err != nil {
@@ -89,8 +91,6 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return fmt.Errorf("failed to clear iptables: %w", err)
 	}
 
-	newCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	errChan := make(chan error, 8)
 
 	httpServer, err := api.SetupHTTP(a, errChan)
