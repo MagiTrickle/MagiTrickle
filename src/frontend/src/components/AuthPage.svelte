@@ -7,13 +7,15 @@
   import { toast } from "../utils/events";
   import { fetcher } from "../utils/fetcher";
   import { Info, Password, User } from "./ui/icons";
-  import logoUrl from "../assets/logo.svg";
 
   let login = $state("");
   let password = $state("");
   let loading = $state(false);
   let error = $state(false);
+  let isFocused = $state(false);
   let infoIsOpen = $state(false);
+  let stickerHover = $state(false);
+  let stickerStyle = $state("--mx:50%; --my:50%; --rx:0deg; --ry:0deg; --lift:0px;");
 
   let disabled = $derived(!login || !password || loading);
 
@@ -41,15 +43,39 @@
     }
   }
 
+  function onFocus() {
+    isFocused = true;
+  }
+  function onBlur() {
+    isFocused = false;
+  }
+
+  function onStickerMove(e: MouseEvent) {
+    const target = e.currentTarget as HTMLElement | null;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const px = (e.clientX - rect.left) / rect.width;
+    const py = (e.clientY - rect.top) / rect.height;
+    const clampedX = Math.min(Math.max(px, 0), 1);
+    const clampedY = Math.min(Math.max(py, 0), 1);
+    const rotateY = (clampedX - 0.5) * 10;
+    const rotateX = (0.5 - clampedY) * 10;
+    const lift = 8 + Math.abs(rotateX) + Math.abs(rotateY) * 0.25;
+    stickerStyle = `--mx:${(clampedX * 100).toFixed(1)}%; --my:${(clampedY * 100).toFixed(1)}%; --rx:${rotateX.toFixed(2)}deg; --ry:${rotateY.toFixed(2)}deg; --lift:${lift.toFixed(2)}px;`;
+  }
+
+  function onStickerEnter() {
+    stickerHover = true;
+  }
+
+  function onStickerLeave() {
+    stickerHover = false;
+    stickerStyle = "--mx:50%; --my:50%; --rx:0deg; --ry:0deg; --lift:0px;";
+  }
 </script>
 
 <div class="auth-page">
   <div class="left-panel">
-    <div class="logo-wrapper">
-      <div class="logo-sticker">
-        <img src={logoUrl} alt="" class="logo-background" draggable="false" />
-      </div>
-    </div>
     <div class="card">
       <form
         onsubmit={(e) => {
@@ -66,6 +92,8 @@
               type="text"
               bind:value={login}
               placeholder="..."
+              onfocus={onFocus}
+              onblur={onBlur}
             />
           </div>
         </div>
@@ -78,12 +106,14 @@
               type="password"
               bind:value={password}
               placeholder="..."
+              onfocus={onFocus}
+              onblur={onBlur}
             />
           </div>
         </div>
         <div class="actions">
-          <div class="helper-text visible">
-            <Info size={16} /><span> {t("Entware account credentials")}</span>
+          <div class="helper-text" class:visible={isFocused}>
+            <Info size={16} /><span> {t("entware credentials")}</span>
           </div>
           <div class="button-container">
             <Button
@@ -101,9 +131,27 @@
     </div>
   </div>
 
-  <button class="info-btn" title="Info" aria-label="Info" onclick={() => (infoIsOpen = true)}>
-    <Info size={24} />
-  </button>
+  <div class="right-panel">
+    <div class="brand-container">
+      <div class="logo-wrapper">
+        <div
+          class="logo-sticker"
+          role="presentation"
+          class:is-hovered={stickerHover}
+          style={stickerStyle}
+          onmouseenter={onStickerEnter}
+          onmouseleave={onStickerLeave}
+          onmousemove={onStickerMove}
+        >
+          <img src="/static/logo.svg" alt="" class="logo-background" draggable="false" />
+        </div>
+      </div>
+    </div>
+    
+    <button class="info-btn" title="Info" aria-label="Info" onclick={() => (infoIsOpen = true)}>
+      <Info size={24} />
+    </button>
+  </div>
 </div>
 
 <InfoDialog bind:open={infoIsOpen} />
@@ -112,102 +160,163 @@
   .auth-page {
     position: relative;
     display: flex;
-    align-items: center;
-    justify-content: center;
+    flex-direction: row;
     min-height: 100vh;
     width: 100vw;
     box-sizing: border-box;
     overflow: hidden;
-    background: linear-gradient(155deg, #10131d 0%, #111827 52%, #0f1420 100%);
-  }
-
-  .auth-page::before {
-    content: "";
-    position: absolute;
-    inset: -22%;
-    pointer-events: none;
-    z-index: 0;
     background:
-      radial-gradient(78rem 52rem at 8% 20%, rgba(66, 189, 249, 0.08) 0%, rgba(66, 189, 249, 0.03) 38%, transparent 74%),
-      radial-gradient(72rem 56rem at 92% 82%, rgba(85, 158, 255, 0.07) 0%, rgba(85, 158, 255, 0.025) 40%, transparent 76%),
-      radial-gradient(54rem 40rem at 52% 58%, rgba(11, 17, 30, 0.42) 0%, transparent 72%);
-    filter: blur(16px);
-    opacity: 0.72;
-  }
-
-  .auth-page::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 0;
-    background: radial-gradient(110% 95% at 50% 50%, transparent 58%, rgba(6, 9, 16, 0.28) 100%);
+      radial-gradient(circle at 15% 20%, color-mix(in oklab, var(--accent) 10%, transparent) 0, transparent 36%),
+      radial-gradient(circle at 80% 65%, color-mix(in oklab, var(--blue) 12%, transparent) 0, transparent 42%),
+      var(--bg-dark);
   }
 
   .left-panel {
-    width: min(100%, 560px);
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+    position: relative;
+    z-index: 1;
+  }
+
+  .right-panel {
+    flex: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 0.75rem;
-    padding: 2rem 1rem;
     position: relative;
-    z-index: 2;
+    overflow: hidden;
+  }
+
+  .brand-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2rem;
+    z-index: 1;
   }
 
   .info-btn {
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
+    position: absolute;
+    bottom: 2rem;
+    right: 2rem;
     background: var(--bg-light);
     border: 1px solid var(--bg-light-extra);
     color: var(--text-2);
+    width: 3rem;
+    height: 3rem;
     border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 15px;
     cursor: pointer;
-    z-index: 3;
-    pointer-events: auto;
-    box-shadow: 0 0 10px 2px var(--bg-dark-extra);
-    outline: none;
-    -webkit-tap-highlight-color: transparent;
+    transition: all 0.2s ease;
+    z-index: 2;
   }
 
   .info-btn:hover {
-    background: var(--bg-light-extra);
-  }
-
-  .info-btn:focus,
-  .info-btn:focus-visible {
-    outline: none;
-    box-shadow: 0 0 10px 2px var(--bg-dark-extra);
+    color: var(--text);
+    border-color: var(--accent);
+    transform: scale(1.05);
   }
 
   .logo-wrapper {
-    width: 128px;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    margin: 0 auto 1.25rem;
+    position: relative;
+    width: clamp(12rem, 25vw, 20rem);
+    animation: drift 7s ease-in-out infinite;
+    z-index: 0;
   }
 
   .logo-sticker {
     width: 100%;
     height: 100%;
-    pointer-events: none;
+    --mx: 50%;
+    --my: 50%;
+    --rx: 0deg;
+    --ry: 0deg;
+    --lift: 0px;
+    transform: rotate(-12deg) perspective(1000px) rotateX(var(--rx)) rotateY(var(--ry)) translateY(calc(var(--lift) * -0.3));
+    transform-style: preserve-3d;
+    pointer-events: auto;
+    cursor: pointer;
+    transition: transform 0.22s ease;
   }
 
   .logo-background {
     width: 100%;
     height: auto;
     display: block;
-    opacity: 1;
-    filter: none;
+    opacity: 0.9;
+    transform: translateZ(0);
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.2));
+    transition: filter 0.22s ease, opacity 0.22s ease, transform 0.22s ease;
     user-select: none;
     -webkit-user-drag: none;
+  }
+
+  .logo-sticker::before,
+  .logo-sticker::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    -webkit-mask-image: url('/static/logo.svg');
+    -webkit-mask-size: contain;
+    -webkit-mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-image: url('/static/logo.svg');
+    mask-size: contain;
+    mask-repeat: no-repeat;
+    mask-position: center;
+    z-index: 2;
+  }
+
+  .logo-sticker::before {
+    opacity: 0;
+    background:
+      radial-gradient(
+        circle at var(--mx) var(--my),
+        rgba(255, 255, 255, 0.8) 0,
+        rgba(255, 182, 255, 0.4) 15%,
+        rgba(138, 43, 226, 0.2) 30%,
+        transparent 50%
+      );
+    mix-blend-mode: color-dodge;
+    transform: translateZ(2px);
+  }
+
+  .logo-sticker::after {
+    opacity: 0;
+    background:
+      linear-gradient(
+        118deg,
+        transparent 20%,
+        rgba(255, 105, 180, 0.4) 38%,
+        rgba(238, 130, 238, 0.6) 45%,
+        rgba(255, 255, 255, 0.9) 50%,
+        rgba(238, 130, 238, 0.6) 55%,
+        rgba(255, 105, 180, 0.4) 62%,
+        transparent 80%
+      );
+    background-size: 200% 200%;
+    background-position: calc((var(--mx) - 50%) * -2) calc((var(--my) - 50%) * -2);
+    mix-blend-mode: hard-light;
+    transform: translateZ(2px);
+  }
+
+  .logo-sticker.is-hovered .logo-background {
+    opacity: 1;
+    transform: translateZ(15px) scale(1.02);
+    filter: drop-shadow(0 calc(8px + var(--lift) * 0.5) calc(12px + var(--lift) * 0.5) rgba(0, 0, 0, 0.3));
+  }
+
+  .logo-sticker.is-hovered::before,
+  .logo-sticker.is-hovered::after {
+    opacity: 1;
   }
 
   .card {
@@ -295,36 +404,50 @@
     align-items: center;
     gap: 0.35rem;
     opacity: 0;
-    transform: translateY(0.15rem);
-    transition: opacity 0.45s ease, transform 0.45s ease;
+    transition: opacity 0.3s ease-in-out;
   }
 
   .helper-text.visible {
     opacity: 1;
-    transform: translateY(0);
   }
 
   .button-container {
     width: 33.333%;
   }
 
+  @keyframes drift {
+    0%,
+    100% {
+      transform: translate3d(0, 0, 0);
+    }
+
+    50% {
+      transform: translate3d(0, 10px, 0);
+    }
+  }
+
   @media (max-width: 700px) {
     .auth-page {
-      align-items: center;
-      justify-content: center;
+      flex-direction: column-reverse;
     }
 
     .left-panel {
       padding: 1rem;
-      z-index: 2;
-      width: 100%;
+    }
+
+    .right-panel {
+      padding: 2rem 1rem;
+      flex: none;
+    }
+
+    .logo-wrapper {
+      width: 12rem;
     }
 
     .info-btn {
       top: 1rem;
       right: 1rem;
       bottom: auto;
-      pointer-events: auto;
     }
 
     .card {
