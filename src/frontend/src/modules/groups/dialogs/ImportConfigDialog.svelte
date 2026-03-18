@@ -6,59 +6,148 @@
   import { t } from "../../../data/locale.svelte";
 
   import { Check, Scan } from "../../../components/ui/icons";
-  import type { Group } from "../../../types";
+  import type { Group, Subscription } from "../../../types";
+
+  type ImportType = "groups" | "subscriptions";
 
   let {
     open = false,
     groups = [],
+    subscriptions = [],
     fileName = "",
+    showTabs = false,
+    initialType = "groups",
     onclose,
     onimport,
   }: {
     open?: boolean;
     groups?: Group[];
+    subscriptions?: Subscription[];
     fileName?: string;
+    showTabs?: boolean;
+    initialType?: ImportType;
     onclose?: () => void;
-    onimport?: (data: { groups: Group[]; replace: boolean }) => void;
+    onimport?: (
+      data:
+        | { type: "groups"; groups: Group[]; replace: boolean }
+        | { type: "subscriptions"; subscriptions: Subscription[]; replace: boolean },
+    ) => void;
   } = $props();
 
   let triedSubmit = $state(false);
-  let selection = $state(new Set<number>());
+  let groupSelection = $state(new Set<number>());
+  let subscriptionSelection = $state(new Set<number>());
   let replaceMode = $state(false);
+  let activeType = $state<ImportType>("groups");
+
+  let hasGroups = $derived(groups.length > 0);
+  let hasSubscriptions = $derived(subscriptions.length > 0);
+  let tabsVisible = $derived(showTabs || (hasGroups && hasSubscriptions));
+  let selectedCount = $derived(
+    activeType === "groups" ? groupSelection.size : subscriptionSelection.size,
+  );
+  let totalCount = $derived(activeType === "groups" ? groups.length : subscriptions.length);
+  let titleText = $derived(
+    activeType === "groups" ? t("Select groups to import") : t("Select subscriptions to import"),
+  );
+  let validationText = $derived(
+    activeType === "groups"
+      ? t("Select at least one group")
+      : t("Select at least one subscription"),
+  );
+
+  function resolveInitialType(): ImportType {
+    if (initialType === "subscriptions" && hasSubscriptions) {
+      return "subscriptions";
+    }
+
+    if (initialType === "groups" && hasGroups) {
+      return "groups";
+    }
+
+    if (hasSubscriptions && !hasGroups) {
+      return "subscriptions";
+    }
+
+    return "groups";
+  }
 
   $effect(() => {
-    if (open) {
-      selection = new Set(groups.map((_, index) => index));
-      triedSubmit = false;
-      replaceMode = false;
-    }
+    if (!open) return;
+
+    groupSelection = new Set(groups.map((_, index) => index));
+    subscriptionSelection = new Set(subscriptions.map((_, index) => index));
+    triedSubmit = false;
+    replaceMode = false;
+    activeType = resolveInitialType();
   });
 
-  let selectedCount = $derived(selection.size);
+  function setActiveType(type: ImportType) {
+    if (type === "groups" && !hasGroups) return;
+    if (type === "subscriptions" && !hasSubscriptions) return;
 
-  function toggleGroup(index: number, checked: boolean) {
-    const next = new Set(selection);
+    activeType = type;
+    triedSubmit = false;
+  }
+
+  function toggleItem(index: number, checked: boolean) {
+    if (activeType === "groups") {
+      const next = new Set(groupSelection);
+      if (checked) {
+        next.add(index);
+      } else {
+        next.delete(index);
+      }
+      groupSelection = next;
+      return;
+    }
+
+    const next = new Set(subscriptionSelection);
     if (checked) {
       next.add(index);
     } else {
       next.delete(index);
     }
-    selection = next;
+    subscriptionSelection = next;
   }
 
   function selectAll(value: boolean) {
-    selection = value ? new Set(groups.map((_, index) => index)) : new Set();
+    if (activeType === "groups") {
+      groupSelection = value ? new Set(groups.map((_, index) => index)) : new Set();
+      return;
+    }
+
+    subscriptionSelection = value ? new Set(subscriptions.map((_, index) => index)) : new Set();
   }
 
   function submit() {
-    const selectedGroups = groups.filter((_, index) => selection.has(index));
+    if (activeType === "groups") {
+      const selectedGroups = groups.filter((_, index) => groupSelection.has(index));
 
-    if (!selectedGroups.length) {
+      if (!selectedGroups.length) {
+        triedSubmit = true;
+        return;
+      }
+
+      onimport?.({ type: "groups", groups: selectedGroups, replace: replaceMode });
+      close();
+      return;
+    }
+
+    const selectedSubscriptions = subscriptions.filter((_, index) =>
+      subscriptionSelection.has(index),
+    );
+
+    if (!selectedSubscriptions.length) {
       triedSubmit = true;
       return;
     }
 
-    onimport?.({ groups: selectedGroups, replace: replaceMode });
+    onimport?.({
+      type: "subscriptions",
+      subscriptions: selectedSubscriptions,
+      replace: replaceMode,
+    });
     close();
   }
 
@@ -78,13 +167,41 @@
   on:submit={submit}
 >
   <div slot="body" class="import-config">
+    {#if tabsVisible}
+      <div class="import-tabs" role="tablist" aria-label={t("Import Config")}>
+        <button
+          type="button"
+          role="tab"
+          class="import-tab"
+          class:active={activeType === "groups"}
+          aria-selected={activeType === "groups"}
+          disabled={!hasGroups}
+          onclick={() => setActiveType("groups")}
+        >
+          {t("Groups")}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="import-tab"
+          class:active={activeType === "subscriptions"}
+          aria-selected={activeType === "subscriptions"}
+          disabled={!hasSubscriptions}
+          onclick={() => setActiveType("subscriptions")}
+        >
+          {t("Subscriptions")}
+        </button>
+      </div>
+    {/if}
+
     <p class="file-name">
       {#if fileName}
-        {t("Select groups to import")} - <i>{fileName}</i>
+        {titleText} - <i>{fileName}</i>
       {:else}
-        {t("Select groups to import")}
+        {titleText}
       {/if}
     </p>
+
     <div class="controls-row">
       <div class="controls">
         <Button type="button" onclick={() => selectAll(true)}>
@@ -98,27 +215,52 @@
       </div>
 
       <div class="selected-count">
-        {selectedCount} / {groups.length}
+        {selectedCount} / {totalCount}
       </div>
     </div>
+
     <div class="group-list">
-      {#each groups as group, index (index)}
-        <label class="group-option">
-          <Checkbox
-            checked={selection.has(index)}
-            on:change={(event) => toggleGroup(index, event.detail.checked)}
-          />
-          <div class="group-info">
-            <span class="group-name">{group.name || `${t("Group")} ${index + 1}`}</span>
-            <span class="group-meta">#{group.rules.length}</span>
-          </div>
-        </label>
-      {/each}
+      {#if activeType === "groups"}
+        {#each groups as group, index (`${group.id}-${index}`)}
+          <label class="group-option">
+            <Checkbox
+              checked={groupSelection.has(index)}
+              on:change={(event) => toggleItem(index, event.detail.checked)}
+            />
+            <div class="group-info">
+              <span class="group-name">{group.name || `${t("Group")} ${index + 1}`}</span>
+              <span class="group-meta">#{group.rules.length}</span>
+            </div>
+          </label>
+        {/each}
+      {:else}
+        {#each subscriptions as subscription, index (`${subscription.id}-${index}`)}
+          <label class="group-option">
+            <Checkbox
+              checked={subscriptionSelection.has(index)}
+              on:change={(event) => toggleItem(index, event.detail.checked)}
+            />
+            <div class="group-info">
+              <div class="group-main">
+                <span class="group-name">
+                  {subscription.name || `${t("Subscription")} ${index + 1}`}
+                </span>
+                {#if subscription.url}
+                  <span class="group-subtitle">{subscription.url}</span>
+                {/if}
+              </div>
+              <span class="group-meta">#{subscription.rules.length}</span>
+            </div>
+          </label>
+        {/each}
+      {/if}
     </div>
+
     {#if triedSubmit && !selectedCount}
-      <div class="validation">{t("Select at least one group")}</div>
+      <div class="validation">{validationText}</div>
     {/if}
   </div>
+
   <div slot="actions" class="dialog-actions">
     <div class="mode-toggle">
       <span class:active={!replaceMode}>{t("Append")}</span>
@@ -138,6 +280,41 @@
     flex-direction: column;
     gap: 1rem;
     padding-top: 0.25rem;
+  }
+
+  .import-tabs {
+    display: inline-flex;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    background: var(--bg-light);
+    border: 1px solid var(--bg-light-extra);
+    border-radius: 0.65rem;
+    width: fit-content;
+  }
+
+  .import-tab {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    font: 500 0.95rem var(--font);
+    padding: 0.5rem 0.85rem;
+    border-radius: 0.5rem;
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      color 0.15s ease,
+      opacity 0.15s ease;
+  }
+
+  .import-tab.active {
+    background: var(--bg-light-extra);
+    color: var(--text);
+  }
+
+  .import-tab:disabled {
+    cursor: default;
+    opacity: 0.45;
   }
 
   .file-name {
@@ -209,6 +386,15 @@
     justify-content: space-between;
     gap: 0.75rem;
     width: 100%;
+    min-width: 0;
+  }
+
+  .group-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    flex: 1;
   }
 
   .group-name {
@@ -216,6 +402,14 @@
     color: var(--text);
     word-break: break-word;
     flex: 1;
+  }
+
+  .group-subtitle {
+    font-size: 0.8rem;
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .group-meta {
@@ -237,6 +431,16 @@
     margin-top: 0.75rem;
   }
 
+  .buttons {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .selected-count {
+    font-size: 0.85rem;
+    color: var(--text-2);
+  }
+
   @media (max-width: 500px) {
     .dialog-actions {
       flex-direction: column;
@@ -249,19 +453,16 @@
     }
 
     .buttons {
-      display: flex;
       width: 100%;
       justify-content: space-between;
     }
-  }
 
-  .buttons {
-    display: flex;
-    gap: 0.5rem;
-  }
+    .import-tabs {
+      width: 100%;
+    }
 
-  .selected-count {
-    font-size: 0.85rem;
-    color: var(--text-2);
+    .import-tab {
+      flex: 1;
+    }
   }
 </style>
