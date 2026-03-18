@@ -1,0 +1,1 @@
+{"groups":[{"id":"deadbeef","name":"Existing Group","rules":[],"color":"#654321","enable":true,"interface":""}],"subscriptions":[{"id":"12345678","name":"Imported Subscription","url":"https://example.com/rules.txt","rules":[],"enable":true,"interface":"","lastUpdate":0,"interval":86400}]}

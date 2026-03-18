@@ -4,6 +4,7 @@
   import { t } from "../../data/locale.svelte";
   import GroupsView from "../../modules/groups/GroupsView.svelte";
   import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
+  import type { Group, Subscription } from "../../types";
   import { persistedState } from "../../utils/persisted-state.svelte";
   // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
   // import SettingsPanel from "../../modules/settings/SettingsPanel.svelte";
@@ -15,12 +16,27 @@
 
   import { LayoutList, Menu, RSS } from "../ui/icons";
 
+  type GroupsViewHandle = {
+    getGroupsSnapshot: () => Promise<Group[]>;
+    importExternalGroups: (groups: Group[], replace: boolean) => Promise<boolean>;
+  };
+
+  type SubscriptionsViewHandle = {
+    getSubscriptionsSnapshot: () => Promise<Subscription[]>;
+    importExternalSubscriptions: (
+      subscriptions: Subscription[],
+      replace: boolean,
+    ) => Promise<boolean>;
+  };
+
   const lastActiveTab = persistedState("active_tab", "groups");
   let active_tab = $state(lastActiveTab.current);
   let isMenuOpen = $state(false);
   let isRenderCompleteGroups = $state(false);
   let isRenderCompleteSubscriptions = $state(false);
   let isRenderComplete = $derived(isRenderCompleteGroups && isRenderCompleteSubscriptions);
+  let groupsView = $state<GroupsViewHandle | null>(null);
+  let subscriptionsView = $state<SubscriptionsViewHandle | null>(null);
 
   $effect(() => {
     lastActiveTab.current = active_tab;
@@ -81,10 +97,18 @@
 
     <article>
       <Tabs.Content value="groups">
-        <GroupsView onRenderComplete={() => (isRenderCompleteGroups = true)} />
+        <GroupsView
+          bind:this={groupsView}
+          {subscriptionsView}
+          onRenderComplete={() => (isRenderCompleteGroups = true)}
+        />
       </Tabs.Content>
       <Tabs.Content value="subscriptions">
-        <SubscriptionsView onRenderComplete={() => (isRenderCompleteSubscriptions = true)} />
+        <SubscriptionsView
+          bind:this={subscriptionsView}
+          {groupsView}
+          onRenderComplete={() => (isRenderCompleteSubscriptions = true)}
+        />
       </Tabs.Content>
       <!-- <Tabs.Content value="settings">...</Tabs.Content> -->
     </article>
