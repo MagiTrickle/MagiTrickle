@@ -1,13 +1,12 @@
 package v1
 
 import (
-	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"magitrickle/api/utils"
 	"magitrickle/api/v1/types"
-	"magitrickle/app"
 	"magitrickle/models"
 	"magitrickle/subscriptions"
 	"magitrickle/utils/intID"
@@ -134,11 +133,11 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.app.AddSubscription(sub); err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, app.ErrSubscriptionConflict) {
-			status = http.StatusConflict
+		if err.Error() == "subscription id conflict" {
+			utils.WriteError(w, http.StatusConflict, "subscription id conflict")
+			return
 		}
-		utils.WriteError(w, status, err.Error())
+		utils.WriteError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if r.URL.Query().Get("save") != "false" {
@@ -178,11 +177,11 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 	target, err := h.app.SyncSubscriptionByID(id, time.Now())
 	if err != nil {
 		switch {
-		case errors.Is(err, app.ErrSubscriptionNotFound):
-			utils.WriteError(w, http.StatusNotFound, err.Error())
-		case errors.Is(err, app.ErrSubscriptionInvalid):
-			utils.WriteError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, app.ErrSubscriptionFetch):
+		case err.Error() == "subscription not found":
+			utils.WriteError(w, http.StatusNotFound, "subscription not found")
+		case err.Error() == "subscription invalid":
+			utils.WriteError(w, http.StatusBadRequest, "subscription invalid")
+		case strings.HasPrefix(err.Error(), "subscription fetch failed:"):
 			utils.WriteError(w, http.StatusBadGateway, err.Error())
 		default:
 			utils.WriteError(w, http.StatusInternalServerError, err.Error())

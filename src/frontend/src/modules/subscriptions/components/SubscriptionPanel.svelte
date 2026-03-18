@@ -47,6 +47,7 @@
   } from "../../../components/ui/icons";
   import { draggable } from "../../../lib/dnd";
   import { type SubscriptionRule } from "../../../types";
+  import { toInterfaceOption } from "../../../utils/interface-labels";
 
   type Props = {
     subscription_index: number;
@@ -69,6 +70,7 @@
   let searchActive = $derived(store.searchActive);
   let visibleRuleIndices = $derived(store.visibilityMap.get(subscription_index));
   let effectiveOpen = $derived(subscription ? (store.open_state[subscription.id] ?? false) : false);
+  let interfaceOptions = $derived(interfaces.list.map(toInterfaceOption));
 
   function toggleOpen() {
     if (!subscription) return;
@@ -253,7 +255,8 @@
         <div class="subscription-actions">
           <div class="action interface">
             <Select
-              options={interfaces.list.map((item) => ({ value: item, label: item }))}
+              options={interfaceOptions}
+              variant="stacked"
               bind:selected={subscription.interface}
               class="subscription-interface"
             />

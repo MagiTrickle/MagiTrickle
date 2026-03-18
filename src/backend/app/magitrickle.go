@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
-	"net"
 	"time"
 
 	"magitrickle/config"
@@ -12,13 +10,6 @@ import (
 	"magitrickle/utils/netfilterTools"
 
 	"github.com/vishvananda/netlink"
-)
-
-var (
-	ErrSubscriptionConflict = errors.New("subscription id conflict")
-	ErrSubscriptionNotFound = errors.New("subscription not found")
-	ErrSubscriptionInvalid  = errors.New("subscription invalid")
-	ErrSubscriptionFetch    = errors.New("subscription fetch failed")
 )
 
 type Main interface {
@@ -36,7 +27,7 @@ type Main interface {
 	RemoveSubscriptionByID(id intID.ID) (bool, error)
 	SyncSubscriptionByID(id intID.ID, now time.Time) (*models.Subscription, error)
 	SyncDueSubscriptions(now time.Time) (bool, error)
-	ListInterfaces() ([]net.Interface, error)
+	ListInterfaces() ([]models.InterfaceInfo, error)
 	DnsOverrider() *netfilterTools.PortRemap
 	LoadConfig() error
 	SaveConfig() error
