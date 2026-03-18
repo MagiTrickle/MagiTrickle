@@ -29,7 +29,7 @@ ifeq ($(strip $(PKG_VERSION)),)
 		PKG_VERSION := $(PKG_VERSION_PRERELEASE)~git$(PRERELEASE_DATE).$(COMMIT)
 	endif
 endif
-PKG_VERSION_APK := $(shell echo "$(PKG_VERSION)" | sed -E 's/~git([0-9]+)\.[^.]+$$/_pre\1/')
+PKG_VERSION_APK := $(shell echo "$(PKG_VERSION)" | sed -E 's/^v//; s/~git([0-9]+)\.[^.]+$$/_pre\1/')
 PKG_REVISION ?= 1
 
 # Directories
