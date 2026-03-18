@@ -1,4 +1,5 @@
 import { interfaces } from "../data/interfaces.svelte";
+
 import { RULE_TYPES, type Group, type Rule } from "../types";
 import { randomId } from "./defaults";
 
@@ -228,7 +229,7 @@ function unpackGroup(bytes: Uint8Array): Group {
     throw new Error("Unexpected trailing payload");
   }
 
-  const iface = ifaceRaw || (interfaces.list.at(0) ?? "");
+  const iface = ifaceRaw || (interfaces.list.at(0)?.id ?? "");
   return {
     id: randomId(),
     name,

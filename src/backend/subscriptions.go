@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"magitrickle/app"
 	"magitrickle/models"
 	"magitrickle/subscriptions"
 	"magitrickle/utils/intID"
@@ -83,15 +82,15 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time) (*models.Subscrip
 	target := cloneSubscription(findSubscriptionByID(a.subscriptions, id))
 	a.stateMu.RUnlock()
 	if target == nil {
-		return nil, app.ErrSubscriptionNotFound
+		return nil, errors.New("subscription not found")
 	}
 	if target.URL == "" {
-		return nil, app.ErrSubscriptionInvalid
+		return nil, errors.New("subscription invalid")
 	}
 
 	list, err := subscriptions.FetchList(target.URL)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", app.ErrSubscriptionFetch, err)
+		return nil, fmt.Errorf("subscription fetch failed: %v", err)
 	}
 
 	target.Rules = subscriptions.RefreshRules(list, target.Rules)
@@ -102,7 +101,7 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time) (*models.Subscrip
 
 	current := findSubscriptionByID(a.subscriptions, id)
 	if current == nil {
-		return nil, app.ErrSubscriptionNotFound
+		return nil, errors.New("subscription not found")
 	}
 	previousRules := cloneSubscriptions([]*models.Subscription{current})[0].Rules
 	previousLastUpdate := current.LastUpdate
