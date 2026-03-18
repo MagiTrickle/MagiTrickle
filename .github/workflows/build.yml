@@ -19,7 +19,7 @@ jobs:
       configs: ${{ steps.collect.outputs.configs }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Build config matrix
         id: collect
@@ -54,7 +54,7 @@ jobs:
         include: ${{ fromJson(needs.prepare.outputs.configs) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -64,7 +64,7 @@ jobs:
           node-version: 24
 
       - name: Set up Go
-        uses: actions/setup-go@v3
+        uses: actions/setup-go@v5
         with:
           go-version: '1.23'
 
@@ -137,11 +137,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ steps.package_outputs.outputs.package_1_path }}
-          token: ${{ secrets.RELEASE_TOKEN }}
+          token: ${{ github.token }}
 
       - name: Upload package asset 2 to release
         if: ${{ github.event_name == 'release' && steps.package_outputs.outputs.package_2_path != '' }}
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ steps.package_outputs.outputs.package_2_path }}
-          token: ${{ secrets.RELEASE_TOKEN }}
+          token: ${{ github.token }}
