@@ -9,11 +9,6 @@
   import Search from "./components/Search.svelte";
   import ImportConfigDialog from "./dialogs/ImportConfigDialog.svelte";
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
-
-  import { Add, Export, Import, Save } from "../../components/ui/icons";
-  import { droppable } from "../../lib/dnd";
-  import { toast } from "../../utils/events";
-  import { parseConfig, type Group, type Rule } from "../../types";
   import {
     GROUPS_STORE_CONTEXT,
     GroupsStore,
@@ -21,11 +16,33 @@
     type GroupDropSlotData,
   } from "./groups.svelte";
 
+  import { Add, Export, Import, Save } from "../../components/ui/icons";
+  import { droppable } from "../../lib/dnd";
+  import { parseConfig, type Group, type Rule, type Subscription } from "../../types";
+  import { toast } from "../../utils/events";
+  import { fetcher } from "../../utils/fetcher";
+
+  type SubscriptionsViewHandle = {
+    getSubscriptionsSnapshot: () => Promise<Subscription[]>;
+    importExternalSubscriptions: (
+      subscriptions: Subscription[],
+      replace: boolean,
+    ) => Promise<boolean>;
+  };
+
   type Props = {
+    subscriptionsView?: SubscriptionsViewHandle | null;
     onRenderComplete?: () => void;
   };
 
-  let { onRenderComplete }: Props = $props();
+  type ImportConfigPayload =
+    | { type: "groups"; groups: Group[]; replace: boolean }
+    | { type: "subscriptions"; subscriptions: Subscription[]; replace: boolean };
+
+  let {
+    subscriptionsView = null,
+    onRenderComplete,
+  }: Props = $props();
 
   const store = new GroupsStore({ onRenderComplete: () => onRenderComplete?.() });
   setContext(GROUPS_STORE_CONTEXT, store);
@@ -35,19 +52,32 @@
     groupIndex: null,
   });
 
-  let importConfigModal = $state<{ open: boolean; fileName: string }>({
+  let importConfigModal = $state<{
+    open: boolean;
+    fileName: string;
+    initialType: "groups" | "subscriptions";
+  }>({
     open: false,
     fileName: "",
+    initialType: "groups",
   });
 
   let importedGroups = $state<Group[]>([]);
+  let importedSubscriptions = $state<Subscription[]>([]);
   let isImportingConfig = $state(false);
   let isImportingRules = $state(false);
   let pendingToast = $state<string | null>(null);
+  let mountPromise: Promise<void> | null = null;
+
+  function ensureMounted() {
+    mountPromise ??= store.mount();
+    return mountPromise;
+  }
 
   function resetImportConfigModal() {
-    importConfigModal = { open: false, fileName: "" };
+    importConfigModal = { open: false, fileName: "", initialType: "groups" };
     importedGroups = [];
+    importedSubscriptions = [];
   }
 
   function openImportRulesModal(groupIndex: number) {
@@ -58,11 +88,67 @@
     importRulesModal = { open: false, groupIndex: null };
   }
 
-  function exportConfig() {
-    const payload = store.toConfigPayload();
-    if (!payload.groups.length) {
+  export async function getGroupsSnapshot(): Promise<Group[]> {
+    await ensureMounted();
+    if (store.dataLoaded && !store.fetchError) {
+      return store.toConfigPayload().groups;
+    }
+
+    try {
+      return (await fetcher.get<{ groups: Group[] }>("/groups?with_rules=true"))?.groups ?? [];
+    } catch (error) {
+      console.error("Failed to load groups for export:", error);
+      return [];
+    }
+  }
+
+  async function applyImportedGroups(groups: Group[], replace: boolean) {
+    if (!groups.length) return false;
+
+    isImportingConfig = true;
+    await ensureMounted();
+    await tick();
+    try {
+      const cloned = await store.cloneGroupsWithNewIds(groups);
+      if (replace) {
+        await store.overwriteGroups(cloned);
+      } else {
+        await store.addGroups(cloned);
+      }
+      pendingToast = `${t("Config imported")}: ${cloned.length}`;
+      return true;
+    } catch (error) {
+      console.error("Failed to import config:", error);
+      toast.error(t("Failed to import config"));
+      return false;
+    } finally {
+      isImportingConfig = false;
+    }
+  }
+
+  export async function importExternalGroups(groups: Group[], replace: boolean) {
+    return applyImportedGroups(groups, replace);
+  }
+
+  async function exportConfig() {
+    await ensureMounted();
+    const groups = store.toConfigPayload().groups;
+    let subscriptions = await subscriptionsView?.getSubscriptionsSnapshot();
+    if (!subscriptions) {
+      try {
+        subscriptions =
+          (await fetcher.get<{ subscriptions: Subscription[] }>("/subscriptions"))?.subscriptions ??
+          [];
+      } catch (error) {
+        console.error("Failed to load subscriptions for export:", error);
+        subscriptions = [];
+      }
+    }
+
+    if (!groups.length && !subscriptions.length) {
       toast.warning(t("Empty config exported"));
     }
+    const payload = { groups, subscriptions };
     const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -83,16 +169,20 @@
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const { groups } = parseConfig(event.target?.result as string);
-        if (!groups?.length) {
+        const parsed = parseConfig(event.target?.result as string);
+        const groups = parsed.groups ?? [];
+        const subscriptions = parsed.subscriptions ?? [];
+        if (!groups.length && !subscriptions.length) {
           toast.error(t("Invalid config file"));
           return;
         }
 
         importedGroups = groups;
+        importedSubscriptions = subscriptions;
         importConfigModal = {
           open: true,
           fileName: file.name,
+          initialType: groups.length ? "groups" : "subscriptions",
         };
       } catch (error) {
         console.error("Error parsing CONFIG:", error);
@@ -125,24 +215,23 @@
     }
   }
 
-  async function handleImportConfig(payload: { groups: Group[]; replace: boolean }) {
-    if (!payload.groups.length) return;
-
-    isImportingConfig = true;
-    await tick();
-    try {
-      const cloned = await store.cloneGroupsWithNewIds(payload.groups);
-      if (payload.replace) {
-        await store.overwriteGroups(cloned);
-      } else {
-        await store.addGroups(cloned);
+  async function handleImportConfig(payload: ImportConfigPayload) {
+    if (payload.type === "subscriptions") {
+      if (!payload.subscriptions.length) return;
+      const imported = await subscriptionsView?.importExternalSubscriptions(
+        payload.subscriptions,
+        payload.replace,
+      );
+      if (!imported) {
+        toast.error(t("Failed to import config"));
+        return;
       }
-      pendingToast = `${t("Config imported")}: ${cloned.length}`;
-    } catch (error) {
-      console.error("Failed to import config:", error);
-      toast.error(t("Failed to import config"));
-    } finally {
-      isImportingConfig = false;
+      resetImportConfigModal();
+      return;
+    }
+
+    const imported = await applyImportedGroups(payload.groups, payload.replace);
+    if (imported) {
       resetImportConfigModal();
     }
   }
@@ -173,7 +262,7 @@
   });
 
   onMount(() => {
-    void store.mount();
+    void ensureMounted();
   });
 
   onDestroy(() => {
@@ -287,7 +376,10 @@
 <ImportConfigDialog
   open={importConfigModal.open}
   groups={importedGroups}
+  subscriptions={importedSubscriptions}
   fileName={importConfigModal.fileName}
+  showTabs={true}
+  initialType={importConfigModal.initialType}
   onclose={resetImportConfigModal}
   onimport={handleImportConfig}
 />
@@ -392,7 +484,8 @@
     }
 
     .group-controls:has(:global(.search-container:focus-within)) :global(.group-controls-search),
-    .group-controls:has(:global(.search-input:not(:placeholder-shown))) :global(.group-controls-search) {
+    .group-controls:has(:global(.search-input:not(:placeholder-shown)))
+      :global(.group-controls-search) {
       width: 100%;
     }
 
@@ -401,7 +494,8 @@
       width: 100%;
     }
 
-    .group-controls:has(:global(.search-container:focus-within)) :global(.search-container .input-wrapper),
+    .group-controls:has(:global(.search-container:focus-within))
+      :global(.search-container .input-wrapper),
     .group-controls:has(:global(.search-input:not(:placeholder-shown)))
       :global(.search-container .input-wrapper) {
       width: 100%;

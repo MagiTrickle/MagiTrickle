@@ -73,7 +73,8 @@ export const SubscriptionSchema = object({
 export type Subscription = InferOutput<typeof SubscriptionSchema>;
 
 export const ConfigSchema = object({
-  groups: array(GroupSchema),
+  groups: fallback(optional(array(GroupSchema)), []),
+  subscriptions: fallback(optional(array(SubscriptionSchema)), []),
 });
 export type Config = InferOutput<typeof ConfigSchema>;
 

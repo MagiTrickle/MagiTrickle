@@ -5,10 +5,17 @@ import { type Subscription, type SubscriptionRule } from "../../types";
 import { randomId } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
 import { fetcher } from "../../utils/fetcher";
+import {
+  cloneSubscriptionsWithNewIds as cloneSubscriptionsWithNewIdsData,
+  prependSubscriptions as prependSubscriptionsData,
+  toConfigPayload as toConfigPayloadData,
+} from "./subscriptions-data";
 
 export const SUBSCRIPTIONS_STORE_CONTEXT = Symbol("subscriptions-store");
 
 const SEARCH_DEBOUNCE_MS = 150 as const;
+const IMPORT_SUBSCRIPTIONS_CLONE_CHUNK_SIZE = 20 as const;
+const IMPORT_SUBSCRIPTIONS_INSERT_CHUNK_SIZE = 25 as const;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
@@ -470,6 +477,48 @@ export class SubscriptionsStore {
     const { group_index: to_index, insert } = target;
     this.changeSubscriptionIndex(from_index, to_index, insert);
   };
+
+  toConfigPayload() {
+    return toConfigPayloadData($state.snapshot(this.data));
+  }
+
+  async cloneSubscriptionsWithNewIds(subscriptions: Subscription[]) {
+    return cloneSubscriptionsWithNewIdsData(
+      subscriptions,
+      () => this.#yieldToMain(),
+      IMPORT_SUBSCRIPTIONS_CLONE_CHUNK_SIZE,
+    );
+  }
+
+  async addSubscriptions(subscriptions: Subscription[]) {
+    if (!subscriptions.length) return;
+    await prependSubscriptionsData(
+      this.data,
+      this.open_state,
+      subscriptions,
+      () => this.#yieldToMain(),
+      IMPORT_SUBSCRIPTIONS_INSERT_CHUNK_SIZE,
+    );
+    this.markDataRevision();
+  }
+
+  async overwriteSubscriptions(subscriptions: Subscription[]) {
+    this.finishedSubscriptionsCount = 0;
+    this.renderSubscriptionsLimit = 1;
+    this.data.splice(0, this.data.length);
+    this.open_state = {};
+    await this.addSubscriptions(subscriptions);
+    if (!subscriptions.length) {
+      this.markDataRevision();
+    }
+  }
+
+  async #yieldToMain() {
+    if (typeof window === "undefined") return;
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 0);
+    });
+  }
 
   handleSubscriptionFinished = () => {
     this.finishedSubscriptionsCount += 1;
