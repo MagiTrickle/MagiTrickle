@@ -1,11 +1,8 @@
 name: Checking
 
 on:
+  push:
   pull_request:
-    paths-ignore:
-      - '**.md'
-      - '.github/**'
-      - '!.github/workflows/check.yml'
 
 jobs:
   check:
@@ -78,7 +75,7 @@ jobs:
       - name: Set up Deno
         uses: denoland/setup-deno@v1
         with:
-          deno-version: v1.x
+          deno-version: v2.x
 
       - name: Install frontend dependencies
         working-directory: ./src/frontend
