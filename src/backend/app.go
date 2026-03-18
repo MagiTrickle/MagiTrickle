@@ -10,7 +10,6 @@ import (
 	"magitrickle/constant"
 	"magitrickle/internal/interfaces"
 	"magitrickle/models"
-	"magitrickle/subscriptions"
 	"magitrickle/utils/dnsMITMProxy"
 	"magitrickle/utils/intID"
 	"magitrickle/utils/netfilterTools"
