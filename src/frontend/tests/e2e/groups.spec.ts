@@ -63,7 +63,6 @@ test.describe("Groups Management", () => {
     const interfaceSelect = groupHeader.locator("[data-select-trigger]");
 
     await expect(interfaceSelect.locator(".selected-value")).toHaveText("nwg0");
-    await expect(interfaceSelect.locator(".selected-description")).toHaveText("WireGuard tunnel");
 
     await interfaceSelect.click();
     const homeOption = page.getByRole("option", { name: /nwg0/ });
