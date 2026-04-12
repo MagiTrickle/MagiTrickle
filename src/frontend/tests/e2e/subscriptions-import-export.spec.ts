@@ -18,7 +18,7 @@ const EXISTING_SUBSCRIPTION = {
   rules: [],
   enable: true,
   interface: "",
-  last_update: 0,
+  lastUpdate: 0,
   interval: 86400,
 };
 
@@ -84,7 +84,7 @@ test.describe("Subscriptions Import/Export", () => {
           rules: [],
           enable: true,
           interface: "",
-          last_update: 0,
+          lastUpdate: 0,
           interval: 86400,
         },
       ],
@@ -127,7 +127,7 @@ test.describe("Subscriptions Import/Export", () => {
           rules: [],
           enable: true,
           interface: "",
-          last_update: 0,
+          lastUpdate: 0,
           interval: 86400,
         },
         {
@@ -137,7 +137,7 @@ test.describe("Subscriptions Import/Export", () => {
           rules: [],
           enable: true,
           interface: "",
-          last_update: 0,
+          lastUpdate: 0,
           interval: 86400,
         },
       ],
