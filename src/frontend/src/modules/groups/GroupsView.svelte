@@ -238,10 +238,10 @@
     try {
       const payload = encodeGroupShare(group);
       await copyToClipboard(payload);
-      toast.success(t("Group exported"));
+      toast.success(t("Group copied to clipboard"));
     } catch (error) {
       console.error("Error exporting group", error);
-      toast.error(t("Failed to export group"));
+      toast.error(t("Failed to copy group to clipboard"));
     }
   }
 
