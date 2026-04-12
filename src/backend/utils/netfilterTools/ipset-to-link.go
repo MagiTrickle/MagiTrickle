@@ -476,6 +476,8 @@ func (r *IPSetToLink) resolveRouteTarget(family int) (*routeTarget, error) {
 		}
 		if target == nil {
 			log.Warn().Str("iface", Direct).Int("family", family).Msg("default route not found")
+		} else {
+			log.Debug().Str("resolved_iface", target.ifaceName).Msg("resolved direct route target")
 		}
 		return target, nil
 	default:
