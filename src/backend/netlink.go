@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"magitrickle/constant"
+	"magitrickle/utils/netfilterTools"
 
 	"github.com/rs/zerolog/log"
 	"github.com/vishvananda/netlink"
@@ -19,6 +20,15 @@ func subscribeLinkUpdates() (chan netlink.LinkUpdate, chan struct{}, error) {
 		return nil, nil, fmt.Errorf("failed to subscribe to link updates: %w", err)
 	}
 	return linkUpdateChannel, done, nil
+}
+
+func subscribeRouteUpdates() (chan netlink.RouteUpdate, chan struct{}, error) {
+	routeUpdateChannel := make(chan netlink.RouteUpdate)
+	done := make(chan struct{})
+	if err := netlink.RouteSubscribe(routeUpdateChannel, done); err != nil {
+		return nil, nil, fmt.Errorf("failed to subscribe to route updates: %w", err)
+	}
+	return routeUpdateChannel, done, nil
 }
 
 // handleLink обрабатывает события изменения состояния сетевых интерфейсов
@@ -38,7 +48,7 @@ func (a *App) handleLink(event netlink.LinkUpdate) {
 				Msg("interface up")
 		}
 		for _, group := range a.ruleSetSnapshot() {
-			if group.RouteInterface() != ifaceName {
+			if routeIface := group.RouteInterface(); routeIface != netfilterTools.Direct && routeIface != ifaceName {
 				continue
 			}
 
@@ -56,4 +66,38 @@ func (a *App) handleLink(event netlink.LinkUpdate) {
 			Int("type", int(event.Header.Type)).
 			Msg("interface del")
 	}
+}
+
+func (a *App) handleRoute(event netlink.RouteUpdate) {
+	if event.Route.Table != unix.RT_TABLE_MAIN || !isDefaultRouteUpdate(event.Route) {
+		return
+	}
+
+	log.Debug().
+		Int("type", int(event.Type)).
+		Int("table", event.Route.Table).
+		Str("route", event.Route.String()).
+		Msg("default route update")
+
+	for _, group := range a.ruleSetSnapshot() {
+		if group.RouteInterface() != netfilterTools.Direct {
+			continue
+		}
+
+		if err := group.RouteUpdateHook(); err != nil {
+			log.Error().
+				Err(err).
+				Str("group", group.IDValue().String()).
+				Msg("error while handling route update")
+		}
+	}
+}
+
+func isDefaultRouteUpdate(route netlink.Route) bool {
+	if route.Dst == nil {
+		return true
+	}
+
+	ones, bits := route.Dst.Mask.Size()
+	return bits > 0 && ones == 0
 }

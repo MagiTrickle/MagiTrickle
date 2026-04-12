@@ -137,10 +137,18 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 	defer close(linkUpdateDone)
 
+	routeUpdateChannel, routeUpdateDone, err := subscribeRouteUpdates()
+	if err != nil {
+		return err
+	}
+	defer close(routeUpdateDone)
+
 	for {
 		select {
 		case event := <-linkUpdateChannel:
 			a.handleLink(event)
+		case event := <-routeUpdateChannel:
+			a.handleRoute(event)
 		case err := <-errChan:
 			return err
 		case <-ctx.Done():

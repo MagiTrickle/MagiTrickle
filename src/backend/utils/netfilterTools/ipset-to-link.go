@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const Blackhole = "blackhole"
+const (
+	Blackhole = "blackhole"
+	Direct    = "direct"
+)
+
+type routeTarget struct {
+	iface     netlink.Link
+	ifaceName string
+	gw        net.IP
+}
 
 type IPSetToLink struct {
 	enabled atomic.Bool
@@ -40,6 +50,11 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 		return nil
 	}
 
+	target, err := r.resolveRouteTarget(iptablesFamily(ipt))
+	if err != nil {
+		return err
+	}
+
 	ipsetName := r.ipset.ipsetName
 	if ipt.Proto() == iptables.ProtocolIPv4 {
 		ipsetName += "_4"
@@ -51,13 +66,13 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 		Filter Forward
 	*/
 
-	err := ipt.RegisterChainOverride("filter", r.chainName)
+	err = ipt.RegisterChainOverride("filter", r.chainName)
 	if err != nil {
 		return fmt.Errorf("failed to create chain: %w", err)
 	}
 
-	if r.ifaceName != Blackhole {
-		err = ipt.Append("filter", r.chainName, "-o", r.ifaceName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "ACCEPT")
+	if target != nil {
+		err = ipt.Append("filter", r.chainName, "-o", target.ifaceName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "ACCEPT")
 		if err != nil {
 			return fmt.Errorf("failed to fix protect for IPv4: %w", err)
 		}
@@ -242,31 +257,24 @@ func (r *IPSetToLink) insertIPRoute() error {
 		}
 		r.ip4Route[0] = route
 
-		if r.ifaceName != Blackhole {
-			iface, err := netlink.LinkByName(r.ifaceName)
-			if err != nil {
-				if errors.As(err, &netlink.LinkNotFoundError{}) {
-					log.Warn().Str("iface", r.ifaceName).Msg("interface not found, it can be catched later")
-					return nil
-				}
-				return fmt.Errorf("error while getting interface: %w", err)
-			}
-			if iface.Attrs().Flags&net.FlagUp == 0 {
-				log.Warn().Str("iface", r.ifaceName).Msg("interface is down")
-				return nil
-			}
-
+		target, err := r.resolveRouteTarget(nl.FAMILY_V4)
+		if err != nil {
+			return err
+		}
+		if target != nil {
 			route = &netlink.Route{
 				Priority:  10,
-				LinkIndex: iface.Attrs().Index,
+				LinkIndex: target.iface.Attrs().Index,
 				Table:     r.table,
 				Dst:       &net.IPNet{IP: []byte{0, 0, 0, 0}, Mask: []byte{0, 0, 0, 0}},
 			}
 
-			if iface.Attrs().Flags&net.FlagPointToPoint == 0 {
-				gw, err := getGwFromIface(iface, nl.FAMILY_V4)
+			if target.gw != nil {
+				route.Gw = target.gw
+			} else if target.iface.Attrs().Flags&net.FlagPointToPoint == 0 {
+				gw, err := getGwFromIface(target.iface, nl.FAMILY_V4)
 				if err != nil {
-					log.Warn().Str("iface", r.ifaceName).Err(err).Msg("IPv4 gateway not found")
+					log.Warn().Str("iface", target.ifaceName).Err(err).Msg("IPv4 gateway not found")
 				} else {
 					route.Gw = gw
 				}
@@ -294,32 +302,25 @@ func (r *IPSetToLink) insertIPRoute() error {
 		}
 		r.ip6Route[0] = route
 
-		if r.ifaceName != Blackhole {
-			iface, err := netlink.LinkByName(r.ifaceName)
-			if err != nil {
-				if errors.As(err, &netlink.LinkNotFoundError{}) {
-					log.Warn().Str("iface", r.ifaceName).Msg("interface not found, it can be catched later")
-					return nil
-				}
-				return fmt.Errorf("error while getting interface: %w", err)
-			}
-			if iface.Attrs().Flags&net.FlagUp == 0 {
-				log.Warn().Str("iface", r.ifaceName).Msg("interface is down")
-				return nil
-			}
-
+		target, err := r.resolveRouteTarget(nl.FAMILY_V6)
+		if err != nil {
+			return err
+		}
+		if target != nil {
 			route = &netlink.Route{
 				Priority:  10,
-				LinkIndex: iface.Attrs().Index,
+				LinkIndex: target.iface.Attrs().Index,
 				Table:     r.table,
 				Dst:       &net.IPNet{IP: []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, Mask: []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
 				Family:    nl.FAMILY_V6,
 			}
 
-			if iface.Attrs().Flags&net.FlagPointToPoint == 0 {
-				gw, err := getGwFromIface(iface, nl.FAMILY_V6)
+			if target.gw != nil {
+				route.Gw = target.gw
+			} else if target.iface.Attrs().Flags&net.FlagPointToPoint == 0 {
+				gw, err := getGwFromIface(target.iface, nl.FAMILY_V6)
 				if err != nil {
-					log.Warn().Str("iface", r.ifaceName).Err(err).Msg("IPv6 gateway not found")
+					log.Warn().Str("iface", target.ifaceName).Err(err).Msg("IPv6 gateway not found")
 				} else {
 					route.Gw = gw
 				}
@@ -334,6 +335,152 @@ func (r *IPSetToLink) insertIPRoute() error {
 	}
 
 	return nil
+}
+
+func iptablesFamily(ipt *iptables.IPTables) int {
+	if ipt.Proto() == iptables.ProtocolIPv6 {
+		return nl.FAMILY_V6
+	}
+	return nl.FAMILY_V4
+}
+
+func isDefaultRoute(route netlink.Route) bool {
+	if route.Dst == nil {
+		return true
+	}
+
+	ones, bits := route.Dst.Mask.Size()
+	return bits > 0 && ones == 0
+}
+
+func routeLinkIndexAndGw(route netlink.Route) (int, net.IP, bool) {
+	if route.LinkIndex > 0 {
+		return route.LinkIndex, route.Gw, true
+	}
+
+	for _, nextHop := range route.MultiPath {
+		if nextHop.LinkIndex > 0 {
+			return nextHop.LinkIndex, nextHop.Gw, true
+		}
+	}
+
+	return 0, nil, false
+}
+
+func selectDefaultRoute(routes []netlink.Route) *netlink.Route {
+	candidates := make([]netlink.Route, 0, len(routes))
+	for _, route := range routes {
+		if route.Table != unix.RT_TABLE_MAIN || !isDefaultRoute(route) {
+			continue
+		}
+		if route.Type != 0 && route.Type != unix.RTN_UNICAST {
+			continue
+		}
+		if _, _, ok := routeLinkIndexAndGw(route); !ok {
+			continue
+		}
+		candidates = append(candidates, route)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	slices.SortFunc(candidates, func(a, b netlink.Route) int {
+		switch {
+		case a.Priority < b.Priority:
+			return -1
+		case a.Priority > b.Priority:
+			return 1
+		case a.LinkIndex < b.LinkIndex:
+			return -1
+		case a.LinkIndex > b.LinkIndex:
+			return 1
+		default:
+			return 0
+		}
+	})
+
+	return &candidates[0]
+}
+
+func resolveDefaultRouteTarget(family int) (*routeTarget, error) {
+	routes, err := netlink.RouteListFiltered(family, &netlink.Route{
+		Table: unix.RT_TABLE_MAIN,
+	}, netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return nil, fmt.Errorf("error while getting default routes: %w", err)
+	}
+
+	route := selectDefaultRoute(routes)
+	if route == nil {
+		return nil, nil
+	}
+
+	linkIndex, gw, ok := routeLinkIndexAndGw(*route)
+	if !ok {
+		return nil, nil
+	}
+
+	iface, err := netlink.LinkByIndex(linkIndex)
+	if err != nil {
+		return nil, fmt.Errorf("error while getting interface by index: %w", err)
+	}
+	if iface.Attrs().Flags&net.FlagUp == 0 {
+		log.Warn().Str("iface", iface.Attrs().Name).Msg("default route interface is down")
+		return nil, nil
+	}
+
+	return &routeTarget{
+		iface:     iface,
+		ifaceName: iface.Attrs().Name,
+		gw:        gw,
+	}, nil
+}
+
+func resolveNamedRouteTarget(ifaceName string, family int) (*routeTarget, error) {
+	iface, err := netlink.LinkByName(ifaceName)
+	if err != nil {
+		if errors.As(err, &netlink.LinkNotFoundError{}) {
+			log.Warn().Str("iface", ifaceName).Msg("interface not found, it can be catched later")
+			return nil, nil
+		}
+		return nil, fmt.Errorf("error while getting interface: %w", err)
+	}
+	if iface.Attrs().Flags&net.FlagUp == 0 {
+		log.Warn().Str("iface", ifaceName).Msg("interface is down")
+		return nil, nil
+	}
+
+	target := &routeTarget{
+		iface:     iface,
+		ifaceName: ifaceName,
+	}
+	if iface.Attrs().Flags&net.FlagPointToPoint == 0 {
+		gw, err := getGwFromIface(iface, family)
+		if err == nil {
+			target.gw = gw
+		}
+	}
+
+	return target, nil
+}
+
+func (r *IPSetToLink) resolveRouteTarget(family int) (*routeTarget, error) {
+	switch r.ifaceName {
+	case Blackhole:
+		return nil, nil
+	case Direct:
+		target, err := resolveDefaultRouteTarget(family)
+		if err != nil {
+			return nil, err
+		}
+		if target == nil {
+			log.Warn().Str("iface", Direct).Int("family", family).Msg("default route not found")
+		}
+		return target, nil
+	default:
+		return resolveNamedRouteTarget(r.ifaceName, family)
+	}
 }
 
 func getGwFromIface(iface netlink.Link, family int) (net.IP, error) {
@@ -376,6 +523,23 @@ func (r *IPSetToLink) deleteIPRoute() error {
 		r.ip6Route[i] = nil
 	}
 
+	return errors.Join(errs...)
+}
+
+func (r *IPSetToLink) refreshRoutesAndIPTables() error {
+	var errs []error
+
+	errs = append(errs, r.deleteIPRoute())
+	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables4))
+	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables6))
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+
+	errs = nil
+	errs = append(errs, r.insertIPRoute())
+	errs = append(errs, r.insertIPTablesRules(r.nh.IPTables4))
+	errs = append(errs, r.insertIPTablesRules(r.nh.IPTables6))
 	return errors.Join(errs...)
 }
 
@@ -505,13 +669,26 @@ func (r *IPSetToLink) LinkUpHook(event netlink.LinkUpdate) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() || event.Link.Attrs().Name != r.ifaceName {
+	if !r.enabled.Load() {
 		return nil
 	}
 
-	var errs []error
-	errs = append(errs, r.insertIPRoute())
-	return errors.Join(errs...)
+	if r.ifaceName != Direct && event.Link.Attrs().Name != r.ifaceName {
+		return nil
+	}
+
+	return r.refreshRoutesAndIPTables()
+}
+
+func (r *IPSetToLink) RouteUpdateHook() error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if !r.enabled.Load() || r.ifaceName != Direct {
+		return nil
+	}
+
+	return r.refreshRoutesAndIPTables()
 }
 
 func (nh *Helper) IPSetToLink(name string, ifaceName string, ipset *IPSet) *IPSetToLink {
