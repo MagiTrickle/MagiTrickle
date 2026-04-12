@@ -127,6 +127,11 @@
 
 <style>
   .auth-page {
+    --logo-idle-offset-y: -4rem;
+    --logo-focus-offset-y: -9rem;
+    --logo-slide-duration: 3.8s;
+    --logo-sticker-duration: 3.45s;
+    --logo-motion-ease: cubic-bezier(0.24, 0.82, 0.2, 1);
     position: relative;
     display: flex;
     align-items: center;
@@ -226,33 +231,37 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    transform: translate(-50%, -50%);
+    transform: translate3d(-50%, calc(-50% + var(--logo-idle-offset-y)), 0);
     width: clamp(12rem, 25vw, 20rem);
     z-index: 0;
     display: flex;
     justify-content: center;
     align-items: center;
-    margin-top: -4rem;
-    transition: margin-top 1.9s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform var(--logo-slide-duration) var(--logo-motion-ease);
+    will-change: transform;
+    overflow: visible;
   }
 
   .logo-wrapper.is-focused {
-    margin-top: -9rem;
+    transform: translate3d(-50%, calc(-50% + var(--logo-focus-offset-y)), 0);
   }
 
   .logo-sticker {
     width: 100%;
     height: 100%;
     position: relative;
-    transform: rotate(-12deg) perspective(1000px) translateY(0) scale(0.98);
+    transform: translate3d(0, 0, 0) rotate(-12deg) perspective(1000px) scale(0.98);
+    transform-origin: center 78%;
     transform-style: preserve-3d;
     pointer-events: none;
-    transition: transform 1.8s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform var(--logo-sticker-duration) var(--logo-motion-ease);
+    will-change: transform;
+    backface-visibility: hidden;
+    overflow: visible;
   }
 
   .logo-wrapper.is-focused .logo-sticker {
-    transform: rotate(-9deg) perspective(1000px) translateY(-0.7rem) scale(1.03);
-    animation: logo-awake 7.8s ease-in-out infinite;
+    transform: translate3d(0, -0.7rem, 0) rotate(-9deg) perspective(1000px) scale(1.03);
   }
 
   .logo-background {
@@ -260,11 +269,16 @@
     height: auto;
     display: block;
     opacity: 0.25;
-    transform: translateZ(0);
+    transform: translate3d(0, 0, 0);
     filter: grayscale(1) saturate(0.85) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.12));
-    transition: filter 1.5s ease, opacity 1.5s ease, transform 1.5s ease;
+    transition:
+      filter 2.35s cubic-bezier(0.28, 0.72, 0, 1),
+      opacity 2.35s cubic-bezier(0.28, 0.72, 0, 1),
+      transform 2.35s var(--logo-motion-ease);
     user-select: none;
     -webkit-user-drag: none;
+    will-change: transform, opacity, filter;
+    backface-visibility: hidden;
   }
 
   .logo-wrapper.is-focused .logo-background {
@@ -280,7 +294,7 @@
     position: absolute;
     inset: 0;
     pointer-events: none;
-    transition: opacity 1.1s ease, filter 1.5s ease;
+    transition: opacity 1.8s cubic-bezier(0.28, 0.72, 0, 1);
     -webkit-mask-image: var(--logo-url);
     -webkit-mask-size: contain;
     -webkit-mask-repeat: no-repeat;
@@ -290,12 +304,8 @@
     mask-repeat: no-repeat;
     mask-position: center;
     z-index: 2;
-    filter: grayscale(1);
-  }
-
-  .logo-wrapper.is-focused .logo-sticker::before,
-  .logo-wrapper.is-focused .logo-sticker::after {
-    filter: grayscale(0);
+    will-change: opacity, background-position;
+    backface-visibility: hidden;
   }
 
   .logo-sticker::before {
@@ -434,23 +444,12 @@
     width: 33.333%;
   }
 
-  @keyframes logo-awake {
-    0%,
-    100% {
-      transform: rotate(-9deg) perspective(1000px) translateY(-0.7rem) scale(1.03);
-    }
-
-    50% {
-      transform: rotate(-7.5deg) perspective(1000px) translateY(-1.2rem) scale(1.045);
-    }
-  }
-
   .logo-wrapper.is-focused .logo-sticker::before {
-    animation: logo-glow 3s ease-in-out infinite;
+    animation: logo-glow 3.8s ease-in-out 420ms infinite;
   }
 
   .logo-wrapper.is-focused .logo-sticker::after {
-    animation: logo-shimmer 2.8s linear infinite;
+    animation: logo-shimmer 3.6s linear 520ms infinite;
   }
 
   @keyframes logo-glow {
@@ -476,6 +475,8 @@
 
   @media (max-width: 700px) {
     .auth-page {
+      --logo-idle-offset-y: -7.2rem;
+      --logo-focus-offset-y: -10.8rem;
       align-items: center;
       justify-content: center;
     }
@@ -503,11 +504,6 @@
 
     .logo-wrapper {
       width: 12.6rem;
-      margin-top: -7.2rem; /* В покое торчит только верхняя часть */
-    }
-
-    .logo-wrapper.is-focused {
-      margin-top: -10.8rem; /* В активном состоянии видно примерно по пояс */
     }
 
     .info-btn {
