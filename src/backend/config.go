@@ -237,7 +237,7 @@ func (a *App) ImportConfig(cfg config.Config) error {
 		a.subscriptions = a.subscriptions[:0]
 	}
 
-	return a.syncSubscriptionGroupsLocked()
+	return a.syncSubscriptionRuleSetsLocked()
 }
 
 func (a *App) ExportConfig() config.Config {
