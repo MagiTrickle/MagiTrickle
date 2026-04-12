@@ -89,7 +89,7 @@ export const RULE_TYPES = [
 
 export type InterfaceInfo = {
   id: string;
-  friendlyId?: string;
+  name?: string;
 };
 
 export type Interfaces = {

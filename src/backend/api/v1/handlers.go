@@ -85,8 +85,8 @@ func (h *Handler) ListInterfaces(w http.ResponseWriter, r *http.Request) {
 	res[0] = types.InterfaceRes{ID: "blackhole"}
 	for i, iface := range interfaces {
 		res[i+1] = types.InterfaceRes{
-			ID:         iface.ID,
-			FriendlyID: iface.FriendlyID,
+			ID:   iface.ID,
+			Name: iface.Name,
 		}
 	}
 

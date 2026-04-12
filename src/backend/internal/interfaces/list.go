@@ -29,8 +29,8 @@ func List(showAll bool) ([]models.InterfaceInfo, error) {
 	interfaces := make([]models.InterfaceInfo, 0, len(networkInterfaces))
 	for _, iface := range networkInterfaces {
 		interfaces = append(interfaces, models.InterfaceInfo{
-			ID:         iface.Name,
-			FriendlyID: friendlyNames[iface.Name],
+			ID:   iface.Name,
+			Name: friendlyNames[iface.Name],
 		})
 	}
 

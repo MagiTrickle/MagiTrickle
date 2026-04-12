@@ -5,6 +5,6 @@ type InterfacesRes struct {
 }
 
 type InterfaceRes struct {
-	ID         string `json:"id" example:"nwg0" swaggertype:"string"`
-	FriendlyID string `json:"friendlyId,omitempty" example:"Home"`
+	ID   string `json:"id" example:"nwg0" swaggertype:"string"`
+	Name string `json:"name,omitempty" example:"Home"`
 }

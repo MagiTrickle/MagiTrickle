@@ -13,7 +13,7 @@ describe("Interface labels", () => {
   });
 
   it("moves friendly label into secondary description", () => {
-    assert.deepStrictEqual(toInterfaceOption({ id: "nwg0", friendlyId: "WireGuard tunnel" }), {
+    assert.deepStrictEqual(toInterfaceOption({ id: "nwg0", name: "WireGuard tunnel" }), {
       value: "nwg0",
       label: "nwg0",
       description: "WireGuard tunnel",

@@ -1,6 +1,6 @@
 package models
 
 type InterfaceInfo struct {
-	ID         string
-	FriendlyID string
+	ID   string
+	Name string
 }

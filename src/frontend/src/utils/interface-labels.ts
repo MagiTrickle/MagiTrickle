@@ -1,9 +1,9 @@
 import type { InterfaceInfo } from "../types";
 
-export function toInterfaceOption({ id, friendlyId }: InterfaceInfo) {
+export function toInterfaceOption({ id, name }: InterfaceInfo) {
   return {
     value: id,
     label: id,
-    description: friendlyId && friendlyId !== id ? friendlyId : undefined,
+    description: name && name !== id ? name : undefined,
   };
 }

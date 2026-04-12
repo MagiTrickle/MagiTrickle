@@ -22,7 +22,7 @@ test.describe("Groups Management", () => {
     await page.route("**/interfaces", async (route) => {
       await route.fulfill({
         json: {
-          interfaces: [{ id: "nwg0", friendlyId: "WireGuard tunnel" }, { id: "longinterf" }],
+          interfaces: [{ id: "nwg0", name: "WireGuard tunnel" }, { id: "longinterf" }],
         },
       });
     });
