@@ -27,28 +27,17 @@ func subscriptionAsRuntimeRuleSet(sub *models.Subscription) rulesets.Spec {
 		enable = false
 	}
 
-	rules := make([]*models.Rule, len(sub.Rules))
-	for idx, rule := range sub.Rules {
-		rules[idx] = &models.Rule{
-			ID:     rule.ID,
-			Name:   "",
-			Type:   rule.Type,
-			Rule:   rule.Rule,
-			Enable: rule.Enable,
-		}
-	}
-
 	name := sub.Name
 	if name == "" {
 		name = fmt.Sprintf("subscription:%s", sub.ID.String())
 	}
 
 	return rulesets.Spec{
-		ID:         sub.ID,
-		RuntimeKey: runtimeKeyPrefix + sub.ID.String(),
-		Name:       name,
-		Interface:  sub.Interface,
-		Enable:     enable,
-		Rules:      rules,
+		Subscription: sub,
+		ID:           sub.ID,
+		RuntimeKey:   runtimeKeyPrefix + sub.ID.String(),
+		Name:         name,
+		Interface:    sub.Interface,
+		Enable:       enable,
 	}
 }

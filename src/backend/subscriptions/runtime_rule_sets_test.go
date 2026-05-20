@@ -10,23 +10,21 @@ import (
 func TestBuildRuntimeRuleSetsUsesSubscriptionIDAndNamespacedRuntimeKey(t *testing.T) {
 	subID := intID.ID{0xaa, 0xbb, 0xcc, 0xdd}
 	ruleID := intID.ID{0x01, 0x02, 0x03, 0x04}
+	rule := &models.SubscriptionRule{
+		ID:     ruleID,
+		Rule:   "example.com",
+		Type:   models.RuleTypeDomain,
+		Enable: true,
+	}
+	sub := &models.Subscription{
+		ID:        subID,
+		Name:      "Example",
+		Interface: "nwg0",
+		Enable:    true,
+		Rules:     []*models.SubscriptionRule{rule},
+	}
 
-	groups := BuildRuntimeRuleSets([]*models.Subscription{
-		{
-			ID:        subID,
-			Name:      "Example",
-			Interface: "nwg0",
-			Enable:    true,
-			Rules: []*models.SubscriptionRule{
-				{
-					ID:     ruleID,
-					Rule:   "example.com",
-					Type:   models.RuleTypeDomain,
-					Enable: true,
-				},
-			},
-		},
-	})
+	groups := BuildRuntimeRuleSets([]*models.Subscription{sub})
 
 	if len(groups) != 1 {
 		t.Fatalf("expected 1 runtime rule set, got %d", len(groups))
@@ -39,11 +37,14 @@ func TestBuildRuntimeRuleSetsUsesSubscriptionIDAndNamespacedRuntimeKey(t *testin
 	if want := runtimeKeyPrefix + subID.String(); group.RuntimeKey != want {
 		t.Fatalf("expected runtime key %q, got %q", want, group.RuntimeKey)
 	}
-	if len(group.Rules) != 1 {
-		t.Fatalf("expected 1 runtime rule, got %d", len(group.Rules))
+	if group.Subscription != sub {
+		t.Fatal("expected subscription pointer to be preserved")
 	}
-	if group.Rules[0].ID != ruleID {
-		t.Fatalf("expected runtime rule ID %s, got %s", ruleID.String(), group.Rules[0].ID.String())
+	if len(group.Subscription.Rules) != 1 {
+		t.Fatalf("expected 1 runtime rule, got %d", len(group.Subscription.Rules))
+	}
+	if group.Subscription.Rules[0] != rule {
+		t.Fatal("expected subscription rule pointer to be preserved")
 	}
 }
 

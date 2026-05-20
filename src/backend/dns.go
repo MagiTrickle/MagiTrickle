@@ -6,6 +6,7 @@ import (
 	"net"
 	"time"
 
+	"magitrickle/models"
 	"magitrickle/utils/netfilterTools"
 
 	"github.com/miekg/dns"
@@ -184,10 +185,9 @@ func (a *App) processARecord(aRecord dns.A, idStr, clientAddrStr, network string
 
 	names := a.recordsCache.GetAliases(domainName)
 	for _, group := range a.ruleSetSnapshot() {
-	Rule:
-		for _, domain := range group.RuleModels() {
+		group.forEachRule(func(domain models.RuntimeRule) bool {
 			if !domain.IsEnabled() {
-				continue
+				return true
 			}
 			for _, name := range names {
 				if !domain.IsMatch(name) {
@@ -218,9 +218,10 @@ func (a *App) processARecord(aRecord dns.A, idStr, clientAddrStr, network string
 					Str("groupId", group.IDValue().String()).
 					Msg("added to routing")
 
-				break Rule
+				return false
 			}
-		}
+			return true
+		})
 	}
 }
 
@@ -255,10 +256,9 @@ func (a *App) processAAAARecord(aaaaRecord dns.AAAA, idStr, clientAddrStr, netwo
 
 	names := a.recordsCache.GetAliases(domainName)
 	for _, group := range a.ruleSetSnapshot() {
-	Rule:
-		for _, domain := range group.RuleModels() {
+		group.forEachRule(func(domain models.RuntimeRule) bool {
 			if !domain.IsEnabled() {
-				continue
+				return true
 			}
 			for _, name := range names {
 				if !domain.IsMatch(name) {
@@ -289,9 +289,10 @@ func (a *App) processAAAARecord(aaaaRecord dns.AAAA, idStr, clientAddrStr, netwo
 					Str("groupId", group.IDValue().String()).
 					Msg("added to routing")
 
-				break Rule
+				return false
 			}
-		}
+			return true
+		})
 	}
 }
 
@@ -316,10 +317,9 @@ func (a *App) processCNameRecord(cNameRecord dns.CNAME, idStr, clientAddrStr, ne
 	addresses := a.recordsCache.GetAddresses(domainName)
 	aliases := a.recordsCache.GetAliases(domainName)
 	for _, group := range a.ruleSetSnapshot() {
-	Rule:
-		for _, domain := range group.RuleModels() {
+		group.forEachRule(func(domain models.RuntimeRule) bool {
 			if !domain.IsEnabled() {
-				continue
+				return true
 			}
 			for _, alias := range aliases {
 				if !domain.IsMatch(alias) {
@@ -368,8 +368,9 @@ func (a *App) processCNameRecord(cNameRecord dns.CNAME, idStr, clientAddrStr, ne
 							Msg("added subnet")
 					}
 				}
-				continue Rule
+				return false
 			}
-		}
+			return true
+		})
 	}
 }

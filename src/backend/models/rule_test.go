@@ -171,6 +171,49 @@ func TestRule_IsMatch_UnknownType(t *testing.T) {
 	}
 }
 
+func TestSubscriptionRule_IsMatch(t *testing.T) {
+	tests := []struct {
+		name   string
+		rule   *SubscriptionRule
+		domain string
+		want   bool
+	}{
+		{
+			name:   "domain",
+			rule:   &SubscriptionRule{Type: RuleTypeDomain, Rule: "example.com"},
+			domain: "example.com",
+			want:   true,
+		},
+		{
+			name:   "namespace",
+			rule:   &SubscriptionRule{Type: RuleTypeNamespace, Rule: "example.com"},
+			domain: "sub.example.com",
+			want:   true,
+		},
+		{
+			name:   "regex",
+			rule:   &SubscriptionRule{Type: RuleTypeRegEx, Rule: "^.*\\.example\\.com$"},
+			domain: "sub.example.com",
+			want:   true,
+		},
+		{
+			name:   "invalid regex",
+			rule:   &SubscriptionRule{Type: RuleTypeRegEx, Rule: "[invalid(regex"},
+			domain: "anything",
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.rule.IsMatch(tt.domain); got != tt.want {
+				t.Fatalf("SubscriptionRule{Type: %q, Rule: %q}.IsMatch(%q) = %v, want %v",
+					tt.rule.Type, tt.rule.Rule, tt.domain, got, tt.want)
+			}
+		})
+	}
+}
+
 // Бенчмарки
 
 func BenchmarkRule_IsMatch_Domain(b *testing.B) {

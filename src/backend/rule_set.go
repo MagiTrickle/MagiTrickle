@@ -72,11 +72,29 @@ func (g *RuleSet) RouteInterface() string {
 	return g.spec.Interface
 }
 
-func (g *RuleSet) RuleModels() []*models.Rule {
+func (g *RuleSet) forEachRule(fn func(models.RuntimeRule) bool) {
 	if g.spec.Model != nil {
-		return g.spec.Model.Rules
+		for _, rule := range g.spec.Model.Rules {
+			if rule == nil {
+				continue
+			}
+			if !fn(rule) {
+				return
+			}
+		}
+		return
 	}
-	return g.spec.Rules
+	if g.spec.Subscription != nil {
+		for _, rule := range g.spec.Subscription.Rules {
+			if rule == nil {
+				continue
+			}
+			if !fn(rule) {
+				return
+			}
+		}
+		return
+	}
 }
 
 func (g *RuleSet) ConfiguredEnabled() bool {
@@ -277,22 +295,22 @@ func (g *RuleSet) sync() error {
 	newIPv4SubnetList := make(map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout)
 	newIPv6SubnetList := make(map[netfilterTools.IPv6Subnet]netfilterTools.IPSetTimeout)
 	knownDomains := g.app.recordsCache.ListKnownDomains()
-	for _, domain := range g.RuleModels() {
+	g.forEachRule(func(domain models.RuntimeRule) bool {
 		if !domain.IsEnabled() {
-			continue
+			return true
 		}
-		switch domain.Type {
+		switch domain.RuleType() {
 		case models.RuleTypeSubnet:
-			ip, ipNet, err := net.ParseCIDR(domain.Rule)
+			ip, ipNet, err := net.ParseCIDR(domain.RuleValue())
 			if err != nil {
-				ip = net.ParseIP(domain.Rule)
+				ip = net.ParseIP(domain.RuleValue())
 				if ip == nil {
-					continue
+					return true
 				}
 
 				ip = ip.To4()
 				if ip == nil {
-					continue
+					return true
 				}
 
 				ipNet = &net.IPNet{
@@ -303,7 +321,7 @@ func (g *RuleSet) sync() error {
 
 			ones, bits := ipNet.Mask.Size()
 			if bits != 32 || ones > 32 {
-				continue
+				return true
 			}
 
 			var addr [4]byte
@@ -328,16 +346,16 @@ func (g *RuleSet) sync() error {
 			}
 
 		case models.RuleTypeSubnet6:
-			ip, ipNet, err := net.ParseCIDR(domain.Rule)
+			ip, ipNet, err := net.ParseCIDR(domain.RuleValue())
 			if err != nil {
-				ip = net.ParseIP(domain.Rule)
+				ip = net.ParseIP(domain.RuleValue())
 				if ip == nil {
-					continue
+					return true
 				}
 
 				ip = ip.To16()
 				if ip == nil {
-					continue
+					return true
 				}
 
 				ipNet = &net.IPNet{
@@ -348,7 +366,7 @@ func (g *RuleSet) sync() error {
 
 			ones, bits := ipNet.Mask.Size()
 			if bits != 128 || ones > 128 {
-				continue
+				return true
 			}
 
 			var addr [16]byte
@@ -397,7 +415,8 @@ func (g *RuleSet) sync() error {
 				}
 			}
 		}
-	}
+		return true
+	})
 
 	oldIPv4SubnetList, err := g.listIPv4Subnets()
 	if err != nil {

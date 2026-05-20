@@ -138,39 +138,39 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 
-	current := findSubscriptionByID(a.subscriptions, id)
-	if current == nil {
+	currentIdx := findSubscriptionIndexByID(a.subscriptions, id)
+	if currentIdx < 0 {
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionNotFound
 	}
+	current := a.subscriptions[currentIdx]
 
 	urlChanged := current.URL != fetchURL
-	prevURL := current.URL
-	prevLastCheck := current.LastCheck
-	prevLastUpdate := current.LastUpdate
-	prevRules := current.Rules
-
-	current.URL = fetchURL
-	current.LastCheck = nowSeconds
+	result := current
 
 	if rulesChanged {
-		current.Rules = refreshed
-		current.LastUpdate = nowSeconds
+		next := *current
+		next.URL = fetchURL
+		next.LastCheck = nowSeconds
+		next.Rules = refreshed
+		next.LastUpdate = nowSeconds
+		a.subscriptions[currentIdx] = &next
+		result = &next
 		if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
-			current.URL = prevURL
-			current.LastCheck = prevLastCheck
-			current.LastUpdate = prevLastUpdate
-			current.Rules = prevRules
+			a.subscriptions[currentIdx] = current
 			if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
 				return app.SubscriptionSyncResult{}, true, errors.Join(err, fmt.Errorf("failed to rollback subscription sync: %w", rollbackErr))
 			}
 			return app.SubscriptionSyncResult{}, true, err
 		}
+	} else {
+		current.URL = fetchURL
+		current.LastCheck = nowSeconds
 	}
 
 	return app.SubscriptionSyncResult{
-		URL:        current.URL,
-		LastUpdate: current.LastUpdate,
-		Rules:      current.Rules,
+		URL:        result.URL,
+		LastUpdate: result.LastUpdate,
+		Rules:      result.Rules,
 	}, urlChanged || rulesChanged, nil
 }
 
@@ -229,10 +229,10 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 	nowSeconds := uint32(now.Unix())
 
 	type rollbackEntry struct {
-		sub        *models.Subscription
-		rules      []*models.SubscriptionRule
-		lastCheck  uint32
-		lastUpdate uint32
+		idx       int
+		sub       *models.Subscription
+		lastCheck uint32
+		replaced  bool
 	}
 
 	a.stateMu.Lock()
@@ -241,21 +241,26 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 	anyChanged := false
 
 	for _, p := range plans {
-		sub := findSubscriptionByID(a.subscriptions, p.id)
-		if sub == nil {
+		subIdx := findSubscriptionIndexByID(a.subscriptions, p.id)
+		if subIdx < 0 {
 			continue
 		}
+		sub := a.subscriptions[subIdx]
 		rollback = append(rollback, rollbackEntry{
-			sub:        sub,
-			rules:      sub.Rules,
-			lastCheck:  sub.LastCheck,
-			lastUpdate: sub.LastUpdate,
+			idx:       subIdx,
+			sub:       sub,
+			lastCheck: sub.LastCheck,
+			replaced:  p.changed,
 		})
-		sub.LastCheck = nowSeconds
 		if p.changed {
-			sub.Rules = p.refreshed
-			sub.LastUpdate = nowSeconds
+			next := *sub
+			next.LastCheck = nowSeconds
+			next.Rules = p.refreshed
+			next.LastUpdate = nowSeconds
+			a.subscriptions[subIdx] = &next
 			anyChanged = true
+		} else {
+			sub.LastCheck = nowSeconds
 		}
 	}
 
@@ -266,9 +271,11 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 
 	if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
 		for _, r := range rollback {
-			r.sub.Rules = r.rules
-			r.sub.LastCheck = r.lastCheck
-			r.sub.LastUpdate = r.lastUpdate
+			if r.replaced {
+				a.subscriptions[r.idx] = r.sub
+			} else {
+				r.sub.LastCheck = r.lastCheck
+			}
 		}
 		rollbackErr := a.syncSubscriptionRuleSetsLocked()
 		a.stateMu.Unlock()
@@ -286,10 +293,18 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 }
 
 func findSubscriptionByID(subs []*models.Subscription, id intID.ID) *models.Subscription {
-	for _, sub := range subs {
+	idx := findSubscriptionIndexByID(subs, id)
+	if idx < 0 {
+		return nil
+	}
+	return subs[idx]
+}
+
+func findSubscriptionIndexByID(subs []*models.Subscription, id intID.ID) int {
+	for idx, sub := range subs {
 		if sub != nil && sub.ID == id {
-			return sub
+			return idx
 		}
 	}
-	return nil
+	return -1
 }
