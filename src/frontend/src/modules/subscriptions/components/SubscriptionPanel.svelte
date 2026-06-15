@@ -21,9 +21,10 @@
 
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { getContext } from "svelte";
+  import { getContext, tick } from "svelte";
   import { slide } from "svelte/transition";
 
+  import DuplicateRuleMenu from "../../../components/DuplicateRuleMenu.svelte";
   import Pagination from "../../../components/Pagination.svelte";
   import Button from "../../../components/ui/Button.svelte";
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
@@ -81,6 +82,9 @@
   let visibleRuleIndices = $derived(store.visibilityMap.get(subscription_index));
   let effectiveOpen = $derived(subscription ? (store.open_state[subscription.id] ?? false) : false);
   let urlError = $derived(subscription ? store.subscriptionUrlErrors.get(subscription.id) : null);
+  let duplicateConflicts = $derived(
+    subscription ? store.getDuplicateConflictsForGroup(subscription.id) : [],
+  );
 
   function toggleOpen() {
     if (!subscription) return;
@@ -152,6 +156,68 @@
     const date = new Date(timestamp * 1000);
     return `${lastUpdateDateFormatter.format(date)} ${lastUpdateTimeFormatter.format(date)}`;
   }
+
+  function findRulePosition(ruleId: string) {
+    if (!subscription) return -1;
+    if (searchActive && Array.isArray(visibleRuleIndices)) {
+      const visibleIndex = visibleRuleIndices.findIndex(
+        (idx) => subscription.rules[idx]?.id === ruleId,
+      );
+      if (visibleIndex >= 0) return visibleIndex;
+    }
+    return subscription.rules.findIndex((rule) => rule.id === ruleId);
+  }
+
+  function handleDuplicateConflictClick(groupId: string, ruleId: string) {
+    const highlighted = store.highlightRuleTemporarily(ruleId);
+    if (!highlighted) return;
+    store.requestDuplicateRuleFocus(groupId, ruleId);
+  }
+
+  $effect(() => {
+    if (!subscription) return;
+    const request = store.duplicateFocusRequest;
+    if (!request || request.groupId !== subscription.id) return;
+
+    void (async () => {
+      const rulePosition = findRulePosition(request.ruleId);
+      if (rulePosition >= 0) {
+        currentPage = Math.floor(rulePosition / PAGE_SIZE) + 1;
+      }
+
+      store.open_state[subscription.id] = true;
+
+      await tick();
+
+      if (typeof window !== "undefined") {
+        requestAnimationFrame(() => {
+          const row = document.querySelector<HTMLElement>(
+            `.subscription-rule[data-group-uuid="${subscription.id}"][data-uuid="${request.ruleId}"]`,
+          );
+          if (row) {
+            const rect = row.getBoundingClientRect();
+            const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
+            if (!inView) {
+              row.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+          } else {
+            const targetSubscription = document.querySelector<HTMLElement>(
+              `.subscription-panel[data-uuid="${subscription.id}"]`,
+            );
+            if (targetSubscription) {
+              const rect = targetSubscription.getBoundingClientRect();
+              const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
+              if (!inView) {
+                targetSubscription.scrollIntoView({ behavior: "smooth", block: "center" });
+              }
+            }
+          }
+        });
+      }
+
+      store.consumeDuplicateRuleFocus(request.groupId, request.ruleId, request.nonce);
+    })();
+  });
 
   type SubscriptionDnD = {
     group_id: string;
@@ -226,12 +292,14 @@
             <Grip />
           </div>
           <div class="subscription-info">
-            <input
-              type="text"
-              placeholder={t("subscription name...")}
-              class="subscription-name"
-              bind:value={subscription.name}
-            />
+            <div class="subscription-name-wrap">
+              <input
+                type="text"
+                placeholder={t("subscription name...")}
+                class="subscription-name"
+                bind:value={subscription.name}
+              />
+            </div>
             <div class="subscription-url">
               <label class="url-line" for={`subscription-url-${subscription.id}`}>
                 <span class="icon-wrap"><Link size={14} /></span>
@@ -273,6 +341,17 @@
         </div>
 
         <div class="subscription-actions">
+          {#if duplicateConflicts.length > 0}
+            <div class="action duplicate">
+              <DuplicateRuleMenu
+                conflicts={duplicateConflicts}
+                isRuleHighlighted={store.isRuleHighlighted}
+                onConflictClick={handleDuplicateConflictClick}
+                unnamedGroupLabelKey="Unnamed subscription"
+              />
+            </div>
+          {/if}
+
           <div class="action interface">
             <Select
               options={interfaces.list.map((item) => ({ value: item, label: item }))}
@@ -362,6 +441,10 @@
                   bind:rule={subscription.rules[originalIndex]}
                   rule_index={originalIndex}
                   {subscription_index}
+                  rule_id={rule.id}
+                  subscription_id={subscription.id}
+                  isDuplicate={store.isRuleDuplicate(rule.id)}
+                  isHighlighted={store.isRuleHighlighted(rule.id)}
                   style={i % 2 ? "" : "background-color: var(--bg-light)"}
                 />
               {/each}
@@ -507,11 +590,20 @@
     border-bottom: 1px solid transparent;
     margin-left: 0.4rem;
     width: 100%;
+    box-sizing: border-box;
 
     &:focus-visible {
       outline: none;
       border-bottom: 1px solid var(--accent);
     }
+  }
+
+  .subscription-name-wrap {
+    display: flex;
+    position: relative;
+    align-items: center;
+    min-width: 0;
+    width: 100%;
   }
 
   .subscription-actions {
@@ -529,6 +621,11 @@
   .subscription-actions .action {
     display: inline-flex;
     align-items: center;
+  }
+
+  .subscription-actions .action.duplicate {
+    justify-content: center;
+    min-width: 2rem;
   }
 
   .update-sep {

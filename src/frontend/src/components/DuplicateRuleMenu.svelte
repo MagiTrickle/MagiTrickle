@@ -1,26 +1,45 @@
 <script lang="ts">
-  import Button from "../../../components/ui/Button.svelte";
-  import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
-  import Tooltip from "../../../components/ui/Tooltip.svelte";
-  import { t } from "../../../data/locale.svelte";
-  import { TriangleAlert } from "../../../components/ui/icons";
-  import type { GroupDuplicateConflict } from "../groups.svelte";
+  import { t } from "../data/locale.svelte";
+  import Button from "./ui/Button.svelte";
+  import DropdownMenu from "./ui/DropdownMenu.svelte";
+  import Tooltip from "./ui/Tooltip.svelte";
 
-  type Props = {
-    conflicts: GroupDuplicateConflict[];
-    isRuleHighlighted: (ruleId: string) => boolean;
-    onConflictClick: (groupId: string, ruleId: string) => void;
+  import { TriangleAlert } from "./ui/icons";
+
+  type DuplicateRuleConflict = {
+    ruleId: string;
+    ruleName: string;
+    rulePattern: string;
+    ruleType: string;
+    groupId: string;
+    groupName: string;
+    groupColor: string;
+    inCurrentGroup: boolean;
+    duplicateKey: string;
+    totalRulesWithSameKey: number;
   };
 
-  let { conflicts, isRuleHighlighted, onConflictClick }: Props = $props();
+  type Props = {
+    conflicts: DuplicateRuleConflict[];
+    isRuleHighlighted: (ruleId: string) => boolean;
+    onConflictClick: (groupId: string, ruleId: string) => void;
+    unnamedGroupLabelKey?: string;
+  };
 
-  function duplicateConflictGroupTitle(conflict: GroupDuplicateConflict) {
+  let {
+    conflicts,
+    isRuleHighlighted,
+    onConflictClick,
+    unnamedGroupLabelKey = "Unnamed group",
+  }: Props = $props();
+
+  function duplicateConflictGroupTitle(conflict: DuplicateRuleConflict) {
     const normalizedName = conflict.groupName.trim();
     if (normalizedName) return normalizedName;
-    return t("Unnamed group");
+    return t(unnamedGroupLabelKey);
   }
 
-  function duplicateConflictGroupColor(conflict: GroupDuplicateConflict) {
+  function duplicateConflictGroupColor(conflict: DuplicateRuleConflict) {
     return conflict.groupColor || "var(--bg-light-extra)";
   }
 </script>

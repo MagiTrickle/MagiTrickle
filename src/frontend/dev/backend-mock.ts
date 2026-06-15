@@ -13,6 +13,7 @@ const INTERFACES: Interfaces = {
 };
 
 const DATA = JSON.parse(Deno.readTextFileSync("./dev/groups.json"));
+const GENERATED_DUPLICATE_RULE = "generated.duplicate.example.com";
 const SUBSCRIPTIONS = [
   {
     id: "a1b2c3d4",
@@ -28,6 +29,23 @@ const SUBSCRIPTIONS = [
     ],
   },
 ];
+
+function generatedSubscriptionRules(count: number) {
+  return Array.from({ length: count }).map((_, index) => ({
+    enable: true,
+    id: Math.random().toString(16).substring(2, 10),
+    rule:
+      count > 1 && (index === 0 || index === count - 1)
+        ? GENERATED_DUPLICATE_RULE
+        : `mock.rule.${Math.random().toString(36).substring(7)}.com`,
+    type:
+      count > 1 && (index === 0 || index === count - 1)
+        ? "domain"
+        : Math.random() < 0.5
+          ? "namespace"
+          : "domain",
+  }));
+}
 
 function randomLogLine() {
   function randomIndex(array: any[]) {
@@ -124,12 +142,7 @@ app.get(`${API_BASE}/subscriptions/rules`, (c) => {
   const url = c.req.query("url");
 
   const count = Math.floor(Math.random() * 50) + 5;
-  const rules = Array.from({ length: count }).map(() => ({
-    enable: true,
-    id: Math.random().toString(16).substring(2, 10),
-    rule: `mock.rule.${Math.random().toString(36).substring(7)}.com`,
-    type: Math.random() < 0.5 ? "namespace" : "domain",
-  }));
+  const rules = generatedSubscriptionRules(count);
 
   return c.json({ rules });
 });
@@ -142,12 +155,7 @@ app.post(`${API_BASE}/subscriptions/:id/sync`, async (c) => {
 
   if (index !== -1) {
     const count = Math.floor(Math.random() * 70) + 5;
-    const rules = Array.from({ length: count }).map(() => ({
-      enable: true,
-      id: Math.random().toString(16).substring(2, 10),
-      rule: `mock.rule.${Math.random().toString(36).substring(7)}.com`,
-      type: Math.random() < 0.5 ? "namespace" : "domain",
-    }));
+    const rules = generatedSubscriptionRules(count);
 
     const updatedSub = {
       ...SUBSCRIPTIONS[index],

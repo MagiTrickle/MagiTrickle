@@ -22,7 +22,21 @@ const makeSubscription = (id: string, url: string, name = `Subscription ${id}`):
   rules: [{ enable: true, id: `${id.slice(0, 4)}aaaa`, rule: `${id}.example.com`, type: "domain" }],
 });
 
-async function setupSubscriptions(page: Page, data: Subscription[]) {
+const makeSubscriptionWithRules = (
+  id: string,
+  url: string,
+  name: string,
+  rules: Subscription["rules"],
+): Subscription => ({
+  ...makeSubscription(id, url, name),
+  rules,
+});
+
+async function setupSubscriptions(
+  page: Page,
+  data: Subscription[],
+  options: { syncRules?: Subscription["rules"] } = {},
+) {
   let subscriptions = structuredClone(data);
   let savedBody: { subscriptions: Subscription[] } | null = null;
   let syncBody: { url?: string } | null = null;
@@ -54,7 +68,7 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
     }
 
     subscription.url = syncBody?.url ?? subscription.url;
-    subscription.rules = [
+    subscription.rules = options.syncRules ?? [
       { enable: true, id: "87654321", rule: "synced.example.com", type: "domain" },
     ];
     subscription.lastUpdate = 1800000000;
@@ -129,5 +143,131 @@ test.describe("Subscriptions", () => {
     );
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
     await expect(page.locator(".subscription-rule")).toContainText("synced.example.com");
+  });
+
+  test("shows duplicate markers after syncing generated subscription rules", async ({ page }) => {
+    const duplicatePattern = "generated.duplicate.example.com";
+    await setupSubscriptions(
+      page,
+      [makeSubscription("a1b2c3d4", "https://old.example/list.txt", "Generated")],
+      {
+        syncRules: [
+          { enable: true, id: "aa000001", rule: duplicatePattern, type: "domain" },
+          { enable: true, id: "aa000002", rule: "generated.unique.example.com", type: "domain" },
+          { enable: true, id: "aa000003", rule: duplicatePattern, type: "domain" },
+        ],
+      },
+    );
+
+    await page.locator(".action.sync button").first().click();
+
+    const header = page.locator(".subscription-header").first();
+    await expect(header.locator(".group-duplicate-indicator")).toBeVisible();
+
+    await header.locator("[data-collapsible-trigger]").click();
+    await expect(page.locator(".subscription-rule .duplicate-indicator")).toHaveCount(2);
+  });
+
+  test("shows duplicate rule markers across subscriptions and paginated rules", async ({
+    page,
+  }) => {
+    const duplicatePattern = "shared-subscription.example.com";
+    const largeRules = Array.from({ length: 60 }, (_, i) => ({
+      enable: true,
+      id: `aa00${i.toString(16).padStart(4, "0")}`,
+      rule: i === 0 || i === 55 ? duplicatePattern : `unique-sub-${i}.example.com`,
+      type: "domain",
+    }));
+
+    await setupSubscriptions(page, [
+      makeSubscriptionWithRules(
+        "a1b2c3d4",
+        "https://one.example/list.txt",
+        "Large Subscription",
+        largeRules,
+      ),
+      makeSubscriptionWithRules("b1c2d3e4", "https://two.example/list.txt", "Second", [
+        { enable: true, id: "bb000001", rule: duplicatePattern, type: "domain" },
+        { enable: true, id: "bb000002", rule: "second-unique.example.com", type: "domain" },
+      ]),
+      makeSubscriptionWithRules("c1d2e3f4", "https://three.example/list.txt", "Clean", [
+        { enable: true, id: "cc000001", rule: "clean-only.example.com", type: "domain" },
+      ]),
+    ]);
+
+    const headers = page.locator(".subscription-header");
+    await expect(headers.nth(0).locator(".group-duplicate-indicator")).toBeVisible();
+    await expect(headers.nth(1).locator(".group-duplicate-indicator")).toBeVisible();
+    await expect(headers.nth(2).locator(".group-duplicate-indicator")).toHaveCount(0);
+
+    await headers.nth(0).locator("[data-collapsible-trigger]").click();
+    const largeSubscription = page.locator(".subscription-wrapper").nth(0);
+    await expect(largeSubscription.locator(".subscription-rule")).toHaveCount(50);
+    await expect(
+      largeSubscription.locator(
+        '.subscription-rule[data-subscription-index="0"][data-index="0"] .duplicate-indicator',
+      ),
+    ).toBeVisible();
+
+    await largeSubscription.getByTitle("Next Page").click();
+    await expect(largeSubscription.locator(".subscription-rule")).toHaveCount(10);
+    await expect(
+      largeSubscription.locator(
+        '.subscription-rule[data-subscription-index="0"][data-index="55"] .duplicate-indicator',
+      ),
+    ).toBeVisible();
+  });
+
+  test("opens duplicate conflict menu and focuses selected subscription rule", async ({ page }) => {
+    const duplicatePattern = "menu-duplicate.example.com";
+    await setupSubscriptions(page, [
+      makeSubscriptionWithRules("a1b2c3d4", "https://one.example/list.txt", "First", [
+        { enable: true, id: "aa000001", rule: duplicatePattern, type: "domain" },
+      ]),
+      makeSubscriptionWithRules("b1c2d3e4", "https://two.example/list.txt", "Second", [
+        { enable: true, id: "bb000001", rule: duplicatePattern, type: "domain" },
+      ]),
+    ]);
+
+    await page
+      .locator(".subscription-header")
+      .first()
+      .locator(".group-duplicate-indicator")
+      .click();
+
+    const duplicateMenu = page.locator(".group-duplicate-menu-list");
+    await expect(duplicateMenu).toBeVisible();
+
+    const conflictButtons = duplicateMenu.locator(".duplicate-conflict-button");
+    await expect(conflictButtons).toHaveCount(2);
+    await conflictButtons.filter({ hasText: "Second" }).click();
+
+    const focusedRule = page.locator(
+      '.subscription-rule[data-group-uuid="b1c2d3e4"][data-uuid="bb000001"]',
+    );
+    await expect(focusedRule).toBeVisible();
+    await expect(focusedRule).toHaveAttribute("data-duplicate-highlighted", "true");
+  });
+
+  test("ignores empty subscription rule patterns in duplicate detection", async ({ page }) => {
+    await setupSubscriptions(page, [
+      makeSubscriptionWithRules("a1b2c3d4", "https://one.example/list.txt", "Empty One", [
+        { enable: true, id: "aa000001", rule: "", type: "domain" },
+        { enable: true, id: "aa000002", rule: "   ", type: "domain" },
+      ]),
+      makeSubscriptionWithRules("b1c2d3e4", "https://two.example/list.txt", "Empty Two", [
+        { enable: true, id: "bb000001", rule: "", type: "domain" },
+        { enable: true, id: "bb000002", rule: "   ", type: "domain" },
+      ]),
+    ]);
+
+    await expect(page.locator(".subscription-header .group-duplicate-indicator")).toHaveCount(0);
+    await page
+      .locator(".subscription-header")
+      .first()
+      .locator("[data-collapsible-trigger]")
+      .click();
+    await page.locator(".subscription-header").nth(1).locator("[data-collapsible-trigger]").click();
+    await expect(page.locator(".subscription-rule .duplicate-indicator")).toHaveCount(0);
   });
 });

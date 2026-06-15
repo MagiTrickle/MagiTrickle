@@ -45,6 +45,32 @@ export type SubscriptionDropSlotData = {
   insert: "before" | "after";
 };
 
+export type SubscriptionDuplicateConflict = {
+  ruleId: string;
+  ruleName: string;
+  rulePattern: string;
+  ruleType: string;
+  groupId: string;
+  groupName: string;
+  groupColor: string;
+  inCurrentGroup: boolean;
+  duplicateKey: string;
+  totalRulesWithSameKey: number;
+};
+
+export type DuplicateRuleFocusRequest = {
+  groupId: string;
+  ruleId: string;
+  nonce: number;
+};
+
+type DuplicateComputationResult = {
+  duplicateRules: Set<string>;
+  duplicateGroups: Set<string>;
+  duplicateRuleKeys: Map<string, string>;
+  duplicateConflictsByGroup: Map<string, SubscriptionDuplicateConflict[]>;
+};
+
 type AddSubscriptionPayload = {
   url: string;
   name: string;
@@ -136,6 +162,12 @@ export class SubscriptionsStore {
       !this.searchPending &&
       this.data.length === 0,
   );
+  duplicateRuleIds = $state<Set<string>>(new Set());
+  duplicateGroupIds = $state<Set<string>>(new Set());
+  duplicateRuleKeys = $state<Map<string, string>>(new Map());
+  duplicateConflictsByGroup = $state<Map<string, SubscriptionDuplicateConflict[]>>(new Map());
+  highlightedRuleId = $state<string | null>(null);
+  duplicateFocusRequest = $state<DuplicateRuleFocusRequest | null>(null);
 
   renderSubscriptionsLimit = $state(1);
   renderSubscriptionsTimeout: number | null = null;
@@ -144,6 +176,8 @@ export class SubscriptionsStore {
   #forcedRuleIdsBySubscription = new Map<string, Set<string>>();
   #forcedSearchKey = "";
   #debounceTimer: number | null = null;
+  #duplicateRuleIdsTimer: number | null = null;
+  #highlightedRuleTimer: number | null = null;
   #dispose: (() => void) | null = null;
 
   constructor(options: SubscriptionsStoreOptions = {}) {
@@ -228,6 +262,16 @@ export class SubscriptionsStore {
           this.#debounceTimer = null;
         }
 
+        if (this.#duplicateRuleIdsTimer) {
+          clearTimeout(this.#duplicateRuleIdsTimer);
+          this.#duplicateRuleIdsTimer = null;
+        }
+
+        if (this.#highlightedRuleTimer) {
+          clearTimeout(this.#highlightedRuleTimer);
+          this.#highlightedRuleTimer = null;
+        }
+
         if (this.renderSubscriptionsTimeout) {
           clearTimeout(this.renderSubscriptionsTimeout);
           this.renderSubscriptionsTimeout = null;
@@ -263,6 +307,7 @@ export class SubscriptionsStore {
       this.fetchError = true;
       console.error("Failed to load subscriptions:", error);
     } finally {
+      this.refreshDuplicateRuleIds();
       this.dataLoaded = true;
     }
 
@@ -408,8 +453,214 @@ export class SubscriptionsStore {
     this.valid_rules = !document.querySelector(".subscription-rule .invalid");
   };
 
+  #sortDuplicateConflicts(conflicts: SubscriptionDuplicateConflict[]) {
+    conflicts.sort((a, b) => {
+      const byKey = a.duplicateKey.localeCompare(b.duplicateKey);
+      if (byKey !== 0) return byKey;
+
+      if (a.inCurrentGroup !== b.inCurrentGroup) {
+        return a.inCurrentGroup ? 1 : -1;
+      }
+      const byGroup = (a.groupName || "").localeCompare(b.groupName || "");
+      if (byGroup !== 0) return byGroup;
+      const byPattern = (a.rulePattern || "").localeCompare(b.rulePattern || "");
+      if (byPattern !== 0) return byPattern;
+      return a.ruleId.localeCompare(b.ruleId);
+    });
+  }
+
+  #computeDuplicates(): DuplicateComputationResult {
+    const duplicateRules = new Set<string>();
+    const duplicateGroups = new Set<string>();
+    const duplicateRuleKeys = new Map<string, string>();
+    const rulesByKey = new Map<
+      string,
+      { rule: SubscriptionRule; groupId: string; groupName: string; groupColor: string }[]
+    >();
+
+    for (const subscription of this.data) {
+      for (const rule of subscription.rules) {
+        const normalizedPattern = rule.rule.trim();
+        if (!normalizedPattern) continue;
+
+        const key = `${rule.type}:${rule.rule}`;
+        duplicateRuleKeys.set(rule.id, key);
+        let rules = rulesByKey.get(key);
+        if (!rules) {
+          rules = [];
+          rulesByKey.set(key, rules);
+        }
+        rules.push({
+          rule,
+          groupId: subscription.id,
+          groupName: subscription.name,
+          groupColor: "#ffffff",
+        });
+      }
+    }
+
+    const conflictsByKey = new Map<string, SubscriptionDuplicateConflict[]>();
+    const duplicateKeysByGroup = new Map<string, Set<string>>();
+
+    for (const [key, rules] of rulesByKey) {
+      if (rules.length < 2) continue;
+
+      for (const entry of rules) {
+        duplicateRules.add(entry.rule.id);
+        duplicateGroups.add(entry.groupId);
+        let keys = duplicateKeysByGroup.get(entry.groupId);
+        if (!keys) {
+          keys = new Set<string>();
+          duplicateKeysByGroup.set(entry.groupId, keys);
+        }
+        keys.add(key);
+      }
+
+      conflictsByKey.set(
+        key,
+        rules.map((entry) => ({
+          ruleId: entry.rule.id,
+          ruleName: "",
+          rulePattern: entry.rule.rule,
+          ruleType: entry.rule.type,
+          groupId: entry.groupId,
+          groupName: entry.groupName,
+          groupColor: entry.groupColor,
+          inCurrentGroup: false,
+          duplicateKey: key,
+          totalRulesWithSameKey: rules.length,
+        })),
+      );
+    }
+
+    const duplicateConflictsByGroup = new Map<string, SubscriptionDuplicateConflict[]>();
+
+    for (const [groupId, keys] of duplicateKeysByGroup) {
+      const conflicts: SubscriptionDuplicateConflict[] = [];
+      for (const key of keys) {
+        const sameKeyConflicts = conflictsByKey.get(key);
+        if (!sameKeyConflicts) continue;
+        for (const conflict of sameKeyConflicts) {
+          conflicts.push({
+            ...conflict,
+            inCurrentGroup: conflict.groupId === groupId,
+          });
+        }
+      }
+      this.#sortDuplicateConflicts(conflicts);
+      duplicateConflictsByGroup.set(groupId, conflicts);
+    }
+
+    return { duplicateRules, duplicateGroups, duplicateRuleKeys, duplicateConflictsByGroup };
+  }
+
+  #applyDuplicateComputation(result: DuplicateComputationResult) {
+    this.duplicateRuleIds = result.duplicateRules;
+    this.duplicateGroupIds = result.duplicateGroups;
+    this.duplicateRuleKeys = result.duplicateRuleKeys;
+    this.duplicateConflictsByGroup = result.duplicateConflictsByGroup;
+    this.#syncHighlightedRule();
+  }
+
+  #syncHighlightedRule() {
+    if (this.highlightedRuleId && !this.duplicateRuleIds.has(this.highlightedRuleId)) {
+      this.highlightedRuleId = null;
+    }
+  }
+
+  refreshDuplicateRuleIds = () => {
+    if (this.#duplicateRuleIdsTimer) {
+      clearTimeout(this.#duplicateRuleIdsTimer);
+      this.#duplicateRuleIdsTimer = null;
+    }
+    this.#applyDuplicateComputation(this.#computeDuplicates());
+  };
+
+  scheduleDuplicateRuleIdsRefresh = (delayMs = 120) => {
+    if (typeof window === "undefined") {
+      this.refreshDuplicateRuleIds();
+      return;
+    }
+
+    if (this.#duplicateRuleIdsTimer) {
+      clearTimeout(this.#duplicateRuleIdsTimer);
+    }
+
+    this.#duplicateRuleIdsTimer = window.setTimeout(() => {
+      this.#duplicateRuleIdsTimer = null;
+      this.#applyDuplicateComputation(this.#computeDuplicates());
+    }, delayMs);
+  };
+
+  isRuleDuplicate = (ruleId: string) => this.duplicateRuleIds.has(ruleId);
+
+  highlightRuleTemporarily = (ruleId: string, durationMs = 2200) => {
+    if (!this.duplicateRuleIds.has(ruleId)) return false;
+
+    if (this.#highlightedRuleTimer) {
+      clearTimeout(this.#highlightedRuleTimer);
+      this.#highlightedRuleTimer = null;
+    }
+
+    const applyHighlight = () => {
+      this.highlightedRuleId = ruleId;
+
+      if (typeof window === "undefined") return;
+
+      this.#highlightedRuleTimer = window.setTimeout(() => {
+        this.#highlightedRuleTimer = null;
+        if (this.highlightedRuleId === ruleId) {
+          this.highlightedRuleId = null;
+        }
+      }, durationMs);
+    };
+
+    if (this.highlightedRuleId === ruleId) {
+      this.highlightedRuleId = null;
+      if (typeof window !== "undefined") {
+        requestAnimationFrame(() => applyHighlight());
+      } else {
+        applyHighlight();
+      }
+      return true;
+    }
+
+    applyHighlight();
+    return true;
+  };
+
+  isRuleHighlighted = (ruleId: string) => this.highlightedRuleId === ruleId;
+
+  requestDuplicateRuleFocus = (groupId: string, ruleId: string) => {
+    const groupIndex = this.data.findIndex((subscription) => subscription.id === groupId);
+    if (groupIndex < 0) return false;
+
+    if (this.searchActive) {
+      this.forceVisibleRule(groupId, ruleId);
+      this.performSearch();
+    }
+
+    this.renderSubscriptionsLimit = Math.max(this.renderSubscriptionsLimit, groupIndex + 1);
+    this.open_state[groupId] = true;
+
+    const nonce = (this.duplicateFocusRequest?.nonce ?? 0) + 1;
+    this.duplicateFocusRequest = { groupId, ruleId, nonce };
+    return true;
+  };
+
+  consumeDuplicateRuleFocus = (groupId: string, ruleId: string, nonce: number) => {
+    const request = this.duplicateFocusRequest;
+    if (!request) return;
+    if (request.groupId !== groupId || request.ruleId !== ruleId || request.nonce !== nonce) return;
+    this.duplicateFocusRequest = null;
+  };
+
+  getDuplicateConflictsForGroup = (groupId: string): SubscriptionDuplicateConflict[] =>
+    this.duplicateConflictsByGroup.get(groupId) ?? [];
+
   markDataRevision = () => {
     this.dataRevision += 1;
+    this.scheduleDuplicateRuleIdsRefresh();
   };
 
   normalizeSubscriptionUrl(index: number) {

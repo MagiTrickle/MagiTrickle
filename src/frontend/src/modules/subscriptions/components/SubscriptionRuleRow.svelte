@@ -5,22 +5,33 @@
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
+  import { SUBSCRIPTIONS_STORE_CONTEXT, type SubscriptionsStore } from "../subscriptions.svelte";
 
+  import { TriangleAlert } from "../../../components/ui/icons";
   import { RULE_TYPES, type SubscriptionRule } from "../../../types";
   import { VALIDATOP_MAP } from "../../../utils/rule-validators";
-  import {
-    SUBSCRIPTIONS_STORE_CONTEXT,
-    type SubscriptionsStore,
-  } from "../subscriptions.svelte";
 
   type Props = {
     rule: SubscriptionRule;
     rule_index: number;
     subscription_index: number;
+    rule_id: string;
+    subscription_id: string;
+    isDuplicate?: boolean;
+    isHighlighted?: boolean;
     [key: string]: any;
   };
 
-  let { rule = $bindable(), rule_index, subscription_index, ...rest }: Props = $props();
+  let {
+    rule = $bindable(),
+    rule_index,
+    subscription_index,
+    rule_id,
+    subscription_id,
+    isDuplicate = false,
+    isHighlighted = false,
+    ...rest
+  }: Props = $props();
   const store = getContext<SubscriptionsStore>(SUBSCRIPTIONS_STORE_CONTEXT);
   if (!store) {
     throw new Error("SubscriptionsStore context is missing");
@@ -44,6 +55,9 @@
   class="subscription-rule"
   data-index={rule_index}
   data-subscription-index={subscription_index}
+  data-uuid={rule_id}
+  data-group-uuid={subscription_id}
+  data-duplicate-highlighted={isHighlighted ? "true" : undefined}
   {...rest}
 >
   <div class="subscription-rule-row">
@@ -59,6 +73,15 @@
       <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={handleTypeChange} />
     </div>
     <div class="subscription-rule-actions">
+      <div class="duplicate-indicator-slot" class:is-empty={!isDuplicate}>
+        {#if isDuplicate}
+          <Tooltip value={t("Duplicate rule")}>
+            <div class="duplicate-indicator">
+              <TriangleAlert size={18} />
+            </div>
+          </Tooltip>
+        {/if}
+      </div>
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>
         <Switch bind:checked={rule.enable} />
       </Tooltip>
@@ -69,6 +92,53 @@
 <style>
   .subscription-rule {
     display: block;
+  }
+
+  .subscription-rule[data-duplicate-highlighted="true"] .subscription-rule-row {
+    background-color: color-mix(in oklab, var(--yellow) 10%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--yellow) 56%, transparent),
+      0 0 0 1px color-mix(in oklab, var(--yellow) 24%, transparent),
+      0 12px 28px -24px color-mix(in oklab, var(--yellow) 56%, transparent);
+    animation: duplicate-focus-apple 2.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes duplicate-focus-apple {
+    0% {
+      background-color: color-mix(in oklab, var(--yellow) 2%, transparent);
+      box-shadow:
+        inset 0 0 0 0 color-mix(in oklab, var(--yellow) 68%, transparent),
+        0 0 0 0 color-mix(in oklab, var(--yellow) 22%, transparent),
+        0 0 0 0 color-mix(in oklab, var(--yellow) 58%, transparent);
+    }
+    18% {
+      background-color: color-mix(in oklab, var(--yellow) 15%, transparent);
+      box-shadow:
+        inset 0 0 0 1px color-mix(in oklab, var(--yellow) 66%, transparent),
+        0 0 0 1px color-mix(in oklab, var(--yellow) 30%, transparent),
+        0 16px 34px -20px color-mix(in oklab, var(--yellow) 62%, transparent);
+    }
+    48% {
+      background-color: color-mix(in oklab, var(--yellow) 10%, transparent);
+      box-shadow:
+        inset 0 0 0 1px color-mix(in oklab, var(--yellow) 56%, transparent),
+        0 0 0 1px color-mix(in oklab, var(--yellow) 24%, transparent),
+        0 12px 28px -24px color-mix(in oklab, var(--yellow) 56%, transparent);
+    }
+    78% {
+      background-color: color-mix(in oklab, var(--yellow) 7%, transparent);
+      box-shadow:
+        inset 0 0 0 1px color-mix(in oklab, var(--yellow) 48%, transparent),
+        0 0 0 1px color-mix(in oklab, var(--yellow) 16%, transparent),
+        0 8px 16px -24px color-mix(in oklab, var(--yellow) 40%, transparent);
+    }
+    100% {
+      background-color: color-mix(in oklab, var(--yellow) 0%, transparent);
+      box-shadow:
+        inset 0 0 0 0 color-mix(in oklab, var(--yellow) 0%, transparent),
+        0 0 0 0 color-mix(in oklab, var(--yellow) 0%, transparent),
+        0 0 0 0 color-mix(in oklab, var(--yellow) 0%, transparent);
+    }
   }
 
   .subscription-rule-row {
@@ -133,6 +203,32 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    gap: 0.5rem;
+  }
+
+  .duplicate-indicator-slot {
+    flex: 0 0 1.9rem;
+    width: 1.9rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .duplicate-indicator-slot.is-empty {
+    pointer-events: none;
+  }
+
+  .duplicate-indicator {
+    color: var(--yellow);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.4rem;
+    border-radius: 8px;
+    cursor: help;
+    transition:
+      background-color 0.12s ease,
+      box-shadow 0.12s ease;
   }
 
   .pattern-value.invalid {
