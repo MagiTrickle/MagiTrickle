@@ -27,6 +27,8 @@ type SubscriptionSyncResult struct {
 
 type Main interface {
 	Config() models.AppConfig
+	Settings() models.Settings
+	UpdateSettings(models.Settings) error
 	UserGroups() []RuleSet
 	ClearGroups()
 	AddGroup(groupModel *models.Group) error

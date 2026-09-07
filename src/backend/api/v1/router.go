@@ -85,6 +85,8 @@ func NewRouter(a app.Main) chi.Router {
 			r.Delete("/", h.DeleteSubscription)
 		})
 	})
+	r.Get("/settings", h.GetSettings)
+	r.Put("/settings", h.PutSettings)
 	r.Route("/system", func(r chi.Router) {
 		r.Get("/interfaces", h.ListInterfaces)
 		r.Route("/config", func(r chi.Router) {

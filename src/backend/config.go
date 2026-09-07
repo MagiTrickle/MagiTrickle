@@ -101,6 +101,12 @@ func (a *App) LoadConfig() error {
 			applyIfSet(&a.config.Netfilter.StartMarkTableIndex, cfg.App.Netfilter.StartMarkTableIndex)
 		}
 
+		if cfg.App.InterfacePriorities != nil {
+			if err := models.ValidateInterfacePriorities(*cfg.App.InterfacePriorities); err != nil {
+				return err
+			}
+			applyIfSet(&a.config.InterfacePriorities, cfg.App.InterfacePriorities)
+		}
 		applyIfSet(&a.config.Link, cfg.App.Link)
 		applyIfSet(&a.config.ShowAllInterfaces, cfg.App.ShowAllInterfaces)
 		applyIfSet(&a.config.LogLevel, cfg.App.LogLevel)
@@ -193,9 +199,10 @@ func (a *App) SaveConfig() error {
 				DisableIPv6:         &a.config.Netfilter.DisableIPv6,
 				StartMarkTableIndex: &a.config.Netfilter.StartMarkTableIndex,
 			},
-			Link:              &a.config.Link,
-			ShowAllInterfaces: &a.config.ShowAllInterfaces,
-			LogLevel:          &a.config.LogLevel,
+			InterfacePriorities: &a.config.InterfacePriorities,
+			Link:                &a.config.Link,
+			ShowAllInterfaces:   &a.config.ShowAllInterfaces,
+			LogLevel:            &a.config.LogLevel,
 		},
 		Groups:        &groups,
 		Subscriptions: &a.subscriptions,

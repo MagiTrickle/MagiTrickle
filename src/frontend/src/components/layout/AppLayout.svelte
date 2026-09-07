@@ -3,17 +3,17 @@
 
   import { t } from "../../data/locale.svelte";
   import GroupsView from "../../modules/groups/GroupsView.svelte";
+  // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
+  import SettingsPanel from "../../modules/settings/SettingsPanel.svelte";
   import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
   import { persistedState } from "../../utils/persisted-state.svelte";
-  // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
-  // import SettingsPanel from "../../modules/settings/SettingsPanel.svelte";
   import Overlay from "../feedback/Overlay.svelte";
   import ScrollToTop from "../feedback/ScrollToTop.svelte";
   import SnowField from "../feedback/SnowField.svelte";
   import Toast from "../feedback/Toast.svelte";
   import HeaderSettings from "./HeaderSettings.svelte";
 
-  import { LayoutList, Menu, RSS } from "../ui/icons";
+  import { LayoutList, Menu, RSS, Settings } from "../ui/icons";
 
   const lastActiveTab = persistedState("active_tab", "groups");
   let active_tab = $state(lastActiveTab.current);
@@ -91,10 +91,10 @@
               {t("Subscriptions")}
             </Tabs.Trigger>
 
-            <!--
-            <Tabs.Trigger value="settings" onclick={closeMenu}>Settings</Tabs.Trigger>
-            <Tabs.Trigger value="logs" onclick={closeMenu}>Logs</Tabs.Trigger>
-            -->
+            <Tabs.Trigger value="settings" onclick={closeMenu}>
+              <span class="tab-icon"><Settings size={24} /></span>
+              {t("Settings")}
+            </Tabs.Trigger>
           </Tabs.List>
         </div>
       </div>
@@ -111,7 +111,7 @@
       <Tabs.Content value="subscriptions">
         <SubscriptionsView onRenderComplete={() => (isRenderCompleteSubscriptions = true)} />
       </Tabs.Content>
-      <!-- <Tabs.Content value="settings">...</Tabs.Content> -->
+      <Tabs.Content value="settings"><SettingsPanel /></Tabs.Content>
     </article>
   </Tabs.Root>
 </main>

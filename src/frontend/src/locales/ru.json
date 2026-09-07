@@ -117,5 +117,20 @@
   "Enable Subscription": "Включить подписку",
   "Check connection or try again": "Проверьте соединение или попробуйте снова",
   "deleting subscription...": "удаление подписки...",
-  "Subscription already exists": "Подписка уже существует"
+  "Subscription already exists": "Подписка уже существует",
+  "Interface priorities": "Приоритеты интерфейсов",
+  "A group starts with its selected interface, then tries the interfaces below it in this list. When it recovers, traffic returns automatically. Blackhole is always the last resort.": "Группа начинает с выбранного интерфейса, затем пробует следующие за ним в этом списке. После восстановления трафик автоматически возвращается обратно. Последний шаг — всегда blackhole.",
+  "Interfaces outside this list go directly to blackhole when down. Availability follows the system interface state, not VPN peer reachability.": "Для интерфейсов вне списка при отключении сразу используется blackhole. Доступность определяется состоянием интерфейса в системе, а не ответом VPN-сервера.",
+  "Settings saved": "Настройки сохранены",
+  "Failed to load settings": "Не удалось загрузить настройки",
+  "Retry": "Повторить",
+  "Currently unavailable": "Сейчас недоступен",
+  "Always last": "Всегда последний",
+  "Interface to add": "Интерфейс для добавления",
+  "Add interface": "Добавить интерфейс",
+  "Save settings": "Сохранить настройки",
+  "Reset changes": "Отменить изменения",
+  "Move up": "Поднять",
+  "Move down": "Опустить",
+  "Remove": "Удалить"
 }

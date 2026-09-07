@@ -9,10 +9,16 @@ import type { Interfaces } from "../src/types.ts";
 const API_BASE = "/api/v1";
 
 const INTERFACES: Interfaces = {
-  interfaces: [{ id: "nwg0" }, { id: "longinterf" }, { id: "eth1" }, { id: "wg0", name: "WireGuard Interface" }],
+  interfaces: [
+    { id: "nwg0" },
+    { id: "longinterf" },
+    { id: "eth1" },
+    { id: "wg0", name: "WireGuard Interface" },
+  ],
 };
 
 const DATA = JSON.parse(Deno.readTextFileSync("./dev/groups.json"));
+let settings = { interfacePriorities: [] as string[] };
 const SUBSCRIPTIONS = [
   {
     id: "a1b2c3d4",
@@ -89,6 +95,12 @@ app.post(`${API_BASE}/auth`, async (c) => {
     return c.json({ token: STATIC_TOKEN });
   }
   return c.json({ error: "Invalid credentials" }, 403);
+});
+
+app.get(`${API_BASE}/settings`, (c) => c.json(settings));
+app.put(`${API_BASE}/settings`, async (c) => {
+  settings = await c.req.json();
+  return c.json(settings);
 });
 
 app.get(`${API_BASE}/groups`, (c) => c.json(DATA));

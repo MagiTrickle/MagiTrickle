@@ -2,13 +2,15 @@ package netfilterTools
 
 import (
 	"magitrickle/utils/iptables"
+	"sync/atomic"
 )
 
 type Helper struct {
-	ChainPrefix string
-	IpsetPrefix string
-	IPTables4   *iptables.IPTables
-	IPTables6   *iptables.IPTables
+	interfacePriorities atomic.Value
+	ChainPrefix         string
+	IpsetPrefix         string
+	IPTables4           *iptables.IPTables
+	IPTables6           *iptables.IPTables
 
 	StartIdx uint32
 }

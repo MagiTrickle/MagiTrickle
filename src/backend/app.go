@@ -30,8 +30,9 @@ var (
 type App struct {
 	enabled atomic.Bool
 
-	config  models.AppConfig
-	stateMu sync.RWMutex
+	config     models.AppConfig
+	stateMu    sync.RWMutex
+	settingsMu sync.Mutex
 
 	subscriptionSyncMu sync.Mutex
 
@@ -57,7 +58,11 @@ func New() *App {
 
 // Config возвращает конфигурацию
 func (a *App) Config() models.AppConfig {
-	return a.config
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	cfg := a.config
+	cfg.InterfacePriorities = append([]string(nil), cfg.InterfacePriorities...)
+	return cfg
 }
 
 // UserGroups returns only user-defined groups.

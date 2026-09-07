@@ -58,6 +58,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("netfilter helper init fail: %w", err)
 	}
+	nfh.SetInterfacePriorities(a.config.InterfacePriorities)
 	a.nfHelper = nfh
 
 	for _, ipt := range []*iptables.IPTables{a.nfHelper.IPTables4, a.nfHelper.IPTables6} {
