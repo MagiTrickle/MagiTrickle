@@ -26,6 +26,24 @@ Credentials baked into the image: web/RCI `admin:E2ETests`, Entware SSH (host po
 printed when a test fails. A scripted upstream DNS server and a list server (`helper/`, cross-compiled to arm64)
 run on the router, which keeps everything offline. A full run takes 10-12 minutes, so pass `-timeout 30m` (the default 10m is not enough).
 
+## Boards
+
+Board-specific names (the WAN interface in the kernel and in ndm) and NFQUEUE support are detected from the router at
+start-up and printed as `board: ...`. The default board is the Keenetic KN-1012; another one can be selected with
+`E2E_PRESET` and `E2E_NAND` (see `emulator.sh`).
+
+NFQUEUE is supported by the KN-1012, but it is disabled in the default emulator configuration, so `dnsProxy.mode: auto`
+falls back to the DNS proxy.
+
+The general suite pins `mode: proxy`: it feeds answers through the proxy's upstream (the scripted helper DNS).
+NFQUEUE interception has its own tests:
+
+- `dns_mode_test.go` — `auto` picks NFQUEUE where the kernel has it and the proxy otherwise; `nfqueue` refuses to
+  start without kernel support;
+- `nfqueue_test.go` (skipped where the kernel has no NFQUEUE) — answers of the router's port 53 to the LAN, over UDP
+  and TCP, from ndm's own DNS server and from a helper that takes port 53 over (`opkg dns-override`); AAAA dropping
+  and fake PTR; the queue rules coming back after ndm rewrites the tables; DNS surviving `kill -9`.
+
 ## Known flakiness
 
 The suite runs against an emulated router whose ndm daemon and QEMU user-mode network have timing of their own.

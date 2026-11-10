@@ -49,14 +49,8 @@ func (a *App) Start(ctx context.Context) (err error) {
 
 	a.setupLogging()
 
-	a.dnsMITM = dnsMITMProxy.NewDNSMITMProxy(
-		net.JoinHostPort(a.cfg().DNSProxy.Upstream.Address, strconv.Itoa(int(a.cfg().DNSProxy.Upstream.Port))),
-		a.cfg().DNSProxy.MaxIdleConns,
-		a.cfg().DNSProxy.MaxConcurrent,
-		a.cfg().DNSProxy.Timeout,
-	)
-	a.dnsMITM.RequestHook = a.dnsRequestHook
-	a.dnsMITM.ResponseHook = a.dnsResponseHook
+	// Прокси создаётся в startDNSInterception, только если перехватывает им.
+	a.dnsMITM = nil
 	defer func() {
 		if a.dnsMITM != nil {
 			_ = a.dnsMITM.Close()
@@ -78,6 +72,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 		ipt.RegisterChainPatch("filter", "FORWARD")
 		ipt.RegisterChainPatch("mangle", "PREROUTING")
+		ipt.RegisterChainPatch("mangle", "POSTROUTING")
 		ipt.RegisterChainPatch("nat", "PREROUTING")
 		ipt.RegisterChainPatch("nat", "POSTROUTING")
 	}
@@ -122,30 +117,16 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 	defer unixServer.Close()
 
-	a.startDNSListeners(newCtx, errChan)
-
-	var interfaceAddrs []netlink.Addr
-	for _, linkName := range a.cfg().Link {
-		link, err := netlink.LinkByName(linkName)
-		if err != nil {
-			return fmt.Errorf("failed to find link %s: %w", linkName, err)
-		}
-		linkAddrList, err := netlink.AddrList(link, nl.FAMILY_ALL)
-		if err != nil {
-			return fmt.Errorf("failed to list address of interface %s: %w", linkName, err)
-		}
-		interfaceAddrs = append(interfaceAddrs, linkAddrList...)
+	// Отсутствующий интерфейс из Link — ошибка запуска при любом режиме.
+	interfaceAddrs, err := linkAddrs(a.cfg().Link)
+	if err != nil {
+		return err
 	}
-
-	if !a.cfg().DNSProxy.DisableRemap53 {
-		a.dnsOverrider = a.nfHelper.PortRemap("DNSOR", 53, a.cfg().DNSProxy.Host.Port, interfaceAddrs)
-		if err := a.dnsOverrider.Enable(); err != nil {
-			return fmt.Errorf("failed to override DNS: %v", err)
-		}
-		defer func() {
-			_ = a.dnsOverrider.Disable()
-		}()
+	stopDNS, err := a.startDNSInterception(newCtx, errChan, interfaceAddrs)
+	if err != nil {
+		return err
 	}
+	defer stopDNS()
 
 	a.router = a.nfHelper.Router("ROUTING")
 	if err := a.router.Enable(); err != nil {
@@ -214,6 +195,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		stopWorkers()
 		workers.Wait()
 	}()
+	log.Info().Msg("service started")
 
 	for {
 		select {
@@ -305,4 +287,34 @@ func (a *App) setupLogging() {
 	default:
 		zerolog.SetGlobalLevel(zerolog.InfoLevel)
 	}
+}
+
+func (a *App) newDNSProxy() *dnsMITMProxy.DNSMITMProxy {
+	cfg := a.cfg().DNSProxy
+	proxy := dnsMITMProxy.NewDNSMITMProxy(
+		net.JoinHostPort(cfg.Upstream.Address, strconv.Itoa(int(cfg.Upstream.Port))),
+		cfg.MaxIdleConns,
+		cfg.MaxConcurrent,
+		cfg.Timeout,
+	)
+	proxy.RequestHook = a.dnsRequestHook
+	proxy.ResponseHook = a.dnsResponseHook
+	return proxy
+}
+
+// linkAddrs возвращает адреса интерфейсов с именами names.
+func linkAddrs(names []string) ([]netlink.Addr, error) {
+	var addrs []netlink.Addr
+	for _, name := range names {
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find link %s: %w", name, err)
+		}
+		list, err := netlink.AddrList(link, nl.FAMILY_ALL)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list address of interface %s: %w", name, err)
+		}
+		addrs = append(addrs, list...)
+	}
+	return addrs, nil
 }

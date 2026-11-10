@@ -1,0 +1,89 @@
+package magitrickle
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+
+	"magitrickle/models"
+	"magitrickle/utils/dnsNFQueue"
+
+	"github.com/rs/zerolog/log"
+	"github.com/vishvananda/netlink"
+)
+
+// startDNSInterception включает перехват по cfg.DNSProxy.Mode; в auto пробует NFQUEUE и откатывается на прокси.
+func (a *App) startDNSInterception(ctx context.Context, errChan chan error, interfaceAddrs []netlink.Addr) (stop func(), err error) {
+	cfg := a.cfg().DNSProxy
+	mode := cmp.Or(cfg.Mode, models.DNSModeAuto)
+	if mode == models.DNSModeAuto && cfg.DisableRemap53 {
+		// С disableRemap53 запросы в прокси шлёт DNS-сервер, поэтому прокси нужен.
+		mode = models.DNSModeProxy
+	}
+
+	if mode != models.DNSModeProxy {
+		stop, err := a.startDNSQueue(ctx, errChan)
+		if err == nil {
+			log.Info().Uint16("queue", cfg.NFQueue.QueueNum).Msg("intercepting DNS responses with NFQUEUE")
+			return stop, nil
+		}
+		if mode == models.DNSModeNFQueue {
+			return nil, fmt.Errorf("failed to start NFQUEUE DNS interception: %w", err)
+		}
+		log.Warn().Err(err).Msg("NFQUEUE is not available, falling back to the DNS proxy")
+	}
+
+	log.Info().Msg("intercepting DNS with the DNS proxy")
+	return a.startDNSProxy(ctx, errChan, interfaceAddrs)
+}
+
+// startDNSQueue слушает очередь NFQUEUE и направляет в неё DNS-ответы, уходящие через Link.
+func (a *App) startDNSQueue(ctx context.Context, errChan chan error) (stop func(), err error) {
+	cfg := a.cfg()
+	interceptor, err := dnsNFQueue.Open(cfg.DNSProxy.NFQueue.QueueNum, a.dnsQueueHook)
+	if err != nil {
+		return nil, err
+	}
+	// Очередь слушается раньше правил: с --queue-bypass первые ответы иначе прошли бы мимо.
+	queue := a.nfHelper.DNSQueue("DNSQ", cfg.Link, cfg.DNSProxy.NFQueue.QueueNum)
+	if err := queue.Enable(); err != nil {
+		_ = interceptor.Close()
+		return nil, fmt.Errorf("failed to add NFQUEUE rules: %w", err)
+	}
+
+	// Приём остановился — перехвата нет, Start завершается.
+	go func() {
+		select {
+		case err := <-interceptor.Err():
+			select {
+			case errChan <- err:
+			case <-ctx.Done():
+			}
+		case <-ctx.Done():
+		}
+	}()
+
+	return func() {
+		// Сначала правила, потом очередь: ни один пакет не ждёт в очереди без слушателя.
+		_ = queue.Disable()
+		_ = interceptor.Close()
+	}, nil
+}
+
+// startDNSProxy запускает прокси и, если не disableRemap53, перенаправляет в него порт 53; закрывает его Start.
+func (a *App) startDNSProxy(ctx context.Context, errChan chan error, interfaceAddrs []netlink.Addr) (stop func(), err error) {
+	a.dnsMITM = a.newDNSProxy()
+	a.startDNSListeners(ctx, errChan)
+
+	cfg := a.cfg().DNSProxy
+	if cfg.DisableRemap53 {
+		return func() {}, nil
+	}
+	a.dnsOverrider = a.nfHelper.PortRemap("DNSOR", 53, cfg.Host.Port, interfaceAddrs)
+	if err := a.dnsOverrider.Enable(); err != nil {
+		return nil, fmt.Errorf("failed to override DNS: %v", err)
+	}
+	return func() {
+		_ = a.dnsOverrider.Disable()
+	}, nil
+}

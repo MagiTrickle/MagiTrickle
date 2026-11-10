@@ -37,7 +37,7 @@ func join(s []string) string {
 // Every rule type must put the addresses of matching names, and only those, into the group's set.
 func TestRuleTypesMatching(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "types", Interface: "eth3", Enable: ptr(true), Rules: &[]Rule{
+	g := api.CreateGroup(t, Group{Name: "types", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Name: "domain", Type: "domain", Rule: "exact.rt.test", Enable: true},
 		{Name: "namespace", Type: "namespace", Rule: "ns.rt.test", Enable: true},
 		{Name: "wildcard1", Type: "wildcard", Rule: "*.wc.rt.test", Enable: true},
@@ -83,7 +83,7 @@ func TestRuleTypesMatching(t *testing.T) {
 
 func TestSubnetRules(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "subnets", Interface: "eth3", Enable: ptr(true), Rules: &[]Rule{
+	g := api.CreateGroup(t, Group{Name: "subnets", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Name: "cidr", Type: "subnet", Rule: "198.51.100.0/24", Enable: true},
 		{Name: "single", Type: "subnet", Rule: "192.0.2.5", Enable: true},
 		{Name: "off", Type: "subnet", Rule: "192.0.2.77", Enable: false},
@@ -111,7 +111,7 @@ func TestSubnetRules(t *testing.T) {
 
 func TestInvalidSubnetRulesAreIgnored(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "bad", Interface: "eth3", Enable: ptr(true), Rules: &[]Rule{
+	g := api.CreateGroup(t, Group{Name: "bad", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Name: "junk", Type: "subnet", Rule: "not-an-ip", Enable: true},
 		{Name: "v6-as-v4", Type: "subnet", Rule: "2001:db8::1", Enable: true},
 		{Name: "good", Type: "subnet", Rule: "192.0.2.9", Enable: true},
@@ -127,7 +127,7 @@ func TestInvalidSubnetRulesAreIgnored(t *testing.T) {
 
 func TestRegexRuleWithBrokenPatternDoesNotCrash(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "badre", Interface: "eth3", Enable: ptr(true), Rules: &[]Rule{
+	g := api.CreateGroup(t, Group{Name: "badre", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Name: "broken", Type: "regex", Rule: `([unclosed`, Enable: true},
 		{Name: "ok", Type: "domain", Rule: "ok.rt.test", Enable: true},
 	}})
@@ -146,7 +146,7 @@ func TestRegexRuleWithBrokenPatternDoesNotCrash(t *testing.T) {
 func TestSameNameInTwoGroups(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	rules := &[]Rule{{Name: "r", Type: "namespace", Rule: "both.rt.test", Enable: true}}
-	g1 := api.CreateGroup(t, Group{Name: "one", Interface: "eth3", Enable: ptr(true), Rules: rules})
+	g1 := api.CreateGroup(t, Group{Name: "one", Interface: wan, Enable: ptr(true), Rules: rules})
 	g2 := api.CreateGroup(t, Group{Name: "two", Interface: "br0", Enable: ptr(true), Rules: rules})
 	SetZone(t, ZoneRecord{Name: "www.both.rt.test", Type: "A", Value: "203.0.113.30"})
 	query(t, "www.both.rt.test", "A")
@@ -156,7 +156,7 @@ func TestSameNameInTwoGroups(t *testing.T) {
 
 func TestDisabledGroupGetsNothing(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "off", Interface: "eth3", Enable: ptr(false), Rules: &[]Rule{
+	g := api.CreateGroup(t, Group{Name: "off", Interface: wan, Enable: ptr(false), Rules: &[]Rule{
 		{Name: "r", Type: "namespace", Rule: "off.rt.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "www.off.rt.test", Type: "A", Value: "203.0.113.31"})
 	query(t, "www.off.rt.test", "A")

@@ -87,7 +87,7 @@ func TestLogLevels(t *testing.T) {
 			cfg := DaemonConfig{ShowAll: true}.YAML()
 			cfg = strings.Replace(cfg, "logLevel: debug", "logLevel: "+tc.level, 1)
 			d := StartDaemonRaw(t, cfg)
-			api.CreateGroup(t, Group{Name: "lvl", Interface: "eth3", Enable: ptr(true),
+			api.CreateGroup(t, Group{Name: "lvl", Interface: wan, Enable: ptr(true),
 				Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "lvl.test", Enable: true}}})
 			query(t, "lvl.test", "A")
 			time.Sleep(time.Second)
@@ -115,7 +115,7 @@ func TestLogLevels(t *testing.T) {
 
 func TestDNSOverTCPKeepsConnectionOpen(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "tcpk", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "tcpk", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "r", Type: "namespace", Rule: "tcpk.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "a.tcpk.test", Type: "A", Value: "203.0.113.91"},
@@ -163,8 +163,8 @@ func TestDNSOverTCPKeepsConnectionOpen(t *testing.T) {
 
 func TestGroupPutValidation(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "v", Interface: "eth3", Enable: ptr(true)})
-	other := api.CreateGroup(t, Group{Name: "o", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "v", Interface: wan, Enable: ptr(true)})
+	other := api.CreateGroup(t, Group{Name: "o", Interface: wan, Enable: ptr(true)})
 
 	// Body id must match the path id.
 	bad := g
@@ -206,8 +206,8 @@ func TestSubscriptionPutValidation(t *testing.T) {
 	// Duplicate subscription and rule ids are re-rolled instead of being stored.
 	rules := []SubRule{{ID: "11111111", Rule: "a.test", Type: "namespace", Enable: true}, {ID: "11111111", Rule: "b.test", Type: "namespace", Enable: true}}
 	api.OK(t, "PUT", "/subscriptions", map[string]any{"subscriptions": []Subscription{
-		{ID: "22222222", Name: "one", Interface: "eth3", URL: listURL + "x", Rules: &rules},
-		{ID: "22222222", Name: "two", Interface: "eth3", URL: listURL + "y"},
+		{ID: "22222222", Name: "one", Interface: wan, URL: listURL + "x", Rules: &rules},
+		{ID: "22222222", Name: "two", Interface: wan, URL: listURL + "y"},
 	}}, nil)
 	subs := api.Subscriptions(t)
 	if len(subs) != 2 || subs[0].ID == subs[1].ID {
@@ -226,14 +226,14 @@ func TestSubscriptionPutValidation(t *testing.T) {
 		}
 	}
 	// Creating a subscription with an already used id conflicts.
-	c := api.Status(t, "POST", "/subscriptions", Subscription{ID: subs[0].ID, Name: "dup", Interface: "eth3", URL: listURL + "d"})
+	c := api.Status(t, "POST", "/subscriptions", Subscription{ID: subs[0].ID, Name: "dup", Interface: wan, URL: listURL + "d"})
 	t.Logf("POST subscription with existing id = %d", c)
 }
 
 func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "same.txt", "one.example.org\ntwo.example.org\n")
-	sub := createSub(t, Subscription{Name: "same", Interface: "eth3", Enable: ptr(true), URL: url})
+	sub := createSub(t, Subscription{Name: "same", Interface: wan, Enable: ptr(true), URL: url})
 	var first, second struct {
 		Rules      []SubRule
 		LastUpdate uint32
@@ -260,7 +260,7 @@ func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
 // Removing rules removes their addresses from the sets (both families).
 func TestSubnetRemovalShrinksSets(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "shrink", Interface: "eth3", Enable: ptr(true), Rules: &[]Rule{
+	g := api.CreateGroup(t, Group{Name: "shrink", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Name: "a", Type: "subnet", Rule: "192.0.2.21", Enable: true},
 		{Name: "b", Type: "subnet", Rule: "192.0.2.22", Enable: true},
 		{Name: "c", Type: "subnet6", Rule: "2001:db8:9::1", Enable: true},
@@ -294,7 +294,7 @@ func TestPIDFileWithGarbageIsReplaced(t *testing.T) {
 // Cached DNS data is dropped after its TTL, so a name that now resolves elsewhere is routed to the new address only.
 func TestCacheExpiryAndReResolve(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, AdditionalTTL: "5s"})
-	g := api.CreateGroup(t, Group{Name: "exp", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "exp", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "r", Type: "namespace", Rule: "cache.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "www.cache.test", Type: "CNAME", Value: "old.cdn.test", TTL: 2},
