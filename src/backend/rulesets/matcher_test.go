@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"magitrickle/models"
+	"magitrickle/utils/intID"
 )
 
 // TestMatcherAgreesWithRule сверяет индекс с построчной проверкой
@@ -32,7 +33,7 @@ func TestMatcherAgreesWithRule(t *testing.T) {
 
 	for _, r := range rules {
 		var m Matcher
-		m.add(r.ruleType, r.rule)
+		m.add(intID.ID{}, r.ruleType, r.rule)
 		rule := &models.Rule{Type: r.ruleType, Rule: r.rule, Enable: true}
 		for _, name := range names {
 			if got, want := m.Match(name), rule.IsMatch(name); got != want {
@@ -44,15 +45,50 @@ func TestMatcherAgreesWithRule(t *testing.T) {
 
 func TestMatcherIndexesSimpleWildcards(t *testing.T) {
 	var m Matcher
-	m.add(models.RuleTypeWildcard, "*.cdn.net")
-	m.add(models.RuleTypeWildcard, "*")
-	m.add(models.RuleTypeWildcard, "api?.service.io")
-	m.add(models.RuleTypeWildcard, "*.a*.io")
+	m.add(intID.ID{}, models.RuleTypeWildcard, "*.cdn.net")
+	m.add(intID.ID{}, models.RuleTypeWildcard, "*")
+	m.add(intID.ID{}, models.RuleTypeWildcard, "api?.service.io")
+	m.add(intID.ID{}, models.RuleTypeWildcard, "*.a*.io")
 
 	if len(m.suffixes) != 2 || len(m.patterns) != 2 {
 		t.Fatalf("suffixes = %v, patterns = %d; want 2 and 2", m.suffixes, len(m.patterns))
 	}
 	if !m.Match("anything") {
 		t.Error(`"*" does not match everything`)
+	}
+}
+
+func TestMatcherFindReportsMostSpecificRule(t *testing.T) {
+	var m Matcher
+	m.add(intID.ID{1}, models.RuleTypeNamespace, "google.com")
+	m.add(intID.ID{2}, models.RuleTypeNamespace, "mail.google.com")
+	m.add(intID.ID{3}, models.RuleTypeWildcard, "*google.com")
+	m.add(intID.ID{4}, models.RuleTypeDomain, "exact.google.com")
+	m.add(intID.ID{5}, models.RuleTypeRegEx, `^ads\d+\.net$`)
+	m.add(intID.ID{6}, models.RuleTypeNamespace, "google.com")
+
+	for name, want := range map[string]MatchedRule{
+		"google.com":        {intID.ID{1}, models.RuleTypeNamespace, "google.com"},
+		"x.mail.google.com": {intID.ID{2}, models.RuleTypeNamespace, "mail.google.com"},
+		"notagoogle.com":    {intID.ID{3}, models.RuleTypeWildcard, "*google.com"},
+		"exact.google.com":  {intID.ID{4}, models.RuleTypeDomain, "exact.google.com"},
+		"ads42.net":         {intID.ID{5}, models.RuleTypeRegEx, `^ads\d+\.net$`},
+	} {
+		got, ok := m.Find(name)
+		if !ok || got != want {
+			t.Errorf("Find(%q) = %v, %v; want %v", name, got, ok, want)
+		}
+	}
+	if _, ok := m.Find("example.org"); ok {
+		t.Error("Find matched an unrelated name")
+	}
+}
+
+func TestMatcherEqualIgnoresRuleIDs(t *testing.T) {
+	var a, b Matcher
+	a.add(intID.ID{1}, models.RuleTypeDomain, "example.com")
+	b.add(intID.ID{2}, models.RuleTypeDomain, "example.com")
+	if !a.Equal(&b) {
+		t.Fatal("rule IDs must not make matchers different")
 	}
 }

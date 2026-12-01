@@ -14,6 +14,7 @@ import (
 	"magitrickle/models"
 	"magitrickle/routing"
 	"magitrickle/rulesets"
+	"magitrickle/utils/dnsJournal"
 	"magitrickle/utils/dnsMITMProxy"
 	"magitrickle/utils/intID"
 	"magitrickle/utils/netfilterTools"
@@ -67,12 +68,16 @@ type App struct {
 	router       *netfilterTools.Router
 	recordsCache *recordsCache.Records
 	dnsOverrider *netfilterTools.PortRemap
+
+	// dnsJournal живёт дольше одного Start: страница журнала не должна
+	// терять записи при перезапуске ядра.
+	dnsJournal *dnsJournal.Journal
 }
 
 // New создаёт новый экземпляр App. Если конфиг существует, но не читается, не разбирается или имеет неподдерживаемую
 // версию, возвращается ошибка: запуск с настройками по умолчанию затёр бы пользовательский конфиг при первом сохранении.
 func New() (*App, error) {
-	a := &App{}
+	a := &App{dnsJournal: dnsJournal.New(0, constant.DNSJournalMaxSubscribers)}
 	defaults := constant.DefaultAppConfig
 	a.config.Store(&defaults)
 	if err := a.LoadConfig(); err != nil {
@@ -93,6 +98,11 @@ func (a *App) cfg() *models.AppConfig {
 	}
 	defaults := constant.DefaultAppConfig
 	return &defaults
+}
+
+// DNSJournal возвращает журнал DNS-ответов; nil, если App создан не через New.
+func (a *App) DNSJournal() *dnsJournal.Journal {
+	return a.dnsJournal
 }
 
 // Groups возвращает пользовательские группы в порядке их применения.

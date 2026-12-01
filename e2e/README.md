@@ -3,7 +3,7 @@
 The suite installs the real `.ipk` (entware `aarch64-3.10_kn`) into KeeneticOS running under
 [router-emulator](https://github.com/stavultras/router-emulator) and drives it over SSH, the Keenetic RCI
 and MagiTrickle's own API. It covers the package/init script, DNS -> ipset -> iptables/ip rule plumbing,
-every rule type, subscriptions, auth, persistence, and the `ndm/netfilter.d` hook (triggered both by running
+every rule type, subscriptions, the DNS journal stream, auth, persistence, and the `ndm/netfilter.d` hook (triggered both by running
 the script and by switching interfaces through RCI so that ndm calls it for real).
 
 ## Prerequisites

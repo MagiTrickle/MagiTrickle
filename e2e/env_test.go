@@ -324,6 +324,7 @@ type DaemonConfig struct {
 	Groups         string // raw YAML list items (already indented under "groups:")
 	Subscriptions  string
 	LogLevel       string
+	JournalSize    *int // app.dnsJournal.size; nil leaves the key out (the default applies)
 }
 
 func (c DaemonConfig) YAML() string {
@@ -341,6 +342,10 @@ func (c DaemonConfig) YAML() string {
 	}
 	if c.Mode == "" {
 		c.Mode = "proxy"
+	}
+	journal := ""
+	if c.JournalSize != nil {
+		journal = fmt.Sprintf("  dnsJournal:\n    size: %d\n", *c.JournalSize)
 	}
 	host, port, _ := strings.Cut(c.Upstream, ":")
 	var links strings.Builder
@@ -383,7 +388,7 @@ app:
     maxIdleConns: 10
     maxConcurrent: 100
     timeout: 5s
-  netfilter:
+%s  netfilter:
     iptables:
       chainPrefix: MT_
     ipset:
@@ -397,7 +402,7 @@ app:
   logLevel: %s
 groups: %s
 subscriptions: %s
-`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
+`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, journal, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
 		links.String(), c.ShowAll, c.LogLevel, groups, subs)
 }
 

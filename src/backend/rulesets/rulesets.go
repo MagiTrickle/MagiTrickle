@@ -21,8 +21,10 @@ type RuleSet struct {
 	ID        intID.ID
 	Name      string
 	Interface string
-	Domains   *Matcher       // все правила, кроме подсетей
-	Subnets   []netip.Prefix // правила subnet и subnet6
+	// Subscription — набор собран из подписки, а не из группы.
+	Subscription bool
+	Domains      *Matcher       // все правила, кроме подсетей
+	Subnets      []netip.Prefix // правила subnet и subnet6
 
 	// hosts — одиночные адреса из Subnets: они бессрочны, и временная
 	// запись из DNS не должна их вытеснять.
@@ -65,7 +67,18 @@ func sameSubnets(a, b []netip.Prefix) bool {
 	return slices.Equal(a, b)
 }
 
-func (rs *RuleSet) add(ruleType, rule string) {
+// Find возвращает первое из имён, подпавшее под доменные правила, и
+// сработавшее правило.
+func (rs RuleSet) Find(names []string) (name string, rule MatchedRule, ok bool) {
+	for _, name := range names {
+		if rule, ok := rs.Domains.Find(name); ok {
+			return name, rule, true
+		}
+	}
+	return "", MatchedRule{}, false
+}
+
+func (rs *RuleSet) add(id intID.ID, ruleType, rule string) {
 	switch ruleType {
 	case models.RuleTypeSubnet:
 		if prefix, ok := parsePrefix(rule); ok && prefix.Addr().Is4() {
@@ -76,7 +89,7 @@ func (rs *RuleSet) add(ruleType, rule string) {
 			rs.addSubnet(prefix)
 		}
 	default:
-		rs.Domains.add(ruleType, rule)
+		rs.Domains.add(id, ruleType, rule)
 	}
 }
 
@@ -191,10 +204,10 @@ func FromSubscription(sub *models.Subscription) (rs RuleSet, ok bool) {
 		return RuleSet{}, false
 	}
 
-	rs = RuleSet{ID: sub.ID, Name: sub.Name, Interface: sub.Interface, Domains: new(Matcher)}
+	rs = RuleSet{ID: sub.ID, Name: sub.Name, Interface: sub.Interface, Subscription: true, Domains: new(Matcher)}
 	for _, rule := range sub.Rules {
 		if rule.Enable {
-			rs.add(rule.Type, rule.Rule)
+			rs.add(rule.ID, rule.Type, rule.Rule)
 		}
 	}
 	return rs, true
@@ -210,7 +223,7 @@ func FromGroup(group *models.Group) (rs RuleSet, ok bool) {
 	rs = RuleSet{ID: group.ID, Name: group.Name, Interface: group.Interface, Domains: new(Matcher)}
 	for _, rule := range group.Rules {
 		if rule.Enable {
-			rs.add(rule.Type, rule.Rule)
+			rs.add(rule.ID, rule.Type, rule.Rule)
 		}
 	}
 	return rs, true

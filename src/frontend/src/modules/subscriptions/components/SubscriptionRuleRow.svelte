@@ -80,6 +80,26 @@
     border-radius: inherit;
   }
 
+  .subscription-rule[data-focused="true"] .subscription-rule-row {
+    animation: rule-focus 2.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes rule-focus {
+    0%,
+    100% {
+      background-color: transparent;
+      box-shadow: inset 0 0 0 0 transparent;
+    }
+    18% {
+      background-color: color-mix(in oklab, var(--yellow) 15%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--yellow) 66%, transparent);
+    }
+    78% {
+      background-color: color-mix(in oklab, var(--yellow) 7%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--yellow) 48%, transparent);
+    }
+  }
+
   .subscription-rule-number {
     display: flex;
     align-items: center;

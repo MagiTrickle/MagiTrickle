@@ -138,6 +138,9 @@ export class SubscriptionsStore {
   );
 
   renderSubscriptionsLimit = $state(1);
+  focusRequest = $state<{ subscriptionId: string; ruleId: string; nonce: number } | null>(null);
+  focusedRuleId = $state<string | null>(null);
+  #focusedRuleTimer: number | null = null;
   renderSubscriptionsTimeout: number | null = null;
 
   #forcedSubscriptionIds = new Set<string>();
@@ -232,6 +235,11 @@ export class SubscriptionsStore {
           clearTimeout(this.renderSubscriptionsTimeout);
           this.renderSubscriptionsTimeout = null;
         }
+
+        if (this.#focusedRuleTimer) {
+          clearTimeout(this.#focusedRuleTimer);
+          this.#focusedRuleTimer = null;
+        }
       };
     });
   }
@@ -271,6 +279,21 @@ export class SubscriptionsStore {
     }
   };
 
+  /**
+   * Reloads subscriptions from the server, e.g. after a background auto-update brought new rules. Unsaved
+   * edits are never thrown away: returns false and keeps the data as is when there are any.
+   */
+  refresh = async () => {
+    if (this.tracker.isDirty) return false;
+    const fetched =
+      (await fetcher.get<{ subscriptions: Subscription[] }>("/subscriptions"))?.subscriptions ?? [];
+    // The user may have started editing while the request was in flight.
+    if (this.tracker.isDirty) return false;
+    this.tracker = new ChangeTracker(fetched);
+    this.dataRevision += 1;
+    return true;
+  };
+
   handleSaveShortcut = (event: KeyboardEvent) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
       if (this.canSave) {
@@ -305,6 +328,48 @@ export class SubscriptionsStore {
     forced.add(ruleId);
     this.#forcedSearchKey = this.normalizedSearch;
   }
+
+  hasRule = (subscriptionId: string, ruleId: string) =>
+    this.data.some(
+      (subscription) =>
+        subscription.id === subscriptionId && subscription.rules.some((rule) => rule.id === ruleId),
+    );
+
+  /** Opens the subscription, turns to the rule's page, scrolls to it and highlights it for a moment. */
+  focusRule = (subscriptionId: string, ruleId: string, durationMs = 2200) => {
+    const index = this.data.findIndex((subscription) => subscription.id === subscriptionId);
+    if (index < 0) return false;
+
+    if (this.searchActive) {
+      this.forceVisibleRule(subscriptionId, ruleId);
+      this.performSearch();
+    }
+    this.renderSubscriptionsLimit = Math.max(this.renderSubscriptionsLimit, index + 1);
+    this.open_state[subscriptionId] = true;
+    this.focusRequest = { subscriptionId, ruleId, nonce: (this.focusRequest?.nonce ?? 0) + 1 };
+
+    if (this.#focusedRuleTimer) {
+      clearTimeout(this.#focusedRuleTimer);
+      this.#focusedRuleTimer = null;
+    }
+    this.focusedRuleId = null;
+    if (typeof window === "undefined") {
+      this.focusedRuleId = ruleId;
+      return true;
+    }
+    requestAnimationFrame(() => {
+      this.focusedRuleId = ruleId;
+      this.#focusedRuleTimer = window.setTimeout(() => {
+        this.#focusedRuleTimer = null;
+        if (this.focusedRuleId === ruleId) this.focusedRuleId = null;
+      }, durationMs);
+    });
+    return true;
+  };
+
+  consumeFocusRequest = (nonce: number) => {
+    if (this.focusRequest?.nonce === nonce) this.focusRequest = null;
+  };
 
   removeForcedGroup(groupId: string) {
     this.#forcedSubscriptionIds.delete(groupId);
