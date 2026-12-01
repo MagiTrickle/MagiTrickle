@@ -8,6 +8,8 @@ import (
 
 var DefaultAppConfig = models.AppConfig{
 	DNSProxy: models.AppConfigDNSProxy{
+		Mode:            models.DNSModeAuto,
+		NFQueue:         models.AppConfigDNSProxyNFQueue{QueueNum: 3553},
 		Host:            models.AppConfigDNSProxyServer{Address: "[::]", Port: 3553},
 		Upstream:        models.AppConfigDNSProxyServer{Address: "127.0.0.1", Port: 53},
 		DisableRemap53:  false,

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,6 +25,58 @@ const (
 	upstreamAddr  = "127.0.0.1:5454"
 	subscribePort = "8099"
 )
+
+// Facts about the emulated board the tests depend on (see detectBoard).
+var (
+	// wan is the kernel name of the WAN interface (eth3 on KN-1012), wanRCI its Keenetic name (GigabitEthernet1).
+	wan, wanRCI string
+	// nfqueueSupported: the kernel has NFQUEUE (disabled in the default emulator configuration), so mode auto picks it.
+	nfqueueSupported bool
+)
+
+// slirpWANAddr is the address QEMU's user-mode network gives the WAN.
+const slirpWANAddr = "10.0.2.15"
+
+// detectBoard finds the WAN by the address slirp hands out, both in the kernel and in ndm. The WAN gets it by DHCP,
+// so this waits for it.
+func detectBoard() error {
+	deadline := time.Now().Add(90 * time.Second)
+	for wan == "" || wanRCI == "" {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("no interface with %s: kernel %q, ndm %q", slirpWANAddr, wan, wanRCI)
+		}
+		if out, err := rt.Run("ip -o -4 addr show"); err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				f := strings.Fields(line)
+				if len(f) > 3 && strings.HasPrefix(f[3], slirpWANAddr+"/") {
+					wan = f[1]
+				}
+			}
+		}
+		if data, err := rci.Do("GET", "/rci/show/interface", nil); err == nil {
+			var ifaces map[string]struct {
+				Address string `json:"address"`
+			}
+			if json.Unmarshal(data, &ifaces) == nil {
+				for name, i := range ifaces {
+					if i.Address == slirpWANAddr {
+						wanRCI = name
+					}
+				}
+			}
+		}
+		if wan == "" || wanRCI == "" {
+			time.Sleep(2 * time.Second)
+		}
+	}
+	targets, err := rt.Run("cat /proc/net/ip_tables_targets")
+	if err != nil {
+		return err
+	}
+	nfqueueSupported = strings.Contains(targets, "NFQUEUE")
+	fmt.Fprintf(os.Stderr, "board: WAN %s (%s), NFQUEUE %v\n", wan, wanRCI, nfqueueSupported)
+	return nil
+}
 
 var (
 	rt  *Router
@@ -77,6 +130,10 @@ func run(m *testing.M) int {
 
 	if err := provision(ipk, helper); err != nil {
 		fmt.Fprintln(os.Stderr, "provision:", err)
+		return 1
+	}
+	if err := detectBoard(); err != nil {
+		fmt.Fprintln(os.Stderr, "board:", err)
 		return 1
 	}
 	code := m.Run()
@@ -251,6 +308,9 @@ func waitNDMSettled(timeout time.Duration) error {
 
 // DaemonConfig is rendered into config.yaml. Zero values pick test-friendly defaults.
 type DaemonConfig struct {
+	// Mode is dnsProxy.mode. It defaults to "proxy": the suite feeds answers through the proxy's upstream (the
+	// scripted helper DNS), which mode nfqueue does not use. The NFQUEUE path has its own tests (nfqueue_test.go).
+	Mode           string
 	DisableRemap53 bool
 	DisableIPv4    bool
 	DisableIPv6    bool
@@ -278,6 +338,9 @@ func (c DaemonConfig) YAML() string {
 	}
 	if c.LogLevel == "" {
 		c.LogLevel = "debug"
+	}
+	if c.Mode == "" {
+		c.Mode = "proxy"
 	}
 	host, port, _ := strings.Cut(c.Upstream, ":")
 	var links strings.Builder
@@ -307,6 +370,7 @@ app:
       port: 8080
     skin: default
   dnsProxy:
+    mode: %s
     host:
       address: "[::]"
       port: 3553
@@ -333,7 +397,7 @@ app:
   logLevel: %s
 groups: %s
 subscriptions: %s
-`, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
+`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
 		links.String(), c.ShowAll, c.LogLevel, groups, subs)
 }
 
@@ -399,7 +463,28 @@ func spawnDaemonWith(t testing.TB, envArgs string) *Daemon {
 		code, _, err := api.Do("GET", "/groups", nil)
 		return err == nil && (code == 200 || code == 401) // 401: auth enabled
 	})
+	// The API answers before DNS interception and routing are up; a change made in between would be accepted
+	// without touching iptables and applied only when routing starts. The line is logged at info level.
+	cfg, _ := rt.Run("cat " + configPath) // may be missing: the daemon then starts with defaults
+	if logsInfo(cfg) {
+		d.WaitLog(`service started`, 20*time.Second)
+	}
 	return d
+}
+
+var logLevelRe = regexp.MustCompile(`(?m)^\s*logLevel:\s*(\S*)`)
+
+// logsInfo reports whether a daemon with config cfg logs at info level (an unknown or absent level means info).
+func logsInfo(cfg string) bool {
+	m := logLevelRe.FindStringSubmatch(cfg)
+	if m == nil {
+		return true
+	}
+	switch m[1] {
+	case "warn", "error", "fatal", "panic", "disabled":
+		return false
+	}
+	return true
 }
 
 var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)

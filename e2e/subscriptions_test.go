@@ -40,7 +40,7 @@ func TestSubscriptionSyncParsesAndRoutes(t *testing.T) {
 		"other.example.org, comma.example.org",
 	}, "\n"))
 
-	sub := createSub(t, Subscription{Name: "list", Interface: "eth3", Enable: ptr(true), URL: url})
+	sub := createSub(t, Subscription{Name: "list", Interface: wan, Enable: ptr(true), URL: url})
 	if len(sub.ID) != 8 || sub.URL != url {
 		t.Fatalf("created: %+v", sub)
 	}
@@ -95,7 +95,7 @@ func TestSubscriptionSyncParsesAndRoutes(t *testing.T) {
 func TestSubscriptionResyncKeepsRuleIDsAndDisabledState(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "list2.txt", "keep.example.org\ndrop.example.org\n")
-	sub := createSub(t, Subscription{Name: "resync", Interface: "eth3", Enable: ptr(true), URL: url})
+	sub := createSub(t, Subscription{Name: "resync", Interface: wan, Enable: ptr(true), URL: url})
 
 	var first struct{ Rules []SubRule }
 	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil, &first)
@@ -143,20 +143,20 @@ func TestSubscriptionSyncErrors(t *testing.T) {
 	if c := api.Status(t, "POST", "/subscriptions/zz/sync", nil); c != 400 {
 		t.Errorf("bad id = %d", c)
 	}
-	sub := createSub(t, Subscription{Name: "dead", Interface: "eth3", Enable: ptr(true), URL: listURL + "missing.txt"})
+	sub := createSub(t, Subscription{Name: "dead", Interface: wan, Enable: ptr(true), URL: listURL + "missing.txt"})
 	if c := api.Status(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil); c != 502 {
 		t.Errorf("404 upstream = %d, want 502", c)
 	}
-	sub2 := createSub(t, Subscription{Name: "unreachable", Interface: "eth3", Enable: ptr(true), URL: "http://127.0.0.1:1/x"})
+	sub2 := createSub(t, Subscription{Name: "unreachable", Interface: wan, Enable: ptr(true), URL: "http://127.0.0.1:1/x"})
 	if c := api.Status(t, "POST", "/subscriptions/"+sub2.ID+"/sync", nil); c != 502 {
 		t.Errorf("connection refused = %d, want 502", c)
 	}
-	if c := api.Status(t, "POST", "/subscriptions", Subscription{Name: "nourl", Interface: "eth3"}); c != 400 {
+	if c := api.Status(t, "POST", "/subscriptions", Subscription{Name: "nourl", Interface: wan}); c != 400 {
 		t.Errorf("subscription without url = %d", c)
 	}
 	// Failed syncs must not wipe previously fetched rules.
 	url := publishList(t, "list3.txt", "stay.example.org\n")
-	sub3 := createSub(t, Subscription{Name: "stay", Interface: "eth3", Enable: ptr(true), URL: url})
+	sub3 := createSub(t, Subscription{Name: "stay", Interface: wan, Enable: ptr(true), URL: url})
 	api.OK(t, "POST", "/subscriptions/"+sub3.ID+"/sync", nil, nil)
 	rt.MustRun(t, "rm /opt/tmp/www/list3.txt")
 	if c := api.Status(t, "POST", "/subscriptions/"+sub3.ID+"/sync", nil); c != 502 {
@@ -173,7 +173,7 @@ func TestSubscriptionSyncWithURLOverride(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	a := publishList(t, "a.txt", "a.example.org\n")
 	b := publishList(t, "b.txt", "b.example.org\n")
-	sub := createSub(t, Subscription{Name: "override", Interface: "eth3", Enable: ptr(true), URL: a})
+	sub := createSub(t, Subscription{Name: "override", Interface: wan, Enable: ptr(true), URL: a})
 	var res struct {
 		Rules []SubRule
 		URL   string
@@ -232,7 +232,7 @@ func TestSubscriptionAutoUpdateOnStartup(t *testing.T) {
 	url := publishList(t, "auto.txt", "auto.example.org\n")
 	cfg := DaemonConfig{ShowAll: true, Subscriptions: fmt.Sprintf(`  - id: 0a0b0c0d
     name: auto
-    interface: eth3
+    interface: `+wan+`
     enable: true
     url: %s
     interval: 3600
@@ -264,7 +264,7 @@ func TestSubscriptionWithoutIntervalIsNeverAutoUpdated(t *testing.T) {
 	url := publishList(t, "manual.txt", "manual.example.org\n")
 	StartDaemon(t, DaemonConfig{ShowAll: true, Subscriptions: fmt.Sprintf(`  - id: 0a0b0c0e
     name: manual
-    interface: eth3
+    interface: `+wan+`
     enable: true
     url: %s
     interval: 0
@@ -283,7 +283,7 @@ func TestSubscriptionWithoutIntervalIsNeverAutoUpdated(t *testing.T) {
 func TestSubscriptionPersistsAcrossRestart(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "persist.txt", "persist.example.org\n198.51.100.0/24\n")
-	sub := createSub(t, Subscription{Name: "persist", Interface: "eth3", Enable: ptr(true), URL: url, Interval: ptr(uint32(3600))})
+	sub := createSub(t, Subscription{Name: "persist", Interface: wan, Enable: ptr(true), URL: url, Interval: ptr(uint32(3600))})
 	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil, nil) // saves the config by default
 
 	Restart(t)
@@ -300,7 +300,7 @@ func TestSubscriptionPersistsAcrossRestart(t *testing.T) {
 func TestSubscriptionDeleteAndDisable(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "del.txt", "198.51.100.0/24\n")
-	sub := createSub(t, Subscription{Name: "del", Interface: "eth3", Enable: ptr(true), URL: url})
+	sub := createSub(t, Subscription{Name: "del", Interface: wan, Enable: ptr(true), URL: url})
 	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil, nil)
 	waitMembers(t, subSet(sub.ID, false), "198.51.100.0/24")
 

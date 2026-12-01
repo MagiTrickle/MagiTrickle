@@ -75,7 +75,7 @@ func TestHTTPAuth(t *testing.T) {
 	if code, _ := rawDo(t, "GET", "/groups", tok.Token, nil); code != 200 {
 		t.Errorf("valid token: %d", code)
 	}
-	if code, _ := rawDo(t, "POST", "/groups", tok.Token, Group{Name: "authed", Interface: "eth3"}); code != 200 {
+	if code, _ := rawDo(t, "POST", "/groups", tok.Token, Group{Name: "authed", Interface: wan}); code != 200 {
 		t.Errorf("valid token POST: %d", code)
 	}
 	// Tampered signature is rejected.

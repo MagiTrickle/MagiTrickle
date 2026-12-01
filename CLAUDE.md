@@ -54,7 +54,8 @@ The root package (`src/backend/*.go`) contains the `App` struct — the central 
 - **`app.go`** — `App` struct and CRUD methods for groups and subscriptions; every change ends in `commitLocked`, which rebuilds rule sets and applies them to routing (rolling the model back if the change itself failed to apply). Published `models.Group` and `models.Subscription` values are immutable — changes replace them (`Clone`); `UpdateGroup(id, fn)` runs `fn` under the state lock so concurrent edits are not lost. `SaveConfig` refuses to write until `LoadConfig` has succeeded, so a config that failed to load is never overwritten
 - **`config.go`** — `LoadConfig`/`SaveConfig`: `Start` refuses to run until a load has succeeded; load reads YAML directly into `models.Group`/`models.Subscription`, repairs hand-edit leftovers (nil entries, missing/duplicate rule IDs), validates everything (including kernel-name prefix lengths) and only then swaps settings, groups and subscriptions together; settings live in an `atomic.Pointer` snapshot (`a.cfg()`). Save marshals live data under `stateMu.RLock()`
 - **`start.go`** — `App.Start()`: wires up DNS MITM proxy, iptables helper, `netfilterTools.Router`, `routing.Table`, HTTP/Unix API servers, and the netlink watcher. The main loop only reads netlink events: they are queued per interface (`interfaceEvents`, latest event wins) and passed to the Router in a separate goroutine, and routing retries run in another one (`retryLoop`: every minute and after events, with a 2s pause that merges a burst into one retry), so waiting for the Router never stops event reading
-- **`dns.go`** — DNS request/response hooks; resolved addresses go to the cache and then to `routing.Table.AddAddresses`
+- **`dns.go`** — DNS hooks for both interception modes; resolved addresses go to the cache and then to `routing.Table.AddAddresses`
+- **`dns_interception.go`** — picks the DNS interception mode (`dnsProxy.mode`: `auto`, `nfqueue`, `proxy`) and starts it
 - **`subscriptions.go`** — subscription fetching and auto-update scheduling. `subscriptionSyncMu` only serializes syncs and is held during the download instead of `stateMu`, so edits don't wait for a slow source. A download is applied only if the subscription's URL and rule objects are still the same (`sameFetchInput`); otherwise it is dropped — auto-update retries on the next tick, a manual sync returns `ErrSubscriptionChanged` (409)
 
 Key sub-packages:
@@ -68,7 +69,8 @@ Key sub-packages:
 | `subscriptions/` | Fetches, parses, and validates external domain lists |
 | `rulesets/` | Domain layer: turns subscriptions and groups into `RuleSet` snapshots (only enabled rules; domain rules indexed in `Matcher`, subnets parsed into `Subnets`); `Build` decides which are active and their order, `Builder` caches rule sets per (immutable) model pointer. Knows nothing about netfilter |
 | `routing/` | Glue: `Table` maps rule sets to routes, fills ipsets from the DNS cache, routes DNS answers. The only package that knows both sides. A route whose fill failed does not replace the live one. `Apply` fails only for rule sets changed since the previous call (`ApplyError.Fatal` for routing as a whole); still-broken unchanged ones are logged and retried by `App` every minute and on netlink events, so they don't block unrelated edits |
-| `utils/dnsMITMProxy/` | UDP/TCP DNS proxy with request/response hooks |
+| `utils/dnsMITMProxy/` | UDP/TCP DNS proxy with request/response hooks (mode `proxy`) |
+| `utils/dnsNFQueue/` | Reads DNS answers from an NFQUEUE, rewrites UDP ones (lengths and checksums recomputed) (mode `nfqueue`) |
 | `utils/netfilterTools/` | iptables chain management, ipset CRUD, port remap (53→3553); `Router` — ordered set of routes (ipset → interface) changed in two phases. Knows nothing about groups. Host entries are written with CIDR 0 (the kernel reports them as /32 or /128) |
 | `utils/recordsCache/` | In-memory DNS A/AAAA/CNAME cache with TTL cleanup |
 | `utils/intID/` | 4-byte ID type used for groups and rules |
@@ -76,11 +78,17 @@ Key sub-packages:
 
 ### DNS flow
 
-1. iptables `nat PREROUTING` redirects port 53 → 3553 (configurable, can be disabled)
-2. `dnsMITMProxy` forwards queries to upstream (default `127.0.0.1:53`) and intercepts responses
-3. `dnsResponseHook` calls `handleMessage`, which processes A/AAAA/CNAME records
-4. Matching IPs are added to the group's ipset with TTL = DNS TTL + `AdditionalTTL` (default 3600s)
-5. iptables routes packets from the ipset through the group's configured interface
+DNS answers are intercepted in one of two ways, chosen by `dnsProxy.mode` (`dns_interception.go`):
+
+- `nfqueue` — `utils/dnsNFQueue`: answers leaving port 53 (UDP and TCP) through the `link` interfaces are sent by `mangle POSTROUTING` (chain `MT_DNSQ`, appended at the end so ndm's own mangle rules still apply) to NFQUEUE `nfqueue.queueNum` (default 3553) with `--queue-bypass`, and the queue is fail-open, so DNS keeps working when the daemon is gone or slow. `dnsQueueHook` processes each answer before the client gets it; UDP answers can be rewritten (AAAA dropped, fake PTR as NXDOMAIN), TCP answers are only observed. Covers the router's DNS server and external servers queried directly by clients
+- `proxy` — iptables `nat PREROUTING` redirects port 53 on the router's addresses → 3553 (`disableRemap53` turns it off), and `dnsMITMProxy` forwards queries to upstream (default `127.0.0.1:53`); `dnsRequestHook`/`dnsResponseHook` intercept them
+- `auto` (default) — `nfqueue` if the queue can be bound and the NFQUEUE target exists, otherwise `proxy`; always `proxy` with `disableRemap53`. On Keenetic, NFQUEUE is supported but may be disabled in the router's configuration (as in the default e2e emulator, which therefore runs on the proxy); `e2e/nfqueue_test.go` covers it where it is enabled (see `e2e/README.md`)
+
+Then, in both modes:
+
+1. `handleMessage` processes A/AAAA/CNAME records of what the client actually receives
+2. Matching IPs are added to the group's ipset with TTL = DNS TTL + `AdditionalTTL` (default 3600s)
+3. iptables routes packets from the ipset through the group's configured interface
 
 ### Rule set order
 
@@ -115,7 +123,7 @@ Built frontend is placed into the package at `usr/share/magitrickle/skins/defaul
 ## Configuration
 
 Runtime config is YAML; platform-specific default paths are in `constant/path_*.go`. Default values are in `constant/constant.go`:
-- DNS proxy listens on `[::]`:3553, upstream `127.0.0.1:53`
+- DNS interception mode `auto`, NFQUEUE number 3553; the DNS proxy listens on `[::]`:3553, upstream `127.0.0.1:53`
 - HTTP WebUI at `[::]`:8080
 - iptables chain prefix `MT_`, ipset prefix `mt_`
 - Default monitored interface: `br0`

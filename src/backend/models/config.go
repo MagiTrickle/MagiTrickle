@@ -34,15 +34,31 @@ type AppConfigHTTPWebServer struct {
 	Port    uint16 `yaml:"port"`
 }
 
+// Способы перехвата DNS-ответов (AppConfigDNSProxy.Mode).
+const (
+	// DNSModeAuto — NFQUEUE, если поддерживается, иначе прокси; пустой режим то же.
+	DNSModeAuto = "auto"
+	// DNSModeNFQueue — ответы перехватываются в очереди NFQUEUE.
+	DNSModeNFQueue = "nfqueue"
+	// DNSModeProxy — ответы идут через DNS-прокси (dnsMITMProxy).
+	DNSModeProxy = "proxy"
+)
+
 type AppConfigDNSProxy struct {
-	Host            AppConfigDNSProxyServer `yaml:"host"`
-	Upstream        AppConfigDNSProxyServer `yaml:"upstream"`
-	DisableRemap53  bool                    `yaml:"disableRemap53"`
-	DisableFakePTR  bool                    `yaml:"disableFakePTR"`
-	DisableDropAAAA bool                    `yaml:"disableDropAAAA"`
-	MaxIdleConns    uint                    `yaml:"maxIdleConns"`
-	MaxConcurrent   uint                    `yaml:"maxConcurrent"`
-	Timeout         time.Duration           `yaml:"timeout"`
+	Mode            string                   `yaml:"mode"`
+	NFQueue         AppConfigDNSProxyNFQueue `yaml:"nfqueue"`
+	Host            AppConfigDNSProxyServer  `yaml:"host"`
+	Upstream        AppConfigDNSProxyServer  `yaml:"upstream"`
+	DisableRemap53  bool                     `yaml:"disableRemap53"`
+	DisableFakePTR  bool                     `yaml:"disableFakePTR"`
+	DisableDropAAAA bool                     `yaml:"disableDropAAAA"`
+	MaxIdleConns    uint                     `yaml:"maxIdleConns"`
+	MaxConcurrent   uint                     `yaml:"maxConcurrent"`
+	Timeout         time.Duration            `yaml:"timeout"`
+}
+
+type AppConfigDNSProxyNFQueue struct {
+	QueueNum uint16 `yaml:"queueNum"`
 }
 
 type AppConfigDNSProxyServer struct {

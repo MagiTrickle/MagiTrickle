@@ -67,7 +67,7 @@ func TestIPTablesFailureAtRuntimeIsReportedAndRecoverable(t *testing.T) {
 	d := startWithFakeIPTables(t, DaemonConfig{ShowAll: true})
 
 	failIPTables(t, true)
-	code, body, err := api.Do("POST", "/groups", Group{Name: "doomed", Interface: "eth3", Enable: ptr(true)})
+	code, body, err := api.Do("POST", "/groups", Group{Name: "doomed", Interface: wan, Enable: ptr(true)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +87,14 @@ func TestIPTablesFailureAtRuntimeIsReportedAndRecoverable(t *testing.T) {
 
 	// Once iptables works again the daemon is usable without a restart.
 	failIPTables(t, false)
-	g := api.CreateGroup(t, Group{Name: "recovered", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "recovered", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "chains after recovery", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", routeChain(g.ID)) == 1 })
 }
 
 func TestDisableFailsGracefullyWhenIPTablesIsBroken(t *testing.T) {
 	installFakeIPTables(t)
 	d := startWithFakeIPTables(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "g", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "chains", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", routeChain(g.ID)) == 1 })
 
 	failIPTables(t, true)
@@ -102,7 +102,7 @@ func TestDisableFailsGracefullyWhenIPTablesIsBroken(t *testing.T) {
 		"PUT group":    func() int { g.Name = "x"; return api.Status(t, "PUT", "/groups/"+g.ID, g) },
 		"DELETE group": func() int { return api.Status(t, "DELETE", "/groups/"+g.ID, nil) },
 		"PUT groups": func() int {
-			return api.Status(t, "PUT", "/groups", map[string]any{"groups": []Group{{Name: "n", Interface: "eth3"}}})
+			return api.Status(t, "PUT", "/groups", map[string]any{"groups": []Group{{Name: "n", Interface: wan}}})
 		},
 	} {
 		t.Logf("%s with broken iptables = %d", name, call())
@@ -138,7 +138,7 @@ func TestConfigWriteFailures(t *testing.T) {
 				t.Errorf("%s %s = %d %s (%v), want 500 %q", method, path, code, body, err, unsaved)
 			}
 		}
-		saveFails("POST", "/groups?save=true", Group{Name: "unsaved", Interface: "eth3"})
+		saveFails("POST", "/groups?save=true", Group{Name: "unsaved", Interface: wan})
 		groups := api.Groups(t, false)
 		if len(groups) != 1 || groups[0].Name != "unsaved" {
 			t.Fatalf("the group was not applied: %+v", groups)
@@ -173,7 +173,7 @@ func TestLegacyConfigUnits(t *testing.T) {
 	cfg = strings.Replace(cfg, "additionalTTL: 1h", "additionalTTL: 3600", 1)
 	cfg = strings.Replace(cfg, "timeout: 5s", "timeout: 2000", 1)
 	StartDaemonRaw(t, cfg)
-	g := api.CreateGroup(t, Group{Name: "legacy", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "legacy", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "legacy.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "legacy.test", Type: "A", Value: "203.0.113.97", TTL: 100})
 	query(t, "legacy.test", "A")
@@ -198,7 +198,7 @@ func TestConfigOptionsTakeEffect(t *testing.T) {
 		cfg = strings.Replace(cfg, from, to, 1)
 	}
 	StartDaemonRaw(t, cfg)
-	g := api.CreateGroup(t, Group{Name: "opts", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "opts", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "opts.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "opts.test", Type: "A", Value: "203.0.113.98"})
 	WaitFor(t, 5*time.Second, "custom chain prefix", func() bool {

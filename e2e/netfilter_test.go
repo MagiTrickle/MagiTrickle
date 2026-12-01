@@ -31,8 +31,9 @@ func snapshot(t testing.TB) mtState {
 		mangle6: mtRules(iptSave(t, "mangle", true)),
 		nat6:    mtRules(iptSave(t, "nat", true)),
 		sets:    strings.Fields(sets),
-		rules4:  rt.MustRun(t, "ip rule | grep fwmark || true"),
-		rules6:  rt.MustRun(t, "ip -6 rule | grep fwmark || true"),
+		// Only rules into numbered tables: the firmware's own (e.g. "fwmark 0xffffa00 lookup main") are not ours.
+		rules4: rt.MustRun(t, "ip rule | grep -E 'fwmark .* lookup [0-9]+' || true"),
+		rules6: rt.MustRun(t, "ip -6 rule | grep -E 'fwmark .* lookup [0-9]+' || true"),
 	}
 }
 
@@ -160,7 +161,7 @@ func TestDNSRemapRules(t *testing.T) {
 
 func TestDisableRemap53(t *testing.T) {
 	StartDaemon(t, DaemonConfig{DisableRemap53: true})
-	api.CreateGroup(t, Group{Name: "g", Interface: "eth3", Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
 	time.Sleep(time.Second)
 	s := snapshot(t)
 	if count(s.nat4, "MT_DNSOR")+count(s.nat6, "MT_DNSOR") != 0 {
@@ -170,7 +171,7 @@ func TestDisableRemap53(t *testing.T) {
 
 func TestDisableIPv6(t *testing.T) {
 	StartDaemon(t, DaemonConfig{DisableIPv6: true})
-	g := api.CreateGroup(t, Group{Name: "g", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "v4 chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
 	s := snapshot(t)
 	if len(s.filter6)+len(s.mangle6)+len(s.nat6) != 0 {
@@ -183,7 +184,7 @@ func TestDisableIPv6(t *testing.T) {
 
 func TestDisableIPv4(t *testing.T) {
 	StartDaemon(t, DaemonConfig{DisableIPv4: true})
-	g := api.CreateGroup(t, Group{Name: "g", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "v6 chains", func() bool { return count(snapshot(t).mangle6, g.ID) > 0 })
 	s := snapshot(t)
 	if len(s.filter4)+len(s.mangle4)+len(s.nat4) != 0 {
@@ -193,7 +194,7 @@ func TestDisableIPv4(t *testing.T) {
 
 func TestGroupDisableEnableDelete(t *testing.T) {
 	StartDaemon(t, DaemonConfig{})
-	g := api.CreateGroup(t, Group{Name: "toggle", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "toggle", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "s", Type: "subnet", Rule: "192.0.2.10", Enable: true}}})
 	waitMembers(t, ipsetName(g.ID, false), "192.0.2.10")
 
@@ -223,7 +224,7 @@ func TestGroupDisableEnableDelete(t *testing.T) {
 	g.Interface = "br0"
 	api.OK(t, "PUT", "/groups/"+g.ID, g, nil)
 	WaitFor(t, 5*time.Second, "interface change", func() bool { return count(snapshot(t).filter4, "-o br0") == 1 })
-	if s := snapshot(t); count(s.filter4, "-o eth3") != 0 {
+	if s := snapshot(t); count(s.filter4, "-o "+wan) != 0 {
 		t.Errorf("old interface still in filter chain: %v", s.filter4)
 	}
 
@@ -233,7 +234,7 @@ func TestGroupDisableEnableDelete(t *testing.T) {
 
 func TestMultipleGroupsGetDistinctMarks(t *testing.T) {
 	StartDaemon(t, DaemonConfig{})
-	g1 := api.CreateGroup(t, Group{Name: "one", Interface: "eth3", Enable: ptr(true)})
+	g1 := api.CreateGroup(t, Group{Name: "one", Interface: wan, Enable: ptr(true)})
 	g2 := api.CreateGroup(t, Group{Name: "two", Interface: "br0", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "both groups", func() bool {
 		s := snapshot(t)
@@ -259,7 +260,7 @@ func TestMultipleGroupsGetDistinctMarks(t *testing.T) {
 // SIGTERM must remove every trace of the daemon from the router.
 func TestGracefulShutdownCleansUp(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
-	g := api.CreateGroup(t, Group{Name: "clean", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "clean", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "s", Type: "subnet", Rule: "192.0.2.11", Enable: true}}})
 	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
 
@@ -285,7 +286,7 @@ func TestGracefulShutdownCleansUp(t *testing.T) {
 // After SIGKILL the next start must not duplicate or leak rules.
 func TestStartupCleansStaleState(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
-	g := api.CreateGroup(t, Group{Name: "stale", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "stale", Interface: wan, Enable: ptr(true)})
 	api.Save(t)
 	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
 
@@ -330,14 +331,14 @@ func TestStartupCleansStaleState(t *testing.T) {
 // only rules whose table holds our blackhole route are removed on start.
 func TestStartupLeavesForeignIPRulesAlone(t *testing.T) {
 	foreign := firstTable + 1 // sits between the two groups below, so one of ours is allocated after the gap
-	rt.MustRun(t, fmt.Sprintf("ip rule add fwmark %d lookup %d && ip route add default dev eth3 table %d", foreign, foreign, foreign))
+	rt.MustRun(t, fmt.Sprintf("ip rule add fwmark %d lookup %d && ip route add default dev %s table %d", foreign, foreign, wan, foreign))
 	t.Cleanup(func() {
 		rt.Run(fmt.Sprintf("ip rule del fwmark %d lookup %d; ip route flush table %d", foreign, foreign, foreign))
 	})
 
 	d := StartDaemon(t, DaemonConfig{})
-	api.CreateGroup(t, Group{Name: "before-gap", Interface: "eth3", Enable: ptr(true)})
-	api.CreateGroup(t, Group{Name: "after-gap", Interface: "eth3", Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "before-gap", Interface: wan, Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "after-gap", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "both groups routed", func() bool {
 		return strings.Contains(routeTable(t, false, firstTable), "blackhole") && strings.Contains(routeTable(t, false, firstTable+2), "blackhole")
 	})
@@ -352,18 +353,18 @@ func TestStartupLeavesForeignIPRulesAlone(t *testing.T) {
 	WaitFor(t, 5*time.Second, "ours removed", func() bool {
 		return routeTable(t, false, firstTable) == "" && routeTable(t, false, firstTable+2) == ""
 	})
-	rules := rt.MustRun(t, "ip rule | grep fwmark || true")
+	rules := rt.MustRun(t, "ip rule | grep -E 'fwmark .* lookup [0-9]+' || true") // not the firmware's "lookup main"
 	if n := strings.Count(rules, "fwmark"); n != 1 || !strings.Contains(rules, fmt.Sprintf("lookup %d", foreign)) {
 		t.Errorf("ip rules after restart: %q, want only the foreign one", rules)
 	}
-	if table := routeTable(t, false, foreign); !strings.Contains(table, "default dev eth3") {
+	if table := routeTable(t, false, foreign); !strings.Contains(table, "default dev "+wan) {
 		t.Errorf("foreign routing table was flushed: %q", table)
 	}
 }
 
 func TestIPSetMembersExpire(t *testing.T) {
 	StartDaemon(t, DaemonConfig{AdditionalTTL: "1s"})
-	g := api.CreateGroup(t, Group{Name: "exp", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "exp", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "exp.nf.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "exp.nf.test", Type: "A", Value: "203.0.113.70", TTL: 1})
 	query(t, "exp.nf.test", "A")
@@ -375,7 +376,7 @@ func TestIPSetMembersExpire(t *testing.T) {
 // of a group that is gone from the config, and hand-made chains under its prefix.
 func TestRestartRemovesStaleIPTablesEntries(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
-	g := api.CreateGroup(t, Group{Name: "doomed", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "doomed", Interface: wan, Enable: ptr(true)})
 	chain := routeChain(g.ID)
 	WaitFor(t, 5*time.Second, "chains", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", chain) == 1 })
 

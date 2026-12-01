@@ -8,7 +8,7 @@ import (
 
 func TestConfigSaveAndReload(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "persist", Color: "#123456", Interface: "eth3", Enable: ptr(true),
+	g := api.CreateGroup(t, Group{Name: "persist", Color: "#123456", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{
 			{Name: "d", Type: "domain", Rule: "p.persist.test", Enable: true},
 			{Name: "s", Type: "subnet", Rule: "192.0.2.50", Enable: false},
@@ -29,7 +29,7 @@ func TestConfigSaveAndReload(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("after restart: %+v", got)
 	}
-	if got[0].ID != g.ID || got[0].Color != "#123456" || got[0].Interface != "eth3" || len(*got[0].Rules) != 2 {
+	if got[0].ID != g.ID || got[0].Color != "#123456" || got[0].Interface != wan || len(*got[0].Rules) != 2 {
 		t.Errorf("group 0 changed: %+v", got[0])
 	}
 	if got[1].ID != off.ID || *got[1].Enable {
@@ -43,12 +43,12 @@ func TestConfigSaveAndReload(t *testing.T) {
 func TestSaveQueryParameter(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	before := rt.MustRun(t, "cat "+configPath)
-	api.CreateGroup(t, Group{Name: "unsaved", Interface: "eth3"})
+	api.CreateGroup(t, Group{Name: "unsaved", Interface: wan})
 	if after := rt.MustRun(t, "cat "+configPath); after != before {
 		t.Errorf("config changed without save=true")
 	}
 	var g Group
-	api.OK(t, "POST", "/groups?save=true", Group{Name: "saved", Interface: "eth3"}, &g)
+	api.OK(t, "POST", "/groups?save=true", Group{Name: "saved", Interface: wan}, &g)
 	after := rt.MustRun(t, "cat "+configPath)
 	if !strings.Contains(after, "name: saved") || !strings.Contains(after, "name: unsaved") {
 		t.Errorf("save=true did not persist:\n%s", after)
@@ -57,7 +57,7 @@ func TestSaveQueryParameter(t *testing.T) {
 
 func TestUnsavedChangesAreLostOnRestart(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	api.CreateGroup(t, Group{Name: "volatile", Interface: "eth3"})
+	api.CreateGroup(t, Group{Name: "volatile", Interface: wan})
 	Restart(t)
 	if got := api.Groups(t, false); len(got) != 0 {
 		t.Errorf("unsaved group survived restart: %+v", got)
@@ -68,7 +68,7 @@ func TestUnsavedChangesAreLostOnRestart(t *testing.T) {
 func TestConfigEnableDefaultsToFalse(t *testing.T) {
 	StartDaemonRaw(t, DaemonConfig{ShowAll: true, Groups: `  - id: aabbccdd
     name: legacy
-    interface: eth3
+    interface: ` + wan + `
     rules:
       - id: 11223344
         name: r
@@ -76,7 +76,7 @@ func TestConfigEnableDefaultsToFalse(t *testing.T) {
         rule: legacy.test
   - id: aabbccde
     name: explicit
-    interface: eth3
+    interface: ` + wan + `
     enable: true
     rules:
       - id: 11223345

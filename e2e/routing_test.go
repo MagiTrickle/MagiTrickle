@@ -66,23 +66,23 @@ func TestGatewayRouteOnEthernetInterface(t *testing.T) {
 	var lastOut string
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		out, err := rt.Run("ip route replace default via 10.0.2.2 dev eth3 metric 500")
+		out, err := rt.Run("ip route replace default via 10.0.2.2 dev " + wan + " metric 500")
 		if err == nil {
 			break
 		}
 		lastOut = strings.TrimSpace(out)
 		if time.Now().After(deadline) {
-			state, _ := rt.Run("ip addr show dev eth3; ip route; ip link show dev eth3")
+			state, _ := rt.Run("ip addr show dev " + wan + "; ip route; ip link show dev " + wan)
 			t.Fatalf("WAN subnet route: %v: %s\nstate of the router:\n%s", err, lastOut, state)
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	t.Cleanup(func() { rt.Run("ip route del default via 10.0.2.2 dev eth3 metric 500") })
+	t.Cleanup(func() { rt.Run("ip route del default via 10.0.2.2 dev " + wan + " metric 500") })
 
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	api.CreateGroup(t, Group{Name: "wan", Interface: "eth3", Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "wan", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "route with gateway", func() bool {
-		return strings.Contains(routeTable(t, false, firstTable), "default via 10.0.2.2 dev eth3")
+		return strings.Contains(routeTable(t, false, firstTable), "default via 10.0.2.2 dev "+wan)
 	})
 }
 
@@ -150,7 +150,7 @@ func TestInterfaceListShowsTunnelsWithKeeneticNames(t *testing.T) {
 	if byID["nwg5"] != "E2E VPN" {
 		t.Errorf("nwg5 alias = %q, want the Keenetic description; list: %+v", byID["nwg5"], res.Interfaces)
 	}
-	for _, hidden := range []string{"eth3", "br0", "lo", "ra0", "ezcfg0"} {
+	for _, hidden := range []string{wan, "br0", "lo", "ra0", "ezcfg0"} {
 		if _, ok := byID[hidden]; ok {
 			t.Errorf("%s must not be offered as a routing target by default", hidden)
 		}
@@ -167,7 +167,7 @@ func TestInterfaceListShowAll(t *testing.T) {
 	for _, i := range res.Interfaces {
 		byID[i.ID] = i.Name
 	}
-	for _, want := range []string{"blackhole", "eth3", "br0", "lo"} {
+	for _, want := range []string{"blackhole", wan, "br0", "lo"} {
 		if _, ok := byID[want]; !ok {
 			t.Errorf("%s missing with showAllInterfaces", want)
 		}
@@ -176,8 +176,8 @@ func TestInterfaceListShowAll(t *testing.T) {
 	if byID["br0"] != "Home network" {
 		t.Errorf("br0 alias = %q, want 'Home network'", byID["br0"])
 	}
-	if byID["eth3"] != "Broadband connection" {
-		t.Errorf("eth3 alias = %q, want 'Broadband connection'", byID["eth3"])
+	if byID[wan] != "Broadband connection" {
+		t.Errorf("%s alias = %q, want 'Broadband connection'", wan, byID[wan])
 	}
 }
 

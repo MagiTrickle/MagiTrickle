@@ -54,13 +54,59 @@ func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
 	}()
 }
 
-// dnsRequestHook обрабатывает входящие DNS-запросы
+// dnsRequestHook обрабатывает DNS-запросы, пришедшие в прокси.
 func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string) (*dns.Msg, *dns.Msg, error) {
-	var clientAddrStr string
-	if clientAddr != nil {
-		clientAddrStr = clientAddr.String()
+	logQuestions(reqMsg, clientAddr, network)
+	if fake := a.fakePTR(reqMsg); fake != nil {
+		return nil, fake, nil
 	}
-	idStr := formatID(reqMsg.Id)
+	return nil, nil, nil
+}
+
+// dnsResponseHook обрабатывает ответы, полученные прокси от upstream.
+func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.Msg, network string) (*dns.Msg, error) {
+	if a.cfg().DNSProxy.DisableDropAAAA {
+		a.handleMessage(respMsg, clientAddr, network)
+		return nil, nil
+	}
+
+	respMsg, _ = withoutAAAA(respMsg)
+	// Only what the client will actually receive is routed: a dropped AAAA must not end up in an ipset.
+	a.handleMessage(respMsg, clientAddr, network)
+
+	return &respMsg, nil
+}
+
+// dnsQueueHook делает то же, что оба хука прокси, но по одному ответу из очереди; возвращает замену ответа или nil.
+func (a *App) dnsQueueHook(clientAddr net.Addr, msg *dns.Msg, network string, canModify bool) *dns.Msg {
+	logQuestions(*msg, clientAddr, network)
+
+	if !canModify {
+		// TCP-ответ уйдёт как есть — маршрутизируем его целиком.
+		a.handleMessage(*msg, clientAddr, network)
+		return nil
+	}
+
+	if fake := a.fakePTR(*msg); fake != nil {
+		// Как и прокси: клиенту уходит тот же NXDOMAIN.
+		return fake
+	}
+	if a.cfg().DNSProxy.DisableDropAAAA {
+		a.handleMessage(*msg, clientAddr, network)
+		return nil
+	}
+
+	filtered, dropped := withoutAAAA(*msg)
+	a.handleMessage(filtered, clientAddr, network)
+	if !dropped {
+		return nil
+	}
+	return &filtered
+}
+
+func logQuestions(msg dns.Msg, clientAddr net.Addr, network string) {
+	clientAddrStr := addrString(clientAddr)
+	idStr := formatID(msg.Id)
 
 	log.Debug().
 		Str("id", idStr).
@@ -68,7 +114,7 @@ func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string
 		Str("network", network).
 		Msg("request received")
 
-	for _, q := range reqMsg.Question {
+	for _, q := range msg.Question {
 		log.Info().
 			Str("id", idStr).
 			Str("name", q.Name).
@@ -78,47 +124,35 @@ func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string
 			Str("network", network).
 			Msg("requested record")
 	}
-
-	if a.cfg().DNSProxy.DisableFakePTR {
-		return nil, nil, nil
-	}
-
-	if len(reqMsg.Question) == 1 && reqMsg.Question[0].Qtype == dns.TypePTR {
-		respMsg := &dns.Msg{
-			MsgHdr: dns.MsgHdr{
-				Id:                 reqMsg.Id,
-				Response:           true,
-				RecursionAvailable: true,
-				Rcode:              dns.RcodeNameError,
-			},
-			Question: reqMsg.Question,
-		}
-		return nil, respMsg, nil
-	}
-
-	return nil, nil, nil
 }
 
-// dnsResponseHook обрабатывает ответы DNS
-func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.Msg, network string) (*dns.Msg, error) {
-	if a.cfg().DNSProxy.DisableDropAAAA {
-		a.handleMessage(respMsg, clientAddr, network)
-		return nil, nil
+// fakePTR возвращает NXDOMAIN на одиночный PTR-вопрос, если не выключен DisableFakePTR; иначе nil.
+func (a *App) fakePTR(msg dns.Msg) *dns.Msg {
+	if a.cfg().DNSProxy.DisableFakePTR || len(msg.Question) != 1 || msg.Question[0].Qtype != dns.TypePTR {
+		return nil
 	}
+	return &dns.Msg{
+		MsgHdr: dns.MsgHdr{
+			Id:                 msg.Id,
+			Response:           true,
+			RecursionAvailable: true,
+			Rcode:              dns.RcodeNameError,
+		},
+		Question: msg.Question,
+	}
+}
 
-	// фильтрация записей AAAA
-	filteredAnswers := make([]dns.RR, 0, len(respMsg.Answer))
-	for _, answer := range respMsg.Answer {
+// withoutAAAA убирает из ответа записи AAAA; dropped — были ли они.
+func withoutAAAA(msg dns.Msg) (filtered dns.Msg, dropped bool) {
+	answers := make([]dns.RR, 0, len(msg.Answer))
+	for _, answer := range msg.Answer {
 		if answer.Header().Rrtype != dns.TypeAAAA {
-			filteredAnswers = append(filteredAnswers, answer)
+			answers = append(answers, answer)
 		}
 	}
-	respMsg.Answer = filteredAnswers
-
-	// Only what the client will actually receive is routed: a dropped AAAA must not end up in an ipset.
-	a.handleMessage(respMsg, clientAddr, network)
-
-	return &respMsg, nil
+	dropped = len(answers) != len(msg.Answer)
+	msg.Answer = answers
+	return msg, dropped
 }
 
 // handleMessage обрабатывает полученное DNS-сообщение
@@ -255,4 +289,12 @@ func (a *App) processCNameRecord(cNameRecord dns.CNAME, idStr, clientAddrStr, ne
 		}
 	}
 	table.AddAddresses(a.recordsCache.GetAliases(domainName), addresses)
+}
+
+// addrString возвращает адрес клиента строкой; для nil — пустую.
+func addrString(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	return addr.String()
 }

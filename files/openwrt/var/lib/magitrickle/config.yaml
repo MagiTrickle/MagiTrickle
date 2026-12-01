@@ -9,6 +9,9 @@ app:
       port: 8080
     skin: default
   dnsProxy:
+    mode: auto
+    nfqueue:
+      queueNum: 3553
     host:
       address: "[::]"
       port: 3553

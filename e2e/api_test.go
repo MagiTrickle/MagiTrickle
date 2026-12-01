@@ -13,7 +13,7 @@ func TestGroupCRUD(t *testing.T) {
 		t.Fatalf("fresh daemon has groups: %+v", got)
 	}
 
-	g := api.CreateGroup(t, Group{Name: "first", Color: "#AbCdEf", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "first", Color: "#AbCdEf", Interface: wan, Enable: ptr(true)})
 	if len(g.ID) != 8 {
 		t.Errorf("id %q is not 8 hex chars", g.ID)
 	}
@@ -76,7 +76,7 @@ func TestGroupBadRequests(t *testing.T) {
 			t.Errorf("%s: %s %s = %d, want %d", name, tc.method, tc.path, got, tc.want)
 		}
 	}
-	g := api.CreateGroup(t, Group{Name: "g", Interface: "eth3"})
+	g := api.CreateGroup(t, Group{Name: "g", Interface: wan})
 	if got := api.Status(t, "GET", "/groups/"+g.ID+"/rules/xyz", nil); got != 400 {
 		t.Errorf("bad rule id = %d", got)
 	}
@@ -100,7 +100,7 @@ func TestGroupBadRequests(t *testing.T) {
 
 func TestRuleCRUD(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "rules", Interface: "eth3", Enable: ptr(true)})
+	g := api.CreateGroup(t, Group{Name: "rules", Interface: wan, Enable: ptr(true)})
 
 	var r Rule
 	api.OK(t, "POST", "/groups/"+g.ID+"/rules", Rule{Name: "n", Type: "domain", Rule: "a.crud.test", Enable: true}, &r)
@@ -161,16 +161,16 @@ func TestRuleCRUD(t *testing.T) {
 
 func TestPutGroupsReplacesEverything(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	old := api.CreateGroup(t, Group{Name: "old", Interface: "eth3", Enable: ptr(true),
+	old := api.CreateGroup(t, Group{Name: "old", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "r", Type: "subnet", Rule: "192.0.2.1", Enable: true}}})
-	keep := api.CreateGroup(t, Group{Name: "keep", Interface: "eth3", Enable: ptr(true)})
+	keep := api.CreateGroup(t, Group{Name: "keep", Interface: wan, Enable: ptr(true)})
 	waitMembers(t, ipsetName(old.ID, false), "192.0.2.1")
 
 	var res struct{ Groups []Group }
 	api.OK(t, "PUT", "/groups", map[string]any{"groups": []Group{
 		{ID: keep.ID, Name: "keep2", Interface: "br0", Enable: ptr(true),
 			Rules: &[]Rule{{Name: "r", Type: "subnet", Rule: "192.0.2.2", Enable: true}}},
-		{Name: "added", Interface: "eth3", Enable: ptr(true)},
+		{Name: "added", Interface: wan, Enable: ptr(true)},
 	}}, &res)
 	if len(res.Groups) != 2 || res.Groups[0].ID != keep.ID || res.Groups[0].Name != "keep2" {
 		t.Fatalf("PUT /groups result: %+v", res.Groups)

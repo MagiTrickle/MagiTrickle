@@ -66,7 +66,7 @@ var allJumps = []jump{
 
 func TestHookScriptRestoresRules(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
-	api.CreateGroup(t, Group{Name: "hook", Interface: "eth3", Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "hook", Interface: wan, Enable: ptr(true)})
 	chain := "MT_ROUTING"
 	WaitFor(t, 5*time.Second, "chains", func() bool { return jumpPresent(t, "ip6tables", "nat", "POSTROUTING", chain) })
 
@@ -180,7 +180,7 @@ func TestHookEndpointValidation(t *testing.T) {
 func TestNDMFiresHookOnConnectionToggle(t *testing.T) {
 	settleNDMAfter(t)
 	d := StartDaemon(t, DaemonConfig{})
-	api.CreateGroup(t, Group{Name: "ndm", Interface: "eth3", Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "ndm", Interface: wan, Enable: ptr(true)})
 	chain := "MT_ROUTING"
 	WaitFor(t, 5*time.Second, "chains", func() bool { return jumpPresent(t, "iptables", "mangle", "PREROUTING", chain) })
 	before := len(hookEvents(d))
@@ -189,9 +189,9 @@ func TestNDMFiresHookOnConnectionToggle(t *testing.T) {
 	for _, j := range allJumps[:3] {
 		jumpDel(t, j.tool, j.table, j.parent, chain)
 	}
-	rci.SetInterface(t, "GigabitEthernet1", false)
+	rci.SetInterface(t, wanRCI, false)
 	WaitFor(t, 30*time.Second, "hook events after link down", func() bool { return len(hookEvents(d)) > before })
-	rci.SetInterface(t, "GigabitEthernet1", true)
+	rci.SetInterface(t, wanRCI, true)
 
 	WaitFor(t, 30*time.Second, "all IPv4 jumps restored", func() bool {
 		for _, j := range allJumps[:3] {
@@ -210,19 +210,20 @@ func TestNDMFiresHookOnConnectionToggle(t *testing.T) {
 func TestNDMHookStorm(t *testing.T) {
 	settleNDMAfter(t)
 	d := StartDaemon(t, DaemonConfig{})
-	api.CreateGroup(t, Group{Name: "storm", Interface: "eth3", Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "storm", Interface: wan, Enable: ptr(true)})
 	chain := "MT_ROUTING"
 	WaitFor(t, 5*time.Second, "chains", func() bool { return jumpPresent(t, "iptables", "mangle", "PREROUTING", chain) })
 
 	for i := 0; i < 3; i++ {
-		rci.SetInterface(t, "GigabitEthernet1", false)
-		rci.SetInterface(t, "GigabitEthernet1", true)
+		rci.SetInterface(t, wanRCI, false)
+		rci.SetInterface(t, wanRCI, true)
 	}
-	time.Sleep(5 * time.Second)
+	// ndm keeps rewriting the tables for a while after the last toggle (longer on some firmware), and every rewrite
+	// is followed by a hook call; the jumps must settle at exactly one.
 	for _, j := range allJumps {
-		if n := jumps(strings.Split(iptSaveTool(t, j.tool, j.table), "\n"), j.parent, chain); n != 1 {
-			t.Errorf("%s/%s: %d jumps after storm", j.typ, j.table, n)
-		}
+		WaitFor(t, 30*time.Second, j.typ+"/"+j.table+": one jump after storm", func() bool {
+			return jumps(strings.Split(iptSaveTool(t, j.tool, j.table), "\n"), j.parent, chain) == 1
+		})
 	}
 	if d.Exited() {
 		t.Fatal("daemon died")
@@ -236,7 +237,7 @@ func TestNDMHookStorm(t *testing.T) {
 func TestNDMFiresNATHookOnGuestNetworkToggle(t *testing.T) {
 	settleNDMAfter(t)
 	d := StartDaemon(t, DaemonConfig{})
-	api.CreateGroup(t, Group{Name: "guest", Interface: "eth3", Enable: ptr(true)})
+	api.CreateGroup(t, Group{Name: "guest", Interface: wan, Enable: ptr(true)})
 	chain := "MT_ROUTING"
 	WaitFor(t, 5*time.Second, "chains", func() bool { return jumpPresent(t, "iptables", "nat", "POSTROUTING", chain) })
 	t.Cleanup(func() { rci.SetInterface(t, "Bridge1", false) })

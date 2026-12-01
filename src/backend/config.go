@@ -145,6 +145,12 @@ func validateAppConfig(c *models.AppConfig) error {
 	case len(ipsetPrefix) > maxIPSetPrefixLen:
 		return fmt.Errorf("%s %q is longer than %d characters, shorten it", ipsetKey, ipsetPrefix, maxIPSetPrefixLen)
 	}
+	switch c.DNSProxy.Mode {
+	case "", models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy:
+	default:
+		return fmt.Errorf("app.dnsProxy.mode %q is unknown, use %q, %q or %q",
+			c.DNSProxy.Mode, models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy)
+	}
 	return nil
 }
 
