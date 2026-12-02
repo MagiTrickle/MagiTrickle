@@ -9,7 +9,8 @@ import (
 	"magitrickle/utils/iptables"
 )
 
-// DNSQueue отправляет DNS-ответы (UDP/TCP с порта 53), уходящие через links, в NFQUEUE (mangle POSTROUTING).
+// DNSQueue отправляет в NFQUEUE (mangle POSTROUTING) DNS-ответы (UDP/TCP с порта 53), уходящие через любой интерфейс,
+// кроме lo: клиенты есть не только в Link (гостевые сети, VPN-серверы), а ответы через lo — запросы самого роутера.
 // С --queue-bypass пакеты идут мимо очереди без слушателя. Переход ставится в конец цепочки, чтобы правила ndm (TTL, IPsec) тоже применились.
 type DNSQueue struct {
 	// locker защищает enabled.
@@ -17,29 +18,25 @@ type DNSQueue struct {
 	enabled bool
 
 	chainName string
-	links     []string
 	queueNum  uint16
 	nh        *Helper
 }
 
-func (nh *Helper) DNSQueue(name string, links []string, queueNum uint16) *DNSQueue {
+func (nh *Helper) DNSQueue(name string, queueNum uint16) *DNSQueue {
 	return &DNSQueue{
 		nh:        nh,
 		chainName: nh.ChainPrefix + name,
-		links:     links,
 		queueNum:  queueNum,
 	}
 }
 
 func (r *DNSQueue) rules() [][]string {
 	var rules [][]string
-	for _, link := range r.links {
-		for _, proto := range []string{"udp", "tcp"} {
-			rules = append(rules, []string{
-				"-o", link, "-p", proto, "--sport", "53",
-				"-j", "NFQUEUE", "--queue-num", strconv.Itoa(int(r.queueNum)), "--queue-bypass",
-			})
-		}
+	for _, proto := range []string{"udp", "tcp"} {
+		rules = append(rules, []string{
+			"!", "-o", "lo", "-p", proto, "--sport", "53",
+			"-j", "NFQUEUE", "--queue-num", strconv.Itoa(int(r.queueNum)), "--queue-bypass",
+		})
 	}
 	return rules
 }

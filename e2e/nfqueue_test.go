@@ -74,6 +74,26 @@ func TestNFQueueLANAnswersAreRouted(t *testing.T) {
 	}
 }
 
+// The queue takes answers on every interface but lo, not only on link: clients also sit in guest segments and behind
+// VPN servers. Here br0 is left out of link and its answers must still be routed.
+func TestNFQueueCapturesInterfacesOutsideLink(t *testing.T) {
+	requireNFQueue(t)
+	routerDNSFromZone(t)
+	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true, Links: []string{wan}})
+	rules := rt.MustRun(t, "iptables -t mangle -S MT_DNSQ")
+	if strings.Contains(rules, "-o br0") || !strings.Contains(rules, "! -o lo") {
+		t.Fatalf("queue rules are not for all interfaces but lo:\n%s", rules)
+	}
+
+	g := api.CreateGroup(t, Group{Name: "any", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-any.test", Enable: true}}})
+	SetZone(t, ZoneRecord{Name: "nfq-any.test", Type: "A", Value: "203.0.113.135"})
+	if got := query(t, "nfq-any.test", "A"); len(got) != 1 || got[0] != "203.0.113.135" {
+		t.Fatalf("answer: %v", got)
+	}
+	waitMembers(t, ipsetName(g.ID, false), "203.0.113.135")
+}
+
 // UDP answers are rewritten on the way: AAAA records are dropped (and not routed), PTR gets the fake NXDOMAIN.
 func TestNFQueueRewritesAnswers(t *testing.T) {
 	requireNFQueue(t)
