@@ -32,6 +32,16 @@ const (
 // текущим правилам, новых — в момент запроса. ID события — "<эпоха>:<ID записи>"; клиент
 // передаёт последний полученный в заголовке Last-Event-ID и после
 // переподключения получает только то, чего ещё не видел.
+//
+//	@Summary		Журнал DNS
+//	@Description	Поток Server-Sent Events: сначала событие hello (types.DNSJournalHelloRes), затем entry на каждую запись. ID события — "<эпоха>:<ID записи>"
+//	@Tags			dns
+//	@Produce		text/event-stream
+//	@Param			Last-Event-ID	header		string	false	"ID последнего полученного события, чтобы продолжить поток"
+//	@Success		200				{object}	types.DNSJournalEntryRes
+//	@Failure		429				{object}	types.ErrorRes	"Открыто слишком много журналов"
+//	@Failure		503				{object}	types.ErrorRes	"Журнал выключен"
+//	@Router			/api/v1/dns/journal [get]
 func (h *Handler) DNSJournal(w http.ResponseWriter, r *http.Request) {
 	journal := h.app.DNSJournal()
 	notify, unsubscribe, err := journal.Subscribe()

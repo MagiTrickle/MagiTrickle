@@ -47,6 +47,12 @@ go test ./models/...             # single package
 go test ./tests/ -run TestInteg  # specific integration test
 ```
 
+API docs (`docs/swagger.yaml`) are generated from the `@Summary`/`@Router` annotations on the handlers; regenerate after changing the API:
+```sh
+cd src/backend
+go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g api/v1/router.go -d . -o ../../docs --outputTypes yaml
+```
+
 ### Architecture
 
 The root package (`src/backend/*.go`) contains the `App` struct — the central coordinator:
