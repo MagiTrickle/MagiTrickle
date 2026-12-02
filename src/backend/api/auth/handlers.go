@@ -20,12 +20,33 @@ type StatusResponse struct {
 	Enabled bool `json:"enabled"`
 }
 
+// StatusHandler
+//
+//	@Summary		Статус авторизации
+//	@Description	Показывает, требуется ли вход
+//	@Tags			auth
+//	@Produce		json
+//	@Success		200	{object}	auth.StatusResponse
+//	@Router			/api/v1/auth [get]
 func StatusHandler(app app.Main) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		utils.WriteJson(w, http.StatusOK, StatusResponse{Enabled: app.Config().HTTPWeb.Auth.Enabled})
 	}
 }
 
+// LoginHandler
+//
+//	@Summary		Вход
+//	@Description	Проверяет логин и пароль Entware и возвращает токен для заголовка "Authorization: Bearer <токен>"
+//	@Tags			auth
+//	@Accept			json
+//	@Produce		json
+//	@Param			json	body		auth.LoginRequest	true	"Тело запроса"
+//	@Success		200		{object}	auth.LoginResponse
+//	@Failure		400		{object}	types.ErrorRes
+//	@Failure		403		{object}	types.ErrorRes
+//	@Failure		404		{object}	types.ErrorRes	"Авторизация выключена"
+//	@Router			/api/v1/auth [post]
 func LoginHandler(app app.Main) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !app.Config().HTTPWeb.Auth.Enabled {

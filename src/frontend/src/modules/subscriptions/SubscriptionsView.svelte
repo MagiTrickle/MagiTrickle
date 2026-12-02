@@ -30,6 +30,7 @@
     name: string;
     rules: SubscriptionRule[];
     interface: string;
+    fetchInterface: string;
     interval: number;
   };
 

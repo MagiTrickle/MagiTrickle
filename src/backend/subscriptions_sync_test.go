@@ -46,7 +46,7 @@ func TestSyncSubscriptionByIDUsesOverrideURLAndPersistsURL(t *testing.T) {
 
 	before := app.Subscriptions()[0]
 
-	updated, changed, err := app.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), server.URL+"/new")
+	updated, changed, err := app.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), server.URL+"/new", nil)
 	if err != nil {
 		t.Fatalf("SyncSubscriptionByID returned error: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestSlowFetchDoesNotBlockEditsAndIsDroppedIfStale(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := a.SyncSubscriptionByID(intID.ID{1}, time.Unix(1800000000, 0), "")
+		_, _, err := a.SyncSubscriptionByID(intID.ID{1}, time.Unix(1800000000, 0), "", nil)
 		done <- err
 	}()
 	<-fetching
@@ -256,7 +256,7 @@ func TestFetchSurvivesEditThatKeepsURLAndRules(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := a.SyncSubscriptionByID(intID.ID{1}, time.Unix(1800000000, 0), "")
+		_, _, err := a.SyncSubscriptionByID(intID.ID{1}, time.Unix(1800000000, 0), "", nil)
 		done <- err
 	}()
 	<-fetching
@@ -275,5 +275,31 @@ func TestFetchSurvivesEditThatKeepsURLAndRules(t *testing.T) {
 	got := a.Subscriptions()[0]
 	if got.Name != "renamed" || got.Rules[0].Rule != "new.example.com" {
 		t.Errorf("subscription = %q with %q, want the edit and the fetched rules", got.Name, got.Rules[0].Rule)
+	}
+}
+
+func TestSyncSubscriptionByIDUsesFetchInterface(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("example.com\n"))
+	}))
+	defer server.Close()
+
+	subID := intID.ID{0xa1, 0xb2, 0xc3, 0xd4}
+	a := &App{
+		subscriptions: []*models.Subscription{
+			{ID: subID, Enable: true, URL: server.URL, FetchInterface: "mt-no-such0"},
+		},
+	}
+
+	if _, _, err := a.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), "", nil); !errors.Is(err, app.ErrSubscriptionFetch) {
+		t.Fatalf("sync through a missing interface: err = %v, want ErrSubscriptionFetch", err)
+	}
+
+	override := "lo"
+	if _, _, err := a.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), "", &override); err != nil {
+		t.Fatalf("sync through lo: %v", err)
+	}
+	if got := a.Subscriptions()[0].FetchInterface; got != "mt-no-such0" {
+		t.Fatalf("stored fetch interface = %q, the override must not be saved", got)
 	}
 }

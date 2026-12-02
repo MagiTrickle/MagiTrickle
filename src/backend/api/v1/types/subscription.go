@@ -20,6 +20,8 @@ type SubscriptionRulesRes struct {
 
 type SubscriptionSyncReq struct {
 	URL string `json:"url,omitempty" example:"https://example.com/list.txt"`
+	// FetchInterface заменяет интерфейс загрузки только для этой синхронизации.
+	FetchInterface *string `json:"fetchInterface,omitempty" example:"nwg0"`
 }
 
 type SubscriptionRuleReq struct {
@@ -40,6 +42,8 @@ type SubscriptionReq struct {
 	ID        *intID.ID `json:"id" example:"0a1b2c3d" swaggertype:"string"`
 	Name      string    `json:"name" example:"Subscription"`
 	Interface string    `json:"interface" example:"nwg0"`
+	// FetchInterface — интерфейс, через который скачивается список; пусто — по обычным маршрутам.
+	FetchInterface string `json:"fetchInterface" example:"nwg1"`
 	// TODO: Make required after 1.0.0.
 	Enable     *bool   `json:"enable" example:"true"`
 	URL        string  `json:"url" example:"https://example.com/list.txt"`
@@ -49,12 +53,13 @@ type SubscriptionReq struct {
 }
 
 type SubscriptionRes struct {
-	ID         intID.ID `json:"id" example:"0a1b2c3d" swaggertype:"string"`
-	Name       string   `json:"name" example:"Subscription"`
-	Interface  string   `json:"interface" example:"nwg0"`
-	Enable     bool     `json:"enable" example:"true"`
-	URL        string   `json:"url" example:"https://example.com/list.txt"`
-	Interval   uint32   `json:"interval" example:"86400"`
-	LastUpdate uint32   `json:"lastUpdate" example:"1700000000"`
+	ID             intID.ID `json:"id" example:"0a1b2c3d" swaggertype:"string"`
+	Name           string   `json:"name" example:"Subscription"`
+	Interface      string   `json:"interface" example:"nwg0"`
+	FetchInterface string   `json:"fetchInterface" example:"nwg1"`
+	Enable         bool     `json:"enable" example:"true"`
+	URL            string   `json:"url" example:"https://example.com/list.txt"`
+	Interval       uint32   `json:"interval" example:"86400"`
+	LastUpdate     uint32   `json:"lastUpdate" example:"1700000000"`
 	SubscriptionRulesRes
 }

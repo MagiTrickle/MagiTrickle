@@ -1,3 +1,4 @@
+import { interfaces } from "../../data/interfaces.svelte";
 import { t } from "../../data/locale.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
 
@@ -28,6 +29,19 @@ export function validateSubscriptionUrl(value: string) {
   }
 }
 
+// "/" cannot appear in a Linux interface name, so this never collides with a real one.
+const DIRECT_FETCH = "/direct";
+
+export function fetchInterfaceOptions() {
+  return [
+    { value: DIRECT_FETCH, label: t("Direct") },
+    ...interfaces.list.map((item) => ({ value: item.id, label: item.id, description: item.name })),
+  ];
+}
+
+export const toFetchSelect = (fetchInterface: string | undefined) => fetchInterface || DIRECT_FETCH;
+export const fromFetchSelect = (value: string) => (value === DIRECT_FETCH ? "" : value);
+
 export type VisibleSubscription = {
   group_index: number;
   ruleIndices: number[] | null;
@@ -50,6 +64,7 @@ type AddSubscriptionPayload = {
   name: string;
   rules: SubscriptionRule[];
   interface: string;
+  fetchInterface: string;
   interval: number;
 };
 
@@ -506,7 +521,10 @@ export class SubscriptionsStore {
         rules: SubscriptionRule[];
         lastUpdate: number;
         url?: string;
-      }>(`/subscriptions/${subscription.id}/sync`, { url: normalizedUrl });
+      }>(`/subscriptions/${subscription.id}/sync`, {
+        url: normalizedUrl,
+        fetchInterface: subscription.fetchInterface ?? "",
+      });
 
       this.tracker.acknowledgeUpdate(subscription, {
         url: updated.url ?? normalizedUrl,
@@ -560,6 +578,7 @@ export class SubscriptionsStore {
       rules: payload.rules,
       enable: true,
       interface: payload.interface || "",
+      fetchInterface: payload.fetchInterface,
       lastUpdate: Math.floor(Date.now() / 1000),
       interval: payload.interval,
     };

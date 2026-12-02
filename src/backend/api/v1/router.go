@@ -22,6 +22,9 @@ const (
 )
 
 // NewRouter собирает маршруты API v1
+//
+//	@title		MagiTrickle API
+//	@version	0.1
 func NewRouter(a app.Main) chi.Router {
 	h := NewHandler(a)
 	r := chi.NewRouter()

@@ -159,3 +159,16 @@ func TestSaveFailureIsReportedToClient(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionFetchInterfaceRoundTrip(t *testing.T) {
+	sub, err := SubscriptionFromReq(types.SubscriptionReq{Name: "s", Interface: "nwg0", FetchInterface: "nwg1", URL: "https://example.com/list.txt"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.FetchInterface != "nwg1" {
+		t.Fatalf("FetchInterface = %q, want nwg1", sub.FetchInterface)
+	}
+	if res := RespFromSubscription(sub, false); res.FetchInterface != "nwg1" {
+		t.Fatalf("response FetchInterface = %q, want nwg1", res.FetchInterface)
+	}
+}

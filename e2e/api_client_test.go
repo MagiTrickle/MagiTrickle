@@ -37,14 +37,16 @@ type SubRule struct {
 }
 
 type Subscription struct {
-	ID         string     `json:"id,omitempty"`
-	Name       string     `json:"name"`
-	Interface  string     `json:"interface"`
-	Enable     *bool      `json:"enable,omitempty"`
-	URL        string     `json:"url"`
-	Interval   *uint32    `json:"interval,omitempty"`
-	LastUpdate *uint32    `json:"lastUpdate,omitempty"`
-	Rules      *[]SubRule `json:"rules,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name"`
+	Interface string `json:"interface"`
+	// FetchInterface: the list is downloaded through this interface ("" — directly).
+	FetchInterface string     `json:"fetchInterface"`
+	Enable         *bool      `json:"enable,omitempty"`
+	URL            string     `json:"url"`
+	Interval       *uint32    `json:"interval,omitempty"`
+	LastUpdate     *uint32    `json:"lastUpdate,omitempty"`
+	Rules          *[]SubRule `json:"rules,omitempty"`
 }
 
 func ptr[T any](v T) *T { return &v }

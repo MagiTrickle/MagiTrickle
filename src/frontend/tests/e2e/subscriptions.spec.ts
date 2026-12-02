@@ -4,6 +4,7 @@ type Subscription = {
   id: string;
   name: string;
   interface: string;
+  fetchInterface?: string;
   enable: boolean;
   url: string;
   lastUpdate: number;
@@ -25,14 +26,16 @@ const makeSubscription = (id: string, url: string, name = `Subscription ${id}`):
 async function setupSubscriptions(page: Page, data: Subscription[]) {
   let subscriptions = structuredClone(data);
   let savedBody: { subscriptions: Subscription[] } | null = null;
-  let syncBody: { url?: string } | null = null;
+  let syncBody: { url?: string; fetchInterface?: string } | null = null;
+  let addedBody: Subscription | null = null;
+  const rulesRequests: URL[] = [];
 
   await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
   await page.route("**/groups?with_rules=true", async (route) =>
     route.fulfill({ json: { groups: [] } }),
   );
   await page.route("**/interfaces", async (route) =>
-    route.fulfill({ json: { interfaces: ["eth0", "wlan0"] } }),
+    route.fulfill({ json: { interfaces: [{ id: "eth0" }, { id: "wlan0" }] } }),
   );
   await page.route("**/subscriptions", async (route) => {
     if (route.request().method() === "PUT") {
@@ -41,8 +44,19 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
       await route.fulfill({ json: { status: "ok" } });
       return;
     }
+    if (route.request().method() === "POST") {
+      addedBody = route.request().postDataJSON();
+      await route.fulfill({ json: addedBody });
+      return;
+    }
 
     await route.fulfill({ json: { subscriptions } });
+  });
+  await page.route("**/subscriptions/rules?*", async (route) => {
+    rulesRequests.push(new URL(route.request().url()));
+    await route.fulfill({
+      json: { rules: [{ enable: true, id: "11112222", rule: "new.example.com", type: "domain" }] },
+    });
   });
   await page.route("**/subscriptions/*/sync", async (route) => {
     syncBody = route.request().postDataJSON();
@@ -79,6 +93,10 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
     get syncBody() {
       return syncBody;
     },
+    get addedBody() {
+      return addedBody;
+    },
+    rulesRequests,
   };
 }
 
@@ -129,5 +147,49 @@ test.describe("Subscriptions", () => {
     );
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
     await expect(page.locator(".subscription-rule")).toContainText("synced.example.com");
+  });
+
+  test("downloads the subscription through the chosen interface", async ({ page }) => {
+    const state = await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://old.example/list.txt"),
+    ]);
+
+    const fetchSelect = page.locator(".subscription-fetch-interface [data-select-trigger]").first();
+    await expect(fetchSelect).toContainText("Direct");
+    await fetchSelect.click();
+    await page.getByRole("option", { name: "wlan0" }).click();
+    await expect(fetchSelect).toContainText("wlan0");
+
+    await page.locator(".action.sync button").first().click();
+    await expect(page.getByText("Synced", { exact: true })).toBeVisible();
+    expect(state.syncBody?.fetchInterface).toBe("wlan0");
+
+    await page.locator("#save-subscriptions").click();
+    await expect(page.getByText("Saved")).toBeVisible();
+    expect(state.savedBody?.subscriptions[0].fetchInterface).toBe("wlan0");
+
+    await fetchSelect.click();
+    await page.getByRole("option", { name: "Direct" }).click();
+    await page.locator("#save-subscriptions").click();
+    await expect.poll(() => state.savedBody?.subscriptions[0].fetchInterface).toBe("");
+  });
+
+  test("previews and adds a subscription through the chosen interface", async ({ page }) => {
+    const state = await setupSubscriptions(page, []);
+
+    await page.locator(".subscription-controls-actions button").last().click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("#sub-url").fill("https://blocked.example/list.txt");
+    await dialog.locator("#sub-fetch-interface [data-select-trigger]").click();
+    await page.getByRole("option", { name: "wlan0" }).click();
+    await dialog.getByRole("button", { name: "Next" }).click();
+
+    await expect(dialog.getByText("Found rules: 1")).toBeVisible();
+    const preview = state.rulesRequests.at(-1);
+    expect(preview?.searchParams.get("url")).toBe("https://blocked.example/list.txt");
+    expect(preview?.searchParams.get("fetchInterface")).toBe("wlan0");
+
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await expect.poll(() => state.addedBody?.fetchInterface).toBe("wlan0");
   });
 });

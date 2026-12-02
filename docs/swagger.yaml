@@ -1,4 +1,98 @@
 definitions:
+  auth.LoginRequest:
+    properties:
+      login:
+        type: string
+      password:
+        type: string
+    type: object
+  auth.LoginResponse:
+    properties:
+      token:
+        type: string
+    type: object
+  auth.StatusResponse:
+    properties:
+      enabled:
+        type: boolean
+    type: object
+  types.DNSJournalAnswerRes:
+    properties:
+      name:
+        example: www.google.com
+        type: string
+      ttl:
+        example: 300
+        type: integer
+      type:
+        example: A
+        type: string
+      value:
+        example: 142.250.1.1
+        type: string
+    type: object
+  types.DNSJournalEntryRes:
+    properties:
+      answers:
+        items:
+          $ref: '#/definitions/types.DNSJournalAnswerRes'
+        type: array
+      client:
+        example: 192.168.1.10:53124
+        type: string
+      droppedAAAA:
+        type: boolean
+      id:
+        example: 42
+        type: integer
+      matches:
+        description: 'Matches — совпавшие наборы в порядке применения: действует последний.'
+        items:
+          $ref: '#/definitions/types.DNSJournalMatchRes'
+        type: array
+      name:
+        example: www.google.com
+        type: string
+      network:
+        example: udp
+        type: string
+      rcode:
+        example: NOERROR
+        type: string
+      time:
+        example: 1764672000000
+        type: integer
+      type:
+        example: A
+        type: string
+    type: object
+  types.DNSJournalMatchRes:
+    properties:
+      domain:
+        example: www.google.com
+        type: string
+      id:
+        example: 1a2b3c4e
+        type: string
+      kind:
+        enum:
+        - group
+        - subscription
+        example: group
+        type: string
+      name:
+        example: Google
+        type: string
+      rule:
+        example: '*google.com'
+        type: string
+      ruleId:
+        example: 0a1b2c3d
+        type: string
+      ruleType:
+        example: wildcard
+        type: string
+    type: object
   types.ErrorRes:
     properties:
       error:
@@ -68,6 +162,9 @@ definitions:
       id:
         example: nwg0
         type: string
+      name:
+        example: Home
+        type: string
     type: object
   types.InterfacesRes:
     properties:
@@ -121,6 +218,13 @@ definitions:
         example: domain
         type: string
     type: object
+  types.RulesReq:
+    properties:
+      rules:
+        items:
+          $ref: '#/definitions/types.RuleReq'
+        type: array
+    type: object
   types.RulesRes:
     properties:
       rules:
@@ -128,11 +232,211 @@ definitions:
           $ref: '#/definitions/types.RuleRes'
         type: array
     type: object
+  types.SubscriptionReq:
+    properties:
+      enable:
+        description: 'TODO: Make required after 1.0.0.'
+        example: true
+        type: boolean
+      fetchInterface:
+        description: FetchInterface — интерфейс, через который скачивается список;
+          пусто — по обычным маршрутам.
+        example: nwg1
+        type: string
+      id:
+        example: 0a1b2c3d
+        type: string
+      interface:
+        example: nwg0
+        type: string
+      interval:
+        example: 86400
+        type: integer
+      lastUpdate:
+        example: 1700000000
+        type: integer
+      name:
+        example: Subscription
+        type: string
+      rules:
+        items:
+          $ref: '#/definitions/types.SubscriptionRuleReq'
+        type: array
+      url:
+        example: https://example.com/list.txt
+        type: string
+    type: object
+  types.SubscriptionRes:
+    properties:
+      enable:
+        example: true
+        type: boolean
+      fetchInterface:
+        example: nwg1
+        type: string
+      id:
+        example: 0a1b2c3d
+        type: string
+      interface:
+        example: nwg0
+        type: string
+      interval:
+        example: 86400
+        type: integer
+      lastUpdate:
+        example: 1700000000
+        type: integer
+      name:
+        example: Subscription
+        type: string
+      rules:
+        items:
+          $ref: '#/definitions/types.SubscriptionRuleRes'
+        type: array
+      url:
+        example: https://example.com/list.txt
+        type: string
+    type: object
+  types.SubscriptionRuleReq:
+    properties:
+      enable:
+        example: true
+        type: boolean
+      id:
+        example: 0a1b2c3d
+        type: string
+      rule:
+        example: example.com
+        type: string
+      type:
+        example: domain
+        type: string
+    type: object
+  types.SubscriptionRuleRes:
+    properties:
+      enable:
+        example: true
+        type: boolean
+      id:
+        example: 0a1b2c3d
+        type: string
+      rule:
+        example: example.com
+        type: string
+      type:
+        example: domain
+        type: string
+    type: object
+  types.SubscriptionRulesRes:
+    properties:
+      rules:
+        items:
+          $ref: '#/definitions/types.SubscriptionRuleRes'
+        type: array
+    type: object
+  types.SubscriptionSyncReq:
+    properties:
+      fetchInterface:
+        description: FetchInterface заменяет интерфейс загрузки только для этой синхронизации.
+        example: nwg0
+        type: string
+      url:
+        example: https://example.com/list.txt
+        type: string
+    type: object
+  types.SubscriptionsReq:
+    properties:
+      subscriptions:
+        items:
+          $ref: '#/definitions/types.SubscriptionReq'
+        type: array
+    type: object
+  types.SubscriptionsRes:
+    properties:
+      subscriptions:
+        items:
+          $ref: '#/definitions/types.SubscriptionRes'
+        type: array
+    type: object
 info:
   contact: {}
   title: MagiTrickle API
   version: "0.1"
 paths:
+  /api/v1/auth:
+    get:
+      description: Показывает, требуется ли вход
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/auth.StatusResponse'
+      summary: Статус авторизации
+      tags:
+      - auth
+    post:
+      consumes:
+      - application/json
+      description: 'Проверяет логин и пароль Entware и возвращает токен для заголовка
+        "Authorization: Bearer <токен>"'
+      parameters:
+      - description: Тело запроса
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/auth.LoginRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/auth.LoginResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "404":
+          description: Авторизация выключена
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Вход
+      tags:
+      - auth
+  /api/v1/dns/journal:
+    get:
+      description: 'Поток Server-Sent Events: сначала событие hello (types.DNSJournalHelloRes),
+        затем entry на каждую запись. ID события — "<эпоха>:<ID записи>"'
+      parameters:
+      - description: ID последнего полученного события, чтобы продолжить поток
+        in: header
+        name: Last-Event-ID
+        type: string
+      produces:
+      - text/event-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.DNSJournalEntryRes'
+        "429":
+          description: Открыто слишком много журналов
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "503":
+          description: Журнал выключен
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Журнал DNS
+      tags:
+      - dns
   /api/v1/groups:
     get:
       description: Возвращает список групп
@@ -181,6 +485,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
         "500":
           description: Internal Server Error
           schema:
@@ -212,6 +520,10 @@ paths:
             $ref: '#/definitions/types.GroupsRes'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/types.ErrorRes'
         "500":
@@ -315,6 +627,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
         "500":
           description: Internal Server Error
           schema:
@@ -384,6 +700,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
         "500":
           description: Internal Server Error
           schema:
@@ -410,7 +730,7 @@ paths:
         name: json
         required: true
         schema:
-          $ref: '#/definitions/types.RulesRes'
+          $ref: '#/definitions/types.RulesReq'
       produces:
       - application/json
       responses:
@@ -424,6 +744,10 @@ paths:
             $ref: '#/definitions/types.ErrorRes'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/types.ErrorRes'
         "500":
@@ -538,6 +862,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
         "500":
           description: Internal Server Error
           schema:
@@ -545,6 +873,212 @@ paths:
       summary: Обновить правило
       tags:
       - rules
+  /api/v1/subscriptions:
+    get:
+      description: Возвращает список подписок
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.SubscriptionsRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Получить список подписок
+      tags:
+      - subscriptions
+    post:
+      consumes:
+      - application/json
+      description: Создает подписку
+      parameters:
+      - description: Сохранить изменения в конфигурационный файл
+        in: query
+        name: save
+        type: boolean
+      - description: Тело запроса
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/types.SubscriptionReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Создать подписку
+      tags:
+      - subscriptions
+    put:
+      consumes:
+      - application/json
+      description: Обновляет список подписок
+      parameters:
+      - description: Сохранить изменения в конфигурационный файл
+        in: query
+        name: save
+        type: boolean
+      - description: Тело запроса
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/types.SubscriptionsReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Обновить список подписок
+      tags:
+      - subscriptions
+  /api/v1/subscriptions/{subscriptionID}:
+    delete:
+      description: Удаляет подписку
+      parameters:
+      - description: ID подписки
+        in: path
+        name: subscriptionID
+        required: true
+        type: string
+      - description: Сохранить изменения в конфигурационный файл
+        in: query
+        name: save
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Удалить подписку
+      tags:
+      - subscriptions
+  /api/v1/subscriptions/{subscriptionID}/sync:
+    post:
+      consumes:
+      - application/json
+      description: Загружает правила по URL и обновляет подписку
+      parameters:
+      - description: ID подписки
+        in: path
+        name: subscriptionID
+        required: true
+        type: string
+      - description: Сохранить изменения в конфигурационный файл
+        in: query
+        name: save
+        type: boolean
+      - description: Переопределение URL для синхронизации
+        in: body
+        name: json
+        schema:
+          $ref: '#/definitions/types.SubscriptionSyncReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Синхронизировать подписку
+      tags:
+      - subscriptions
+  /api/v1/subscriptions/rules:
+    get:
+      description: Загружает правила по URL, без сохранения
+      parameters:
+      - description: URL подписки
+        in: query
+        name: url
+        required: true
+        type: string
+      - description: Интерфейс, через который скачать список
+        in: query
+        name: fetchInterface
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.SubscriptionRulesRes'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Получить правила подписки по URL
+      tags:
+      - subscriptions
   /api/v1/system/config/save:
     post:
       description: Сохраняет текущую конфигурацию в постоянную память

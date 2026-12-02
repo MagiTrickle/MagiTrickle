@@ -22,6 +22,7 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 	}
 	sub.Name = req.Name
 	sub.Interface = req.Interface
+	sub.FetchInterface = req.FetchInterface
 	sub.URL = req.URL
 	sub.Enable = true
 	if req.Enable != nil {
@@ -78,13 +79,14 @@ func RespFromSubscriptions(subs []*models.Subscription) types.SubscriptionsRes {
 
 func RespFromSubscription(sub *models.Subscription, withRules bool) types.SubscriptionRes {
 	res := types.SubscriptionRes{
-		ID:         sub.ID,
-		Name:       sub.Name,
-		Interface:  sub.Interface,
-		Enable:     sub.Enable,
-		URL:        sub.URL,
-		Interval:   sub.Interval,
-		LastUpdate: sub.LastUpdate,
+		ID:             sub.ID,
+		Name:           sub.Name,
+		Interface:      sub.Interface,
+		FetchInterface: sub.FetchInterface,
+		Enable:         sub.Enable,
+		URL:            sub.URL,
+		Interval:       sub.Interval,
+		LastUpdate:     sub.LastUpdate,
 	}
 	if withRules {
 		res.SubscriptionRulesRes = RespFromSubscriptionRules(sub.Rules)

@@ -47,6 +47,14 @@ go test ./models/...             # single package
 go test ./tests/ -run TestInteg  # specific integration test
 ```
 
+API docs (`docs/swagger.yaml`) are generated from the `@Summary`/`@Router` annotations on the handlers; regenerate after changing the API:
+```sh
+cd src/backend
+go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g api/v1/router.go -d . -o ../../docs --outputTypes yaml
+```
+
+**Every backend feature must come with E2E tests** in `e2e/` (Go, on the emulated Keenetic; see `e2e/README.md`), not only unit tests: they show the feature working on a real router (real kernel, iptables, ndm, the installed package). Add them in the same change and run them (`./emulator.sh start`, then `E2E_REUSE=1 go test -run <Name> -v .`) before calling the feature done. If a case cannot be reproduced on the emulator, say so in the test (`t.Skip` with the reason) and in `e2e/README.md`. Frontend changes get Playwright tests (`src/frontend/tests/e2e/`).
+
 ### Architecture
 
 The root package (`src/backend/*.go`) contains the `App` struct — the central coordinator:
@@ -57,7 +65,7 @@ The root package (`src/backend/*.go`) contains the `App` struct — the central 
 - **`dns.go`** — DNS hooks for both interception modes; resolved addresses go to the cache and then to `routing.Table.AddAddresses`
 - **`dns_journal.go`** — writes every A/AAAA/CNAME answer the client gets into the DNS journal, with the rule sets it matched (`routing.Table.Match`, in apply order: the last one wins)
 - **`dns_interception.go`** — picks the DNS interception mode (`dnsProxy.mode`: `auto`, `nfqueue`, `proxy`) and starts it
-- **`subscriptions.go`** — subscription fetching and auto-update scheduling. `subscriptionSyncMu` only serializes syncs and is held during the download instead of `stateMu`, so edits don't wait for a slow source. A download is applied only if the subscription's URL and rule objects are still the same (`sameFetchInput`); otherwise it is dropped — auto-update retries on the next tick, a manual sync returns `ErrSubscriptionChanged` (409)
+- **`subscriptions.go`** — subscription fetching and auto-update scheduling. A subscription's `fetch_interface` binds the download to that interface (`SO_BINDTODEVICE`, like `curl --interface`; the host name still resolves through the system DNS), for lists not reachable directly. `subscriptionSyncMu` only serializes syncs and is held during the download instead of `stateMu`, so edits don't wait for a slow source. A download is applied only if the subscription's URL and rule objects are still the same (`sameFetchInput`); otherwise it is dropped — auto-update retries on the next tick, a manual sync returns `ErrSubscriptionChanged` (409)
 
 Key sub-packages:
 
@@ -82,7 +90,7 @@ Key sub-packages:
 
 DNS answers are intercepted in one of two ways, chosen by `dnsProxy.mode` (`dns_interception.go`):
 
-- `nfqueue` — `utils/dnsNFQueue`: answers leaving port 53 (UDP and TCP) through the `link` interfaces are sent by `mangle POSTROUTING` (chain `MT_DNSQ`, appended at the end so ndm's own mangle rules still apply) to NFQUEUE `nfqueue.queueNum` (default 3553) with `--queue-bypass`, and the queue is fail-open, so DNS keeps working when the daemon is gone or slow. `dnsQueueHook` processes each answer before the client gets it; UDP answers can be rewritten (AAAA dropped, fake PTR as NXDOMAIN), TCP answers are only observed. Covers the router's DNS server and external servers queried directly by clients
+- `nfqueue` — `utils/dnsNFQueue`: answers leaving port 53 (UDP and TCP) through any interface but `lo` (not only `link`: clients also sit in guest segments and behind VPN servers; `lo` carries the router's own lookups) are sent by `mangle POSTROUTING` (chain `MT_DNSQ`, appended at the end so ndm's own mangle rules still apply) to NFQUEUE `nfqueue.queueNum` (default 3553) with `--queue-bypass`, and the queue is fail-open, so DNS keeps working when the daemon is gone or slow. `dnsQueueHook` processes each answer before the client gets it; UDP answers can be rewritten (AAAA dropped, fake PTR as NXDOMAIN), TCP answers are only observed. Covers the router's DNS server and external servers queried directly by clients
 - `proxy` — iptables `nat PREROUTING` redirects port 53 on the router's addresses → 3553 (`disableRemap53` turns it off), and `dnsMITMProxy` forwards queries to upstream (default `127.0.0.1:53`); `dnsRequestHook`/`dnsResponseHook` intercept them
 - `auto` (default) — `nfqueue` if the queue can be bound and the NFQUEUE target exists, otherwise `proxy`; always `proxy` with `disableRemap53`. On Keenetic, NFQUEUE is supported but may be disabled in the router's configuration (as in the default e2e emulator, which therefore runs on the proxy); `e2e/nfqueue_test.go` covers it where it is enabled (see `e2e/README.md`)
 

@@ -37,7 +37,7 @@ func (a *App) startDNSInterception(ctx context.Context, errChan chan error, inte
 	return a.startDNSProxy(ctx, errChan, interfaceAddrs)
 }
 
-// startDNSQueue слушает очередь NFQUEUE и направляет в неё DNS-ответы, уходящие через Link.
+// startDNSQueue слушает очередь NFQUEUE и направляет в неё DNS-ответы клиентам на всех интерфейсах.
 func (a *App) startDNSQueue(ctx context.Context, errChan chan error) (stop func(), err error) {
 	cfg := a.cfg()
 	interceptor, err := dnsNFQueue.Open(cfg.DNSProxy.NFQueue.QueueNum, a.dnsQueueHook)
@@ -45,7 +45,7 @@ func (a *App) startDNSQueue(ctx context.Context, errChan chan error) (stop func(
 		return nil, err
 	}
 	// Очередь слушается раньше правил: с --queue-bypass первые ответы иначе прошли бы мимо.
-	queue := a.nfHelper.DNSQueue("DNSQ", cfg.Link, cfg.DNSProxy.NFQueue.QueueNum)
+	queue := a.nfHelper.DNSQueue("DNSQ", cfg.DNSProxy.NFQueue.QueueNum)
 	if err := queue.Enable(); err != nil {
 		_ = interceptor.Close()
 		return nil, fmt.Errorf("failed to add NFQUEUE rules: %w", err)
