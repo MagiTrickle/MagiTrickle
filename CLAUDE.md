@@ -53,6 +53,8 @@ cd src/backend
 go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g api/v1/router.go -d . -o ../../docs --outputTypes yaml
 ```
 
+**Every backend feature must come with E2E tests** in `e2e/` (Go, on the emulated Keenetic; see `e2e/README.md`), not only unit tests: they show the feature working on a real router (real kernel, iptables, ndm, the installed package). Add them in the same change and run them (`./emulator.sh start`, then `E2E_REUSE=1 go test -run <Name> -v .`) before calling the feature done. If a case cannot be reproduced on the emulator, say so in the test (`t.Skip` with the reason) and in `e2e/README.md`. Frontend changes get Playwright tests (`src/frontend/tests/e2e/`).
+
 ### Architecture
 
 The root package (`src/backend/*.go`) contains the `App` struct — the central coordinator:
@@ -63,7 +65,7 @@ The root package (`src/backend/*.go`) contains the `App` struct — the central 
 - **`dns.go`** — DNS hooks for both interception modes; resolved addresses go to the cache and then to `routing.Table.AddAddresses`
 - **`dns_journal.go`** — writes every A/AAAA/CNAME answer the client gets into the DNS journal, with the rule sets it matched (`routing.Table.Match`, in apply order: the last one wins)
 - **`dns_interception.go`** — picks the DNS interception mode (`dnsProxy.mode`: `auto`, `nfqueue`, `proxy`) and starts it
-- **`subscriptions.go`** — subscription fetching and auto-update scheduling. `subscriptionSyncMu` only serializes syncs and is held during the download instead of `stateMu`, so edits don't wait for a slow source. A download is applied only if the subscription's URL and rule objects are still the same (`sameFetchInput`); otherwise it is dropped — auto-update retries on the next tick, a manual sync returns `ErrSubscriptionChanged` (409)
+- **`subscriptions.go`** — subscription fetching and auto-update scheduling. A subscription's `fetch_interface` binds the download to that interface (`SO_BINDTODEVICE`, like `curl --interface`; the host name still resolves through the system DNS), for lists not reachable directly. `subscriptionSyncMu` only serializes syncs and is held during the download instead of `stateMu`, so edits don't wait for a slow source. A download is applied only if the subscription's URL and rule objects are still the same (`sameFetchInput`); otherwise it is dropped — auto-update retries on the next tick, a manual sync returns `ErrSubscriptionChanged` (409)
 
 Key sub-packages:
 

@@ -238,6 +238,11 @@ definitions:
         description: 'TODO: Make required after 1.0.0.'
         example: true
         type: boolean
+      fetchInterface:
+        description: FetchInterface — интерфейс, через который скачивается список;
+          пусто — по обычным маршрутам.
+        example: nwg1
+        type: string
       id:
         example: 0a1b2c3d
         type: string
@@ -266,6 +271,9 @@ definitions:
       enable:
         example: true
         type: boolean
+      fetchInterface:
+        example: nwg1
+        type: string
       id:
         example: 0a1b2c3d
         type: string
@@ -328,6 +336,10 @@ definitions:
     type: object
   types.SubscriptionSyncReq:
     properties:
+      fetchInterface:
+        description: FetchInterface заменяет интерфейс загрузки только для этой синхронизации.
+        example: nwg0
+        type: string
       url:
         example: https://example.com/list.txt
         type: string
@@ -1044,6 +1056,10 @@ paths:
         in: query
         name: url
         required: true
+        type: string
+      - description: Интерфейс, через который скачать список
+        in: query
+        name: fetchInterface
         type: string
       produces:
       - application/json

@@ -7,9 +7,23 @@
   import { interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
   import { handleIntervalChange, intervals } from "../components/SubscriptionPanel.svelte";
-  import { normalizeSubscriptionUrl, validateSubscriptionUrl } from "../subscriptions.svelte";
+  import {
+    fetchInterfaceOptions,
+    fromFetchSelect,
+    normalizeSubscriptionUrl,
+    toFetchSelect,
+    validateSubscriptionUrl,
+  } from "../subscriptions.svelte";
 
-  import { Info, Link, LoaderCircle, Network, Refresh, Type } from "../../../components/ui/icons";
+  import {
+    CloudSync,
+    Info,
+    Link,
+    LoaderCircle,
+    Network,
+    Refresh,
+    Type,
+  } from "../../../components/ui/icons";
   import type { SubscriptionRule } from "../../../types";
   import { fetcher } from "../../../utils/fetcher";
 
@@ -26,6 +40,7 @@
   let url = $state("");
   let name = $state("");
   let selectedInterface = $state("");
+  let fetchInterface = $state("");
   let selectedInterval = $state(86400);
   let rules = $state<SubscriptionRule[]>([]);
   let isLoading = $state(false);
@@ -48,6 +63,7 @@
     url = "";
     name = "";
     selectedInterface = interfaces.list[0]?.id || "";
+    fetchInterface = "";
     selectedInterval = 86400;
     rules = [];
     isLoading = false;
@@ -84,9 +100,9 @@
     fetchError = false;
     try {
       url = normalizedUrl;
-      const res = await fetcher.get<{ rules: SubscriptionRule[] }>(
-        `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}`,
-      );
+      const query = new URLSearchParams({ url: normalizedUrl });
+      if (fetchInterface) query.set("fetchInterface", fetchInterface);
+      const res = await fetcher.get<{ rules: SubscriptionRule[] }>(`/subscriptions/rules?${query}`);
       rules = res.rules;
       step = 2;
       if (!selectedInterface) {
@@ -110,6 +126,7 @@
       name,
       rules,
       interface: selectedInterface,
+      fetchInterface,
       interval: selectedInterval,
     });
     handleClose();
@@ -154,6 +171,24 @@
               fetchError = false;
             }}
             autofocus
+          />
+        </div>
+      </div>
+      <div class="field">
+        <label for="sub-fetch-interface">{t("Download via")}</label>
+        <div class="subscription-input-wrapper">
+          <span class="icon"><CloudSync size={18} /></span>
+          <Select
+            id="sub-fetch-interface"
+            options={fetchInterfaceOptions()}
+            selected={toFetchSelect(fetchInterface)}
+            onValueChange={(value) => {
+              fetchInterface = fromFetchSelect(value);
+              error = null;
+              fetchError = false;
+            }}
+            ariaLabel={t("Download via")}
+            class="interface-select"
           />
         </div>
       </div>

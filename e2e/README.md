@@ -3,7 +3,7 @@
 The suite installs the real `.ipk` (entware `aarch64-3.10_kn`) into KeeneticOS running under
 [router-emulator](https://github.com/stavultras/router-emulator) and drives it over SSH, the Keenetic RCI
 and MagiTrickle's own API. It covers the package/init script, DNS -> ipset -> iptables/ip rule plumbing,
-every rule type, subscriptions, the DNS journal stream, auth, persistence, and the `ndm/netfilter.d` hook (triggered both by running
+every rule type, subscriptions (including downloading a list through a chosen interface), the DNS journal stream, auth, persistence, and the `ndm/netfilter.d` hook (triggered both by running
 the script and by switching interfaces through RCI so that ndm calls it for real).
 
 ## Prerequisites
@@ -43,6 +43,13 @@ NFQUEUE interception has its own tests:
 - `nfqueue_test.go` (skipped where the kernel has no NFQUEUE) — answers of the router's port 53 to the LAN, over UDP
   and TCP, from ndm's own DNS server and from a helper that takes port 53 over (`opkg dns-override`); AAAA dropping
   and fake PTR; the queue rules coming back after ndm rewrites the tables; DNS surviving `kill -9`.
+
+## Subscriptions fetched through an interface
+
+`fetch_interface_test.go` needs a list reachable only through one interface. The router kernel has no network
+namespaces, so a veth (`mtfetch0`) carries the address of a helper HTTP server that is itself bound to it
+(`SO_BINDTODEVICE`): a bound socket accepts only packets sent through the same device, so the server refuses
+direct connections and answers those bound to `mtfetch0`. The test checks this model before relying on it.
 
 ## Known flakiness
 

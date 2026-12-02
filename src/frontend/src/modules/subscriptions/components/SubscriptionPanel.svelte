@@ -32,7 +32,13 @@
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
-  import { SUBSCRIPTIONS_STORE_CONTEXT, type SubscriptionsStore } from "../subscriptions.svelte";
+  import {
+    fetchInterfaceOptions,
+    fromFetchSelect,
+    SUBSCRIPTIONS_STORE_CONTEXT,
+    toFetchSelect,
+    type SubscriptionsStore,
+  } from "../subscriptions.svelte";
   import SubscriptionRuleRow from "./SubscriptionRuleRow.svelte";
 
   import {
@@ -298,6 +304,19 @@
                       })}
                     class="subscription-interval"
                     ariaLabel={t("Update every")}
+                  />
+                </span>
+                <span class="update-interval update-fetch">
+                  <span class="update-sep">•</span>
+                  <span class="interval-label">{t("via")}</span>
+                  <Select
+                    options={fetchInterfaceOptions()}
+                    selected={toFetchSelect(subscription.fetchInterface)}
+                    onValueChange={(value) =>
+                      (subscription.fetchInterface = fromFetchSelect(value))}
+                    class="subscription-fetch-interface"
+                    ariaLabel={t("Download via")}
+                    title={t("Interface to download the list through")}
                   />
                 </span>
               </span>
@@ -580,6 +599,11 @@
     align-items: center;
   }
 
+  /* The separator lives inside the block so it wraps to the next line with it. */
+  .update-fetch .update-sep {
+    margin-right: 0.3rem;
+  }
+
   .update-interval :global([data-select-trigger]) {
     padding: 0.1rem 0.3rem;
     font-size: 0.85rem;
@@ -592,6 +616,10 @@
 
   .update-interval :global(.selected-value) {
     padding-left: 0;
+  }
+
+  .update-interval :global(.selected-description) {
+    display: none;
   }
 
   .subscription-rules-header {

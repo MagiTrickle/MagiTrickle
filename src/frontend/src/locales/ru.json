@@ -190,5 +190,8 @@
   "which is applied later and will still win.": "которая применяется позже и останется в приоритете.",
   "Rule added to group": "Правило добавлено в группу",
   "Don't forget to save changes": "Не забудьте сохранить изменения",
-  "The rule is not in the subscriptions shown here: save their changes or reload the page and try again": "Правила нет в показанных подписках: сохраните их изменения или перезагрузите страницу и попробуйте снова"
+  "The rule is not in the subscriptions shown here: save their changes or reload the page and try again": "Правила нет в показанных подписках: сохраните их изменения или перезагрузите страницу и попробуйте снова",
+  "Direct": "Напрямую",
+  "Download via": "Загружать через",
+  "Interface to download the list through": "Через какой интерфейс скачивать список"
 }

@@ -181,7 +181,7 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, changed, err := h.app.SyncSubscriptionByID(id, time.Now(), req.URL)
+	target, changed, err := h.app.SyncSubscriptionByID(id, time.Now(), req.URL, req.FetchInterface)
 	if err != nil {
 		switch {
 		case errors.Is(err, app.ErrSubscriptionNotFound):
@@ -261,7 +261,8 @@ func (h *Handler) DeleteSubscription(w http.ResponseWriter, r *http.Request) {
 //	@Description	Загружает правила по URL, без сохранения
 //	@Tags			subscriptions
 //	@Produce		json
-//	@Param			url	query		string	true	"URL подписки"
+//	@Param			url				query		string	true	"URL подписки"
+//	@Param			fetchInterface	query		string	false	"Интерфейс, через который скачать список"
 //	@Success		200	{object}	types.SubscriptionRulesRes
 //	@Failure		400	{object}	types.ErrorRes
 //	@Failure		502	{object}	types.ErrorRes
@@ -272,7 +273,7 @@ func (h *Handler) GetSubscriptionRules(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, "subscription url is required")
 		return
 	}
-	list, err := subscriptions.FetchList(url)
+	list, err := subscriptions.FetchList(url, r.URL.Query().Get("fetchInterface"))
 	if err != nil {
 		utils.WriteError(w, http.StatusBadGateway, err.Error())
 		return

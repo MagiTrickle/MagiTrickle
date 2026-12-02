@@ -49,7 +49,7 @@ type Main interface {
 	ReplaceSubscriptions(subscriptions []*models.Subscription) error
 	AddSubscription(subscription *models.Subscription) error
 	RemoveSubscriptionByID(id intID.ID) (bool, error)
-	SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride string) (result SubscriptionSyncResult, changed bool, err error)
+	SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride string, fetchInterfaceOverride *string) (result SubscriptionSyncResult, changed bool, err error)
 	SyncDueSubscriptions(now time.Time) (bool, error)
 	ListInterfaces() ([]models.InterfaceInfo, error)
 	LoadConfig() error

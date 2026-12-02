@@ -64,6 +64,7 @@ export const SubscriptionSchema = object({
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), randomId()),
   name: fallback(string(), ""),
   interface: string(),
+  fetchInterface: fallback(optional(string()), ""),
   enable: fallback(boolean(), true),
   rules: array(SubscriptionRuleSchema),
   url: string(),

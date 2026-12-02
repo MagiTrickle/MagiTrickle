@@ -47,7 +47,10 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 	}
 }
 
-func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride string) (app.SubscriptionSyncResult, bool, error) {
+// SyncSubscriptionByID скачивает подписку и обновляет её правила. urlOverride
+// сохраняется в подписку; fetchInterfaceOverride (nil — как в подписке)
+// действует только на это скачивание.
+func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride string, fetchInterfaceOverride *string) (app.SubscriptionSyncResult, bool, error) {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 
@@ -62,6 +65,10 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 	if fetchURL == "" {
 		fetchURL = sub.URL
 	}
+	fetchInterface := sub.FetchInterface
+	if fetchInterfaceOverride != nil {
+		fetchInterface = *fetchInterfaceOverride
+	}
 	existingRules := sub.Rules
 	a.stateMu.RUnlock()
 
@@ -69,7 +76,7 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionInvalid
 	}
 
-	list, err := subscriptions.FetchList(fetchURL)
+	list, err := subscriptions.FetchList(fetchURL, fetchInterface)
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %v", app.ErrSubscriptionFetch, err)
 	}
@@ -134,7 +141,7 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 
 	plans := make([]subscriptionPlan, 0, len(due))
 	for _, sub := range due {
-		list, err := subscriptions.FetchList(sub.URL)
+		list, err := subscriptions.FetchList(sub.URL, sub.FetchInterface)
 		if err != nil {
 			log.Error().Err(err).Str("subscription", sub.ID.String()).Msg("failed to fetch subscription")
 			continue

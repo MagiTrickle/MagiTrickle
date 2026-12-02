@@ -3,15 +3,22 @@ package subscriptions
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const fetchTimeout = 15 * time.Second
 const maxFetchRedirects = 5
 
-func FetchList(rawURL string) (string, error) {
+// FetchList скачивает список по URL. Непустой iface привязывает соединения
+// к этому интерфейсу (SO_BINDTODEVICE, как curl --interface); имя хоста при
+// этом разрешается как обычно, через системный DNS.
+func FetchList(rawURL, iface string) (string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return "", fmt.Errorf("invalid url")
@@ -20,8 +27,15 @@ func FetchList(rawURL string) (string, error) {
 		return "", fmt.Errorf("unsupported url scheme")
 	}
 
+	transport, err := fetchTransport(iface)
+	if err != nil {
+		return "", err
+	}
+	defer transport.CloseIdleConnections()
+
 	client := &http.Client{
-		Timeout: fetchTimeout,
+		Transport: transport,
+		Timeout:   fetchTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -72,4 +86,32 @@ func FetchList(rawURL string) (string, error) {
 
 func isSupportedFetchURL(parsed *url.URL) bool {
 	return parsed != nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https")
+}
+
+func fetchTransport(iface string) (*http.Transport, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if iface == "" {
+		return transport, nil
+	}
+	if _, err := net.InterfaceByName(iface); err != nil {
+		return nil, fmt.Errorf("interface %s: %w", iface, err)
+	}
+	dialer := &net.Dialer{
+		Timeout:   fetchTimeout,
+		KeepAlive: 30 * time.Second,
+		Control: func(network, address string, conn syscall.RawConn) error {
+			var bindErr error
+			if err := conn.Control(func(fd uintptr) {
+				bindErr = unix.BindToDevice(int(fd), iface)
+			}); err != nil {
+				return err
+			}
+			if bindErr != nil {
+				return fmt.Errorf("bind to interface %s: %w", iface, bindErr)
+			}
+			return nil
+		},
+	}
+	transport.DialContext = dialer.DialContext
+	return transport, nil
 }
