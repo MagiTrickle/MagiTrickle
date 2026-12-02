@@ -24,6 +24,8 @@ app:
     maxIdleConns: 10
     maxConcurrent: 100
     timeout: 5s
+  dnsJournal:
+    size: 1000
   netfilter:
     iptables:
       chainPrefix: MT_

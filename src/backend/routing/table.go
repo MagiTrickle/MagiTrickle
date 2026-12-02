@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"magitrickle/rulesets"
+	"magitrickle/utils/intID"
 	"magitrickle/utils/netfilterTools"
 	"magitrickle/utils/recordsCache"
 
@@ -404,4 +405,41 @@ func (r netfilterRouter) Commit(routes []Route) error {
 		list[i] = nfRoute
 	}
 	return r.router.Commit(list)
+}
+
+// Match — набор правил, под который подпало одно из имён DNS-ответа.
+type Match struct {
+	RuleSetID    intID.ID
+	RuleSetName  string
+	Subscription bool
+	// Name — имя из ответа, подпавшее под правило.
+	Name string
+	Rule rulesets.MatchedRule
+}
+
+// Match возвращает наборы, под которые подпадает хотя бы одно из имён, в
+// порядке применения: при пересечении действует последний.
+func (t *Table) Match(names []string) []Match {
+	if len(names) == 0 {
+		return nil
+	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	var matches []Match
+	for _, e := range t.entries {
+		name, rule, ok := e.ruleSet.Find(names)
+		if !ok {
+			continue
+		}
+		matches = append(matches, Match{
+			RuleSetID:    e.ruleSet.ID,
+			RuleSetName:  e.ruleSet.Name,
+			Subscription: e.ruleSet.Subscription,
+			Name:         name,
+			Rule:         rule,
+		})
+	}
+	return matches
 }

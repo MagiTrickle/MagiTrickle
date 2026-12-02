@@ -55,6 +55,125 @@ function randomLogLine() {
 
 let sse_id = 0;
 
+const JOURNAL_EPOCH = Math.random().toString(16).slice(2, 10);
+const JOURNAL_SIZE = 1000;
+const JOURNAL: any[] = [];
+let journalNextId = 1;
+const journalListeners = new Set<() => void>();
+
+function domainForRule(rule: { type: string; rule: string }) {
+  const sub = randomPick(["www", "api", "cdn", "static", "m"]);
+  switch (rule.type) {
+    case "namespace":
+      return Math.random() < 0.5 ? rule.rule : `${sub}.${rule.rule}`;
+    case "wildcard":
+      return rule.rule.replaceAll("*", sub).replaceAll("?", "x");
+    case "domain":
+      return rule.rule;
+    default:
+      return null;
+  }
+}
+
+function randomPick<T>(array: T[]): T {
+  return array[Math.floor(Math.random() * array.length)];
+}
+
+function randomJournalEntry() {
+  const type = Math.random() < 0.75 ? "A" : "AAAA";
+  const client = `192.168.1.${10 + Math.floor(Math.random() * 20)}:${40000 + Math.floor(Math.random() * 20000)}`;
+  const matches: any[] = [];
+  let name = randomPick([
+    "example.org",
+    "news.ycombinator.com",
+    "updates.vendor.net",
+    "time.cloudflare.com",
+    "github.com",
+  ]);
+
+  const roll = Math.random();
+  if (roll < 0.15) {
+    const sub = SUBSCRIPTIONS[0];
+    const rule = randomPick(sub.rules);
+    name = `www.${rule.rule}`;
+    matches.push({
+      kind: "subscription",
+      id: sub.id,
+      name: sub.name,
+      ruleId: rule.id,
+      ruleType: rule.type,
+      rule: rule.rule,
+      domain: name,
+    });
+  }
+  if (roll > 0.4) {
+    const group = randomPick(DATA.groups as any[]);
+    const rule = group.rules.length ? randomPick(group.rules as any[]) : null;
+    const domain = rule && domainForRule(rule);
+    if (domain) {
+      name = domain;
+      matches.push({
+        kind: "group",
+        id: group.id,
+        name: group.name,
+        ruleId: rule.id,
+        ruleType: rule.type,
+        rule: rule.rule,
+        domain,
+      });
+    }
+  }
+
+  const nx = Math.random() < 0.05;
+  const answers = nx
+    ? []
+    : [
+        ...(Math.random() < 0.3
+          ? [
+              {
+                name,
+                type: "CNAME",
+                value: `edge-${Math.floor(Math.random() * 9)}.cdn.example.net`,
+                ttl: 300,
+              },
+            ]
+          : []),
+        {
+          name,
+          type,
+          value:
+            type === "A"
+              ? `203.0.113.${Math.floor(Math.random() * 255)}`
+              : `2001:db8::${Math.floor(Math.random() * 999)}`,
+          ttl: 60 + Math.floor(Math.random() * 600),
+        },
+      ];
+
+  return {
+    id: journalNextId++,
+    time: Date.now(),
+    client,
+    network: Math.random() < 0.9 ? "udp" : "tcp",
+    name,
+    type,
+    rcode: nx ? "NXDOMAIN" : "NOERROR",
+    answers,
+    matches,
+  };
+}
+
+function addJournalEntry() {
+  JOURNAL.push(randomJournalEntry());
+  if (JOURNAL.length > JOURNAL_SIZE) JOURNAL.splice(0, JOURNAL.length - JOURNAL_SIZE);
+  journalListeners.forEach((notify) => notify());
+}
+
+for (let i = 0; i < 60; i++) addJournalEntry();
+(function tick() {
+  addJournalEntry();
+  setTimeout(tick, Math.round(Math.random() * 1500));
+})();
+
 const PORT = 6969;
 const STATIC_TOKEN = "magitrickle_mock_token_2026";
 const AUTH_ENABLED = true;
@@ -174,6 +293,38 @@ app.delete(`${API_BASE}/subscriptions/:id`, async (c) => {
 });
 
 app.get(`${API_BASE}/system/interfaces`, (c) => c.json(INTERFACES));
+
+app.get(`${API_BASE}/dns/journal`, (c) => {
+  const [epoch, idStr] = (c.req.header("Last-Event-ID") ?? "").split(":");
+  const resumed = epoch === JOURNAL_EPOCH && Number(idStr) < journalNextId;
+  let last = resumed ? Number(idStr) : 0;
+
+  return streamSSE(c, async (stream) => {
+    let wake: (() => void) | null = null;
+    const notify = () => wake?.();
+    journalListeners.add(notify);
+    stream.onAbort(() => {
+      journalListeners.delete(notify);
+      wake?.();
+    });
+
+    await stream.writeSSE({
+      event: "hello",
+      data: JSON.stringify({ size: JOURNAL_SIZE, resumed }),
+    });
+    while (!stream.aborted) {
+      for (const entry of JOURNAL.filter((e) => e.id > last)) {
+        await stream.writeSSE({
+          event: "entry",
+          id: `${JOURNAL_EPOCH}:${entry.id}`,
+          data: JSON.stringify(entry),
+        });
+        last = entry.id;
+      }
+      await new Promise<void>((resolve) => (wake = resolve));
+    }
+  });
+});
 app.get(`${API_BASE}/logs`, async (c) => {
   return streamSSE(c, async (stream) => {
     while (true) {

@@ -6,6 +6,7 @@
   import PageControls from "../../components/layout/PageControls.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import { t } from "../../data/locale.svelte";
+  import { navigation } from "../../data/navigation.svelte";
   import SubscriptionPanel from "./components/SubscriptionPanel.svelte";
   import SubscriptionSearch from "./components/SubscriptionSearch.svelte";
   import AddSubscriptionDialog from "./dialogs/AddSubscriptionDialog.svelte";
@@ -36,6 +37,7 @@
 
   const store = new SubscriptionsStore({ onRenderComplete: () => onRenderComplete?.() });
   setContext(SUBSCRIPTIONS_STORE_CONTEXT, store);
+  navigation.subscriptions = store;
 
   let selectedIds = $state<string[]>([]);
   let selectedItems = $derived(store.data.filter((item) => selectedIds.includes(item.id)));
@@ -69,6 +71,7 @@
   });
 
   onDestroy(() => {
+    if (navigation.subscriptions === store) navigation.subscriptions = null;
     store.destroy();
   });
 </script>

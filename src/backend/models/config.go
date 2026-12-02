@@ -10,12 +10,13 @@ type Config struct {
 }
 
 type AppConfig struct {
-	HTTPWeb           AppConfigHTTPWeb   `yaml:"httpWeb"`
-	DNSProxy          AppConfigDNSProxy  `yaml:"dnsProxy"`
-	Netfilter         AppConfigNetfilter `yaml:"netfilter"`
-	Link              []string           `yaml:"link"`
-	ShowAllInterfaces bool               `yaml:"showAllInterfaces"`
-	LogLevel          string             `yaml:"logLevel"`
+	HTTPWeb           AppConfigHTTPWeb    `yaml:"httpWeb"`
+	DNSProxy          AppConfigDNSProxy   `yaml:"dnsProxy"`
+	DNSJournal        AppConfigDNSJournal `yaml:"dnsJournal"`
+	Netfilter         AppConfigNetfilter  `yaml:"netfilter"`
+	Link              []string            `yaml:"link"`
+	ShowAllInterfaces bool                `yaml:"showAllInterfaces"`
+	LogLevel          string              `yaml:"logLevel"`
 }
 
 type AppConfigHTTPWeb struct {
@@ -55,6 +56,12 @@ type AppConfigDNSProxy struct {
 	MaxIdleConns    uint                     `yaml:"maxIdleConns"`
 	MaxConcurrent   uint                     `yaml:"maxConcurrent"`
 	Timeout         time.Duration            `yaml:"timeout"`
+}
+
+// AppConfigDNSJournal — журнал DNS-ответов в WebUI.
+type AppConfigDNSJournal struct {
+	// Size — сколько последних ответов хранить; 0 выключает журнал.
+	Size uint `yaml:"size"`
 }
 
 type AppConfigDNSProxyNFQueue struct {

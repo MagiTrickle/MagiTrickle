@@ -34,6 +34,9 @@ const cfgFileLocation = cfgFolderLocation + "/config.yaml"
 // можно — правки из UI не должны молча теряться. Start без загруженного
 // конфига не запускается.
 func (a *App) LoadConfig() error {
+	// Без файла конфига loadConfig ничего не меняет, а размер журнала
+	// должен соответствовать настройкам и тогда.
+	defer func() { a.dnsJournal.Resize(int(a.cfg().DNSJournal.Size)) }()
 	err := a.loadConfig()
 	if err == nil {
 		a.configLoaded.Store(true)
@@ -127,6 +130,9 @@ const (
 	maxIPSetPrefixLen = 31 - 8 - 2 - 2
 )
 
+// maxDNSJournalSize ограничивает память журнала: запись — порядка сотен байт.
+const maxDNSJournalSize = 100000
+
 // validateAppConfig проверяет настройки, от которых зависят имена в ядре.
 // Пустой префикс опасен: по префиксу при старте удаляются оставшиеся с
 // прошлого запуска цепочки и ipset'ы, и пустой совпал бы с чужими.
@@ -144,6 +150,9 @@ func validateAppConfig(c *models.AppConfig) error {
 		return fmt.Errorf("%s must not be empty", ipsetKey)
 	case len(ipsetPrefix) > maxIPSetPrefixLen:
 		return fmt.Errorf("%s %q is longer than %d characters, shorten it", ipsetKey, ipsetPrefix, maxIPSetPrefixLen)
+	}
+	if c.DNSJournal.Size > maxDNSJournalSize {
+		return fmt.Errorf("app.dnsJournal.size %d is larger than %d", c.DNSJournal.Size, maxDNSJournalSize)
 	}
 	switch c.DNSProxy.Mode {
 	case "", models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy:

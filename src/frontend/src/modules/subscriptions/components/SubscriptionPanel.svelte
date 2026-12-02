@@ -21,7 +21,7 @@
 
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { getContext } from "svelte";
+  import { getContext, tick } from "svelte";
   import { slide } from "svelte/transition";
 
   import Pagination from "../../../components/Pagination.svelte";
@@ -136,6 +136,39 @@
       }
     }
     return rulesToRender;
+  });
+
+  $effect(() => {
+    if (!subscription) return;
+    const request = store.focusRequest;
+    if (!request || request.subscriptionId !== subscription.id) return;
+
+    const sourceIndices =
+      searchActive && Array.isArray(visibleRuleIndices)
+        ? visibleRuleIndices
+        : subscription.rules.map((_, index) => index);
+    const position = sourceIndices.findIndex(
+      (idx) => subscription.rules[idx]?.id === request.ruleId,
+    );
+    if (position >= 0) currentPage = Math.floor(position / PAGE_SIZE) + 1;
+    store.consumeFocusRequest(request.nonce);
+
+    void tick().then(() =>
+      requestAnimationFrame(() => {
+        const target =
+          document.querySelector<HTMLElement>(
+            `.subscription-rule[data-subscription-uuid="${subscription.id}"][data-uuid="${request.ruleId}"]`,
+          ) ??
+          document.querySelector<HTMLElement>(
+            `.subscription-panel[data-uuid="${subscription.id}"]`,
+          );
+        if (!target) return;
+        const rect = target.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > window.innerHeight) {
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }),
+    );
   });
 
   let reportedFinished = false;
@@ -363,6 +396,9 @@
               {#each displayedRules as { rule, originalIndex }, i (rule.id)}
                 <SubscriptionRuleRow
                   key={rule.id}
+                  data-uuid={rule.id}
+                  data-subscription-uuid={subscription.id}
+                  data-focused={store.focusedRuleId === rule.id ? "true" : undefined}
                   bind:rule={subscription.rules[originalIndex]}
                   rule_index={originalIndex}
                   {subscription_index}

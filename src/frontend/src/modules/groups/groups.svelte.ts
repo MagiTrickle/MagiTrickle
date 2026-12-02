@@ -150,6 +150,8 @@ export class GroupsStore {
   activeDuplicateKey = $state<string | null>(null);
   duplicateHighlightPinned = $state(false);
   highlightedRuleId = $state<string | null>(null);
+  /** Rule highlighted after a jump from another tab; unlike highlightedRuleId it needs no duplicate. */
+  focusedRuleId = $state<string | null>(null);
   duplicateFocusRequest = $state<DuplicateRuleFocusRequest | null>(null);
 
   renderGroupsLimit = $state(1);
@@ -161,6 +163,7 @@ export class GroupsStore {
   #debounceTimer: number | null = null;
   #duplicateRuleIdsTimer: number | null = null;
   #highlightedRuleTimer: number | null = null;
+  #focusedRuleTimer: number | null = null;
   #searchIndexBuildToken = 0;
   #searchIndexBuilding = false;
   #dispose: (() => void) | null = null;
@@ -261,6 +264,11 @@ export class GroupsStore {
         if (this.#highlightedRuleTimer) {
           clearTimeout(this.#highlightedRuleTimer);
           this.#highlightedRuleTimer = null;
+        }
+
+        if (this.#focusedRuleTimer) {
+          clearTimeout(this.#focusedRuleTimer);
+          this.#focusedRuleTimer = null;
         }
 
         if (this.renderGroupsTimeout) {
@@ -887,7 +895,37 @@ export class GroupsStore {
     return true;
   };
 
-  isRuleHighlighted = (ruleId: string) => this.highlightedRuleId === ruleId;
+  isRuleHighlighted = (ruleId: string) =>
+    this.highlightedRuleId === ruleId || this.focusedRuleId === ruleId;
+
+  hasRule = (groupId: string, ruleId: string) =>
+    this.data.some(
+      (group) => group.id === groupId && group.rules.some((rule) => rule.id === ruleId),
+    );
+
+  /** Opens the group, scrolls to the rule and highlights it for a moment. */
+  focusRule = (groupId: string, ruleId: string, durationMs = 2200) => {
+    if (!this.requestDuplicateRuleFocus(groupId, ruleId)) return false;
+
+    if (this.#focusedRuleTimer) {
+      clearTimeout(this.#focusedRuleTimer);
+      this.#focusedRuleTimer = null;
+    }
+    // Reset first so that focusing the same rule again restarts the animation.
+    this.focusedRuleId = null;
+    if (typeof window === "undefined") {
+      this.focusedRuleId = ruleId;
+      return true;
+    }
+    requestAnimationFrame(() => {
+      this.focusedRuleId = ruleId;
+      this.#focusedRuleTimer = window.setTimeout(() => {
+        this.#focusedRuleTimer = null;
+        if (this.focusedRuleId === ruleId) this.focusedRuleId = null;
+      }, durationMs);
+    });
+    return true;
+  };
 
   isRuleHighlightPinned = (ruleId: string) => this.isRuleHighlighted(ruleId);
 

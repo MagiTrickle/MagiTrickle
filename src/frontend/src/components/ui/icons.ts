@@ -54,3 +54,6 @@ export { default as CloudSync } from "lucide-svelte/icons/cloud-sync";
 export { default as RSS } from "lucide-svelte/icons/rss";
 export { default as Globe } from "lucide-svelte/icons/globe";
 export { default as Scan } from "lucide-svelte/icons/scan";
+export { default as Journal } from "lucide-svelte/icons/scroll-text";
+export { default as Pause } from "lucide-svelte/icons/pause";
+export { default as Play } from "lucide-svelte/icons/play";

@@ -1,0 +1,92 @@
+package magitrickle
+
+import (
+	"net"
+	"testing"
+
+	"magitrickle/models"
+	"magitrickle/utils/dnsJournal"
+	"magitrickle/utils/intID"
+	"magitrickle/utils/recordsCache"
+
+	"github.com/miekg/dns"
+)
+
+func cnameResponse() dns.Msg {
+	var m dns.Msg
+	m.SetQuestion("notagoogle.com.", dns.TypeA)
+	m.Response = true
+	m.Answer = []dns.RR{
+		&dns.CNAME{Hdr: dns.RR_Header{Name: "notagoogle.com.", Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 30}, Target: "edge.cdn.net."},
+		&dns.A{Hdr: dns.RR_Header{Name: "edge.cdn.net.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("203.0.113.7").To4()},
+	}
+	return m
+}
+
+func TestJournalRecordsWinningGroup(t *testing.T) {
+	a := newRunningApp(t, &fakeRouter{})
+	a.recordsCache = recordsCache.New()
+	a.dnsJournal = dnsJournal.New(10, 0)
+	defaults := *a.cfg()
+	a.config.Store(&defaults)
+
+	err := a.ReplaceSubscriptions([]*models.Subscription{{
+		ID: intID.ID{0xa}, Name: "List", Interface: "wg0", Enable: true,
+		Rules: []*models.SubscriptionRule{{ID: intID.ID{0xa, 1}, Type: models.RuleTypeNamespace, Rule: "cdn.net", Enable: true}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = a.ReplaceGroups([]*models.Group{{
+		ID: intID.ID{0x1a, 0x2b, 0x3c, 0x4e}, Name: "Google", Interface: "wg1", Enable: true,
+		Rules: []*models.Rule{{ID: intID.ID{0xb, 1}, Type: models.RuleTypeWildcard, Rule: "*google.com", Enable: true}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.dnsResponseHook(nil, dns.Msg{}, cnameResponse(), "udp"); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := a.dnsJournal.Since(0)
+	if len(entries) != 1 {
+		t.Fatalf("journal has %d entries, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.Name != "notagoogle.com" || e.Type != "A" || e.Rcode != "NOERROR" || len(e.Answers) != 2 {
+		t.Fatalf("unexpected entry %+v", e)
+	}
+	if len(e.Matches) != 2 {
+		t.Fatalf("matches = %+v, want subscription then group", e.Matches)
+	}
+	sub, group := e.Matches[0], e.Matches[1]
+	if !sub.Subscription || sub.Domain != "edge.cdn.net" || sub.Rule != "cdn.net" {
+		t.Errorf("overridden match = %+v", sub)
+	}
+	if group.Subscription || group.ID != "1a2b3c4e" || group.RuleID != "0b010000" || group.Rule != "*google.com" || group.Domain != "notagoogle.com" {
+		t.Errorf("winning match = %+v", group)
+	}
+}
+
+func TestJournalSkipsOtherQuestionTypes(t *testing.T) {
+	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
+	a.recordJournal(ptrResponse(), nil, "udp", false)
+	var txt dns.Msg
+	txt.SetQuestion("example.com.", dns.TypeTXT)
+	a.recordJournal(txt, nil, "udp", false)
+	if got := a.dnsJournal.Since(0); len(got) != 0 {
+		t.Fatalf("journal recorded %d non-routing answers", len(got))
+	}
+}
+
+func TestJournalMarksDroppedAAAA(t *testing.T) {
+	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
+	if _, err := a.dnsResponseHook(nil, dns.Msg{}, aaaaResponse(), "udp"); err != nil {
+		t.Fatal(err)
+	}
+	entries := a.dnsJournal.Since(0)
+	if len(entries) != 1 || !entries[0].DroppedAAAA || len(entries[0].Answers) != 1 {
+		t.Fatalf("entries = %+v", entries)
+	}
+}

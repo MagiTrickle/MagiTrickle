@@ -19,6 +19,9 @@ var DefaultAppConfig = models.AppConfig{
 		MaxConcurrent:   100,
 		Timeout:         5000 * time.Millisecond,
 	},
+	DNSJournal: models.AppConfigDNSJournal{
+		Size: 1000,
+	},
 	HTTPWeb: models.AppConfigHTTPWeb{
 		Enabled: true,
 		Auth: models.AppConfigAuth{
@@ -46,6 +49,9 @@ var DefaultAppConfig = models.AppConfig{
 	ShowAllInterfaces: false,
 	LogLevel:          "info",
 }
+
+// DNSJournalMaxSubscribers — сколько страниц журнала могут быть открыты одновременно.
+const DNSJournalMaxSubscribers = 16
 
 var (
 	Version = "unattached"

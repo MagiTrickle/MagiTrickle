@@ -67,12 +67,14 @@ func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string
 func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.Msg, network string) (*dns.Msg, error) {
 	if a.cfg().DNSProxy.DisableDropAAAA {
 		a.handleMessage(respMsg, clientAddr, network)
+		a.recordJournal(respMsg, clientAddr, network, false)
 		return nil, nil
 	}
 
-	respMsg, _ = withoutAAAA(respMsg)
+	respMsg, dropped := withoutAAAA(respMsg)
 	// Only what the client will actually receive is routed: a dropped AAAA must not end up in an ipset.
 	a.handleMessage(respMsg, clientAddr, network)
+	a.recordJournal(respMsg, clientAddr, network, dropped)
 
 	return &respMsg, nil
 }
@@ -84,6 +86,7 @@ func (a *App) dnsQueueHook(clientAddr net.Addr, msg *dns.Msg, network string, ca
 	if !canModify {
 		// TCP-ответ уйдёт как есть — маршрутизируем его целиком.
 		a.handleMessage(*msg, clientAddr, network)
+		a.recordJournal(*msg, clientAddr, network, false)
 		return nil
 	}
 
@@ -93,11 +96,13 @@ func (a *App) dnsQueueHook(clientAddr net.Addr, msg *dns.Msg, network string, ca
 	}
 	if a.cfg().DNSProxy.DisableDropAAAA {
 		a.handleMessage(*msg, clientAddr, network)
+		a.recordJournal(*msg, clientAddr, network, false)
 		return nil
 	}
 
 	filtered, dropped := withoutAAAA(*msg)
 	a.handleMessage(filtered, clientAddr, network)
+	a.recordJournal(filtered, clientAddr, network, dropped)
 	if !dropped {
 		return nil
 	}

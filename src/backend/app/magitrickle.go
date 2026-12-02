@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"magitrickle/models"
+	"magitrickle/utils/dnsJournal"
 	"magitrickle/utils/intID"
 )
 
@@ -29,6 +30,9 @@ type SubscriptionSyncResult struct {
 
 type Main interface {
 	Config() models.AppConfig
+	DNSJournal() *dnsJournal.Journal
+	// MatchDNSNames — куда сейчас ушли бы ответы с этими именами (см. dnsJournal.Entry.Matches).
+	MatchDNSNames(names []string) []dnsJournal.Match
 
 	// Группы и подписки, которые возвращает Main, после публикации не
 	// изменяются: их можно читать без блокировок, но менять нельзя. Изменения

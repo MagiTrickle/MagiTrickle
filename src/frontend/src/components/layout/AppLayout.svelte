@@ -2,9 +2,10 @@
   import { Tabs } from "bits-ui";
 
   import { t } from "../../data/locale.svelte";
+  import { navigation } from "../../data/navigation.svelte";
   import GroupsView from "../../modules/groups/GroupsView.svelte";
+  import JournalView from "../../modules/journal/JournalView.svelte";
   import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
-  import { persistedState } from "../../utils/persisted-state.svelte";
   // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
   // import SettingsPanel from "../../modules/settings/SettingsPanel.svelte";
   import Overlay from "../feedback/Overlay.svelte";
@@ -13,18 +14,12 @@
   import Toast from "../feedback/Toast.svelte";
   import HeaderSettings from "./HeaderSettings.svelte";
 
-  import { LayoutList, Menu, RSS } from "../ui/icons";
+  import { Journal, LayoutList, Menu, RSS } from "../ui/icons";
 
-  const lastActiveTab = persistedState("active_tab", "groups");
-  let active_tab = $state(lastActiveTab.current);
   let isMenuOpen = $state(false);
   let isRenderCompleteGroups = $state(false);
   let isRenderCompleteSubscriptions = $state(false);
   let isRenderComplete = $derived(isRenderCompleteGroups && isRenderCompleteSubscriptions);
-
-  $effect(() => {
-    lastActiveTab.current = active_tab;
-  });
 
   const toggleMenu = () => (isMenuOpen = !isMenuOpen);
   const closeMenu = () => (isMenuOpen = false);
@@ -63,7 +58,7 @@
 {/if}
 
 <main>
-  <Tabs.Root bind:value={active_tab}>
+  <Tabs.Root bind:value={navigation.activeTab}>
     <nav>
       <div class="nav-left">
         <button
@@ -91,6 +86,11 @@
               {t("Subscriptions")}
             </Tabs.Trigger>
 
+            <Tabs.Trigger value="journal" onclick={closeMenu}>
+              <span class="tab-icon"><Journal size={24} /></span>
+              {t("Journal")}
+            </Tabs.Trigger>
+
             <!--
             <Tabs.Trigger value="settings" onclick={closeMenu}>Settings</Tabs.Trigger>
             <Tabs.Trigger value="logs" onclick={closeMenu}>Logs</Tabs.Trigger>
@@ -110,6 +110,9 @@
       </Tabs.Content>
       <Tabs.Content value="subscriptions">
         <SubscriptionsView onRenderComplete={() => (isRenderCompleteSubscriptions = true)} />
+      </Tabs.Content>
+      <Tabs.Content value="journal">
+        <JournalView />
       </Tabs.Content>
       <!-- <Tabs.Content value="settings">...</Tabs.Content> -->
     </article>

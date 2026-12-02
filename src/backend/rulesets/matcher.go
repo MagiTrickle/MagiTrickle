@@ -1,11 +1,11 @@
 package rulesets
 
 import (
-	"maps"
 	"slices"
 	"strings"
 
 	"magitrickle/models"
+	"magitrickle/utils/intID"
 )
 
 // Matcher проверяет доменное имя по доменным правилам набора.
@@ -14,26 +14,44 @@ import (
 // хэш-множествам, и проверка имени стоит O(длины имени) независимо от
 // числа правил — в подписках их бывают десятки тысяч. Все прочие правила
 // проверяются по очереди через models.Rule.IsMatch.
+//
+// Значения индексов — ID правил: при дублях запоминается первое.
 type Matcher struct {
-	domains    map[string]struct{} // domain: точное совпадение
-	namespaces map[string]struct{} // namespace: сам домен и все его поддомены
-	suffixes   map[string]struct{} // wildcard "*<суффикс>": любое имя с этим окончанием
+	domains    map[string]intID.ID // domain: точное совпадение
+	namespaces map[string]intID.ID // namespace: сам домен и все его поддомены
+	suffixes   map[string]intID.ID // wildcard "*<суффикс>": любое имя с этим окончанием
 	patterns   []*models.Rule      // всё, что не ускоряется индексом
+}
+
+// MatchedRule — правило, под которое подпало имя.
+type MatchedRule struct {
+	ID   intID.ID
+	Type string
+	Rule string
 }
 
 // Match сообщает, подпадает ли имя хотя бы под одно правило.
 func (m *Matcher) Match(name string) bool {
+	_, ok := m.Find(name)
+	return ok
+}
+
+// Find возвращает правило, под которое подпадает имя. Из нескольких
+// подходящих выбирается самое точное: domain, затем самый длинный
+// namespace, затем самый длинный wildcard-суффикс, затем остальные по
+// порядку.
+func (m *Matcher) Find(name string) (MatchedRule, bool) {
 	if m == nil {
-		return false
+		return MatchedRule{}, false
 	}
-	if _, ok := m.domains[name]; ok {
-		return true
+	if id, ok := m.domains[name]; ok {
+		return MatchedRule{ID: id, Type: models.RuleTypeDomain, Rule: name}, true
 	}
 
 	if len(m.namespaces) > 0 {
 		for zone := name; ; {
-			if _, ok := m.namespaces[zone]; ok {
-				return true
+			if id, ok := m.namespaces[zone]; ok {
+				return MatchedRule{ID: id, Type: models.RuleTypeNamespace, Rule: zone}, true
 			}
 			dot := strings.IndexByte(zone, '.')
 			if dot < 0 {
@@ -45,18 +63,18 @@ func (m *Matcher) Match(name string) bool {
 
 	if len(m.suffixes) > 0 {
 		for i := 0; i <= len(name); i++ {
-			if _, ok := m.suffixes[name[i:]]; ok {
-				return true
+			if id, ok := m.suffixes[name[i:]]; ok {
+				return MatchedRule{ID: id, Type: models.RuleTypeWildcard, Rule: "*" + name[i:]}, true
 			}
 		}
 	}
 
 	for _, rule := range m.patterns {
 		if rule.IsMatch(name) {
-			return true
+			return MatchedRule{ID: rule.ID, Type: rule.Type, Rule: rule.Rule}, true
 		}
 	}
-	return false
+	return MatchedRule{}, false
 }
 
 // Equal сообщает, что два Matcher заведомо совпадают на любом имени.
@@ -70,9 +88,9 @@ func (m *Matcher) Equal(other *Matcher) bool {
 	if m == nil || other == nil {
 		return m.empty() && other.empty()
 	}
-	return maps.Equal(m.domains, other.domains) &&
-		maps.Equal(m.namespaces, other.namespaces) &&
-		maps.Equal(m.suffixes, other.suffixes) &&
+	return sameKeys(m.domains, other.domains) &&
+		sameKeys(m.namespaces, other.namespaces) &&
+		sameKeys(m.suffixes, other.suffixes) &&
 		slices.EqualFunc(m.patterns, other.patterns, func(a, b *models.Rule) bool {
 			return a.Type == b.Type && a.Rule == b.Rule
 		})
@@ -84,26 +102,42 @@ func (m *Matcher) empty() bool {
 
 // add добавляет правило в индекс, а если индекс его не ускоряет — в
 // patterns, где оно проверяется через models.Rule.IsMatch.
-func (m *Matcher) add(ruleType, rule string) {
+func (m *Matcher) add(id intID.ID, ruleType, rule string) {
 	switch ruleType {
 	case models.RuleTypeDomain:
-		put(&m.domains, rule)
+		put(&m.domains, rule, id)
 		return
 	case models.RuleTypeNamespace:
-		put(&m.namespaces, rule)
+		put(&m.namespaces, rule, id)
 		return
 	case models.RuleTypeWildcard:
 		if suffix, ok := strings.CutPrefix(rule, "*"); ok && !strings.ContainsAny(suffix, "*?") {
-			put(&m.suffixes, suffix)
+			put(&m.suffixes, suffix, id)
 			return
 		}
 	}
-	m.patterns = append(m.patterns, &models.Rule{Type: ruleType, Rule: rule, Enable: true})
+	m.patterns = append(m.patterns, &models.Rule{ID: id, Type: ruleType, Rule: rule, Enable: true})
 }
 
-func put(set *map[string]struct{}, key string) {
+func put(set *map[string]intID.ID, key string, id intID.ID) {
 	if *set == nil {
-		*set = make(map[string]struct{})
+		*set = make(map[string]intID.ID)
 	}
-	(*set)[key] = struct{}{}
+	if _, ok := (*set)[key]; !ok {
+		(*set)[key] = id
+	}
+}
+
+// sameKeys сравнивает только ключи: ID правил на то, какие имена подпадают
+// под набор, не влияют, и смена ID не должна стоить ресинка маршрута.
+func sameKeys(a, b map[string]intID.ID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key := range a {
+		if _, ok := b[key]; !ok {
+			return false
+		}
+	}
+	return true
 }
