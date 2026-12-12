@@ -56,6 +56,25 @@ type AppConfigDNSProxy struct {
 	MaxIdleConns    uint                     `yaml:"maxIdleConns"`
 	MaxConcurrent   uint                     `yaml:"maxConcurrent"`
 	Timeout         time.Duration            `yaml:"timeout"`
+	FakeIP          AppConfigFakeIP          `yaml:"fakeIP"`
+}
+
+// Каким доменам подменять адреса (AppConfigFakeIP.Mode).
+const (
+	// FakeIPModeAll — всем: правило, добавленное позже, действует и на уже полученные клиентами ответы.
+	FakeIPModeAll = "all"
+	// FakeIPModeRouted — только тем, что сейчас подпадают под правила; пустой режим то же.
+	FakeIPModeRouted = "routed"
+)
+
+// AppConfigFakeIP — подмена адресов в DNS-ответах на адреса из пула (экспериментально).
+type AppConfigFakeIP struct {
+	Enabled bool   `yaml:"enabled"`
+	Mode    string `yaml:"mode"`
+	// MaxAddresses — сколько подменных адресов оставлять в ответе на каждое семейство, остальные отбрасываются; 0 — все.
+	MaxAddresses uint `yaml:"maxAddresses"`
+	// Pool — подсети IPv4 и IPv6. Семейство без подсети не подменяется.
+	Pool []string `yaml:"pool"`
 }
 
 // AppConfigDNSJournal — журнал DNS-ответов в WebUI.

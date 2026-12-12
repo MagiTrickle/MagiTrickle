@@ -65,48 +65,46 @@ func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string
 
 // dnsResponseHook обрабатывает ответы, полученные прокси от upstream.
 func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.Msg, network string) (*dns.Msg, error) {
-	if a.cfg().DNSProxy.DisableDropAAAA {
-		a.handleMessage(respMsg, clientAddr, network)
-		a.recordJournal(respMsg, clientAddr, network, false)
+	reply, changed := a.processResponse(respMsg, clientAddr, network, true)
+	if !changed && a.cfg().DNSProxy.DisableDropAAAA {
 		return nil, nil
 	}
+	return &reply, nil
+}
 
-	respMsg, dropped := withoutAAAA(respMsg)
-	// Only what the client will actually receive is routed: a dropped AAAA must not end up in an ipset.
-	a.handleMessage(respMsg, clientAddr, network)
-	a.recordJournal(respMsg, clientAddr, network, dropped)
-
-	return &respMsg, nil
+// processResponse маршрутизирует и журналирует ответ в том виде, в каком его получит клиент, и возвращает этот вид;
+// changed — отличается ли он от исходного. При canModify == false ответ уйдёт как есть.
+func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, canModify bool) (reply dns.Msg, changed bool) {
+	dropped := false
+	if canModify && !a.cfg().DNSProxy.DisableDropAAAA {
+		// Only what the client will actually receive is routed: a dropped AAAA must not end up in an ipset.
+		msg, dropped = withoutAAAA(msg)
+	}
+	faked := false
+	if a.fakeIP != nil && msg.Rcode == dns.RcodeSuccess && len(msg.Question) == 1 {
+		msg, faked = a.handleFakeIP(msg, clientAddr, network, canModify)
+	} else {
+		a.handleMessage(msg, clientAddr, network)
+	}
+	a.recordJournal(msg, clientAddr, network, dropped)
+	return msg, dropped || faked
 }
 
 // dnsQueueHook делает то же, что оба хука прокси, но по одному ответу из очереди; возвращает замену ответа или nil.
 func (a *App) dnsQueueHook(clientAddr net.Addr, msg *dns.Msg, network string, canModify bool) *dns.Msg {
 	logQuestions(*msg, clientAddr, network)
 
-	if !canModify {
-		// TCP-ответ уйдёт как есть — маршрутизируем его целиком.
-		a.handleMessage(*msg, clientAddr, network)
-		a.recordJournal(*msg, clientAddr, network, false)
+	if canModify {
+		if fake := a.fakePTR(*msg); fake != nil {
+			// Как и прокси: клиенту уходит тот же NXDOMAIN.
+			return fake
+		}
+	}
+	reply, changed := a.processResponse(*msg, clientAddr, network, canModify)
+	if !changed {
 		return nil
 	}
-
-	if fake := a.fakePTR(*msg); fake != nil {
-		// Как и прокси: клиенту уходит тот же NXDOMAIN.
-		return fake
-	}
-	if a.cfg().DNSProxy.DisableDropAAAA {
-		a.handleMessage(*msg, clientAddr, network)
-		a.recordJournal(*msg, clientAddr, network, false)
-		return nil
-	}
-
-	filtered, dropped := withoutAAAA(*msg)
-	a.handleMessage(filtered, clientAddr, network)
-	a.recordJournal(filtered, clientAddr, network, dropped)
-	if !dropped {
-		return nil
-	}
-	return &filtered
+	return &reply
 }
 
 func logQuestions(msg dns.Msg, clientAddr net.Addr, network string) {

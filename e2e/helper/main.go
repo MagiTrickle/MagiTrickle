@@ -3,6 +3,9 @@
 //	helper dns  <listen> <zone.json>   scripted upstream DNS server (zone is re-read on every query)
 //	helper http <listen> <dir> [dev]   static file server for subscription lists; with dev it is bound to
 //	                                   that interface and serves only clients bound to it as well
+//	helper echo <dev>                  answers every UDP packet arriving on dev with "<dev><-<source address it sees>" (see peer.go)
+//	helper ask  <dev> <routerDev> <src> <dst>
+//	                                   sends a UDP packet to the router as host src behind dev and prints the answer
 package main
 
 import (
@@ -12,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -92,6 +96,21 @@ func answer(zone []Record, name string, qtype uint16, m *dns.Msg) {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "echo" {
+		fmt.Fprintln(os.Stderr, "helper echo:", echo(os.Args[2]))
+		os.Exit(1)
+	}
+	if len(os.Args) == 7 && os.Args[1] == "ask" {
+		count, err := strconv.Atoi(os.Args[6])
+		if err == nil {
+			err = ask(os.Args[2], os.Args[3], os.Args[4], os.Args[5], count)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "helper ask:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 4 || len(os.Args) > 5 {
 		fmt.Fprintln(os.Stderr, "usage: helper dns|http <listen> <zone.json|dir> [dev]")
 		os.Exit(2)

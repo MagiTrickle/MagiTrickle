@@ -122,6 +122,12 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	stopFakeIP, err := a.startFakeIP(newCtx)
+	if err != nil {
+		return err
+	}
+	defer stopFakeIP()
+
 	stopDNS, err := a.startDNSInterception(newCtx, errChan, interfaceAddrs)
 	if err != nil {
 		return err

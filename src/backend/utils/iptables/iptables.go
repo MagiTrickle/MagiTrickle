@@ -237,12 +237,53 @@ func (ipt *IPTables) Commit() error {
 	ipt.sync.Lock()
 	defer ipt.sync.Unlock()
 
+	return ipt.commitLocked()
+}
+
+func (ipt *IPTables) commitLocked() error {
 	deleted, err := ipt.commitWithRetry()
 	if err != nil {
 		return err
 	}
 	for _, r := range deleted {
 		delete(ipt.rules[r.table], r.chain)
+	}
+	return nil
+}
+
+// AppendLive дописывает правила в конец цепочки, заданной SetChain, и сразу применяет только их — без iptables-save
+// и сверки, которые дороги для длинных цепочек. Если не вышло (цепочку успели снести извне), делает полный Commit.
+// При ошибке правила не остаются зарегистрированными.
+func (ipt *IPTables) AppendLive(table, chainName string, rules [][]string) error {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+
+	override, ok := ipt.rules[table][chainName].(*chainOverride)
+	if !ok {
+		return ErrChainNotInitialized
+	}
+
+	buf := new(bytes.Buffer)
+	fmt.Fprintf(buf, "*%s\n", table)
+	for _, args := range rules {
+		rule := ruleFromStrings(args)
+		if err := override.Append(rule); err != nil {
+			return err
+		}
+		fmt.Fprintf(buf, "-A %s ", chainName)
+		ruleWriteTo(buf, rule)
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("COMMIT\n")
+
+	err := ipt.executable.Restore(buf.Bytes())
+	if err == nil {
+		return nil
+	}
+	log.Debug().Err(err).Str("chain", chainName).Msg("failed to append rules, committing the whole state")
+	if err := ipt.commitLocked(); err != nil {
+		override.truncate(len(rules))
+		return err
 	}
 	return nil
 }

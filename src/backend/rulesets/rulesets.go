@@ -37,6 +37,11 @@ func (rs RuleSet) PermanentHost(addr netip.Addr) bool {
 	return ok
 }
 
+// ContainsAddr сообщает, входит ли адрес в одну из подсетей набора.
+func (rs RuleSet) ContainsAddr(addr netip.Addr) bool {
+	return slices.ContainsFunc(rs.Subnets, func(prefix netip.Prefix) bool { return prefix.Contains(addr) })
+}
+
 // Key — имя маршрута набора. ID групп и подписок не пересекаются, поэтому
 // ключ однозначен среди всех наборов.
 func (rs RuleSet) Key() string {

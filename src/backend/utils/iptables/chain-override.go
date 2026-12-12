@@ -71,3 +71,11 @@ func (c *chainOverride) Delete(r Rule) error {
 	}
 	return nil
 }
+
+// truncate убирает последние n правил.
+func (c *chainOverride) truncate(n int) {
+	c.sync.Lock()
+	defer c.sync.Unlock()
+
+	c.rules = c.rules[:len(c.rules)-n]
+}

@@ -324,7 +324,8 @@ type DaemonConfig struct {
 	Groups         string // raw YAML list items (already indented under "groups:")
 	Subscriptions  string
 	LogLevel       string
-	JournalSize    *int // app.dnsJournal.size; nil leaves the key out (the default applies)
+	FakeIP         string // flow YAML of app.dnsProxy.fakeIP, e.g. "{enabled: true}"; empty leaves the key out
+	JournalSize    *int   // app.dnsJournal.size; nil leaves the key out (the default applies)
 }
 
 func (c DaemonConfig) YAML() string {
@@ -342,6 +343,10 @@ func (c DaemonConfig) YAML() string {
 	}
 	if c.Mode == "" {
 		c.Mode = "proxy"
+	}
+	fakeIP := ""
+	if c.FakeIP != "" {
+		fakeIP = "    fakeIP: " + c.FakeIP + "\n"
 	}
 	journal := ""
 	if c.JournalSize != nil {
@@ -402,7 +407,7 @@ app:
   logLevel: %s
 groups: %s
 subscriptions: %s
-`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, journal, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
+`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+journal, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
 		links.String(), c.ShowAll, c.LogLevel, groups, subs)
 }
 
