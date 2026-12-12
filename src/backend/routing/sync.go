@@ -38,14 +38,19 @@ func (t *Table) fill(entries []entry) map[string]error {
 	for _, domain := range t.records.ListKnownDomains() {
 		var addresses []*recordsCache.Address
 		loaded := false
+		targets := t.records.GetTargets(domain)
 		for i, e := range entries {
-			if !e.ruleSet.Domains.Match(domain) {
+			matched := e.ruleSet.Domains.Match(domain) || e.ruleSet.Matches(targets)
+			if !matched && len(e.ruleSet.Subnets) == 0 {
 				continue
 			}
 			if !loaded {
 				addresses, loaded = t.records.GetAddresses(domain), true
 			}
 			for _, address := range addresses {
+				if !matched && !containsReal(e.ruleSet, address.Real) {
+					continue
+				}
 				if ttl := address.Deadline.Sub(now).Seconds(); ttl > 0 {
 					wants[i].addAddress(address.Address, uint32(ttl))
 				}

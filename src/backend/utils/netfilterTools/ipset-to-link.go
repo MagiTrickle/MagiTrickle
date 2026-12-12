@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -33,8 +34,7 @@ type IPSetToLink struct {
 	nh        *Helper
 	mark      uint32
 	table     int
-	ip4Rule   *netlink.Rule
-	ip6Rule   *netlink.Rule
+	ipRules   []*netlink.Rule
 	ip4Route  [2]*netlink.Route
 	ip6Route  [2]*netlink.Route
 }
@@ -48,6 +48,9 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 	if ipt == nil {
 		return nil
 	}
+
+	// После DNAT пакет несёт настоящий адрес, которого в ipset нет, — маршрут узнаётся по метке.
+	byMark := []string{"-m", "mark", "--mark", fmt.Sprintf("0x%x", r.mark)}
 
 	ipsetName := r.ipsetName
 	if ipt.Proto() == iptables.ProtocolIPv4 {
@@ -69,6 +72,12 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 		err = ipt.Append("filter", r.chainName, "-o", r.ifaceName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "ACCEPT")
 		if err != nil {
 			return fmt.Errorf("failed to fix protect for IPv4: %w", err)
+		}
+		if r.nh.FakeIP {
+			err = ipt.Append("filter", r.chainName, append(append([]string{"-o", r.ifaceName}, byMark...), "-j", "ACCEPT")...)
+			if err != nil {
+				return fmt.Errorf("failed to create rule: %w", err)
+			}
 		}
 	}
 
@@ -105,6 +114,12 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 	err = ipt.Append("nat", r.chainName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "MASQUERADE")
 	if err != nil {
 		return fmt.Errorf("failed to create rule: %w", err)
+	}
+	if r.nh.FakeIP {
+		err = ipt.Append("nat", r.chainName, append(slices.Clone(byMark), "-j", "MASQUERADE")...)
+		if err != nil {
+			return fmt.Errorf("failed to create rule: %w", err)
+		}
 	}
 
 	err = ipt.Commit()
@@ -143,54 +158,48 @@ func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
 }
 
 func (r *IPSetToLink) insertIPRule() error {
-	if r.nh.IPTables4 != nil {
+	for _, ipt := range r.nh.Enabled() {
+		family := nl.FAMILY_V4
+		if ipt.Proto() == iptables.ProtocolIPv6 {
+			family = nl.FAMILY_V6
+		}
+
 		rule := netlink.NewRule()
 		rule.Mark = r.mark
 		rule.Table = r.table
-		rule.Family = nl.FAMILY_V4
-		_ = netlink.RuleDel(rule)
-		err := netlink.RuleAdd(rule)
-		if err != nil {
-			return fmt.Errorf("error while mapping marked packages to table: %w", err)
+		rule.Family = family
+		rules := []*netlink.Rule{rule}
+		if r.nh.FakeIP && r.ifaceName != Blackhole {
+			// Keenetic fastnat ставит метку соединения с DNAT и на ответы, и они ушли бы обратно в интерфейс маршрута.
+			// Добавляется последним: ядро ставит новое правило перед прежними.
+			reply := netlink.NewRule()
+			reply.Mark = r.mark
+			reply.IifName = r.ifaceName
+			reply.Table = unix.RT_TABLE_MAIN
+			reply.SuppressPrefixlen = 0
+			reply.Family = family
+			rules = append(rules, reply)
 		}
-		r.ip4Rule = rule
-	}
 
-	if r.nh.IPTables6 != nil {
-		rule := netlink.NewRule()
-		rule.Mark = r.mark
-		rule.Table = r.table
-		rule.Family = nl.FAMILY_V6
-		_ = netlink.RuleDel(rule)
-		err := netlink.RuleAdd(rule)
-		if err != nil {
-			return fmt.Errorf("error while mapping marked packages to table: %w", err)
+		for _, rule := range rules {
+			_ = netlink.RuleDel(rule)
+			if err := netlink.RuleAdd(rule); err != nil {
+				return fmt.Errorf("error while mapping marked packages to table: %w", err)
+			}
+			r.ipRules = append(r.ipRules, rule)
 		}
-		r.ip6Rule = rule
 	}
-
 	return nil
 }
 
 func (r *IPSetToLink) deleteIPRule() error {
 	var errs []error
-
-	if r.ip4Rule != nil {
-		err := netlink.RuleDel(r.ip4Rule)
-		if err != nil && !errors.Is(err, unix.ENOENT) {
+	for _, rule := range r.ipRules {
+		if err := netlink.RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
 			errs = append(errs, fmt.Errorf("error while deleting rule: %w", err))
 		}
-		r.ip4Rule = nil
 	}
-
-	if r.ip6Rule != nil {
-		err := netlink.RuleDel(r.ip6Rule)
-		if err != nil && !errors.Is(err, unix.ENOENT) {
-			errs = append(errs, fmt.Errorf("error while deleting rule: %w", err))
-		}
-		r.ip6Rule = nil
-	}
-
+	r.ipRules = nil
 	return errors.Join(errs...)
 }
 

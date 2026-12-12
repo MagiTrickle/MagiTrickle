@@ -24,6 +24,13 @@ app:
     maxIdleConns: 10
     maxConcurrent: 100
     timeout: 5s
+    fakeIP:
+      enabled: false
+      mode: routed
+      maxAddresses: 0
+      pool:
+        - 198.19.0.0/16
+        - 2001:2::/112
   dnsJournal:
     size: 1000
   netfilter:

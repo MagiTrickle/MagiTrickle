@@ -24,6 +24,9 @@ type Helper struct {
 	IPTables6   *iptables.IPTables
 
 	StartIdx uint32
+
+	// FakeIP — адрес назначения меняется DNAT'ом уже после выбора маршрута (см. FakeNAT). Задаётся до создания маршрутов.
+	FakeIP bool
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
@@ -53,8 +56,8 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 	}, nil
 }
 
-// iptables возвращает включённые семейства iptables.
-func (nh *Helper) iptables() []*iptables.IPTables {
+// Enabled возвращает включённые семейства iptables.
+func (nh *Helper) Enabled() []*iptables.IPTables {
 	list := make([]*iptables.IPTables, 0, 2)
 	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
 		if ipt != nil {

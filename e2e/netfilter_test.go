@@ -31,9 +31,10 @@ func snapshot(t testing.TB) mtState {
 		mangle6: mtRules(iptSave(t, "mangle", true)),
 		nat6:    mtRules(iptSave(t, "nat", true)),
 		sets:    strings.Fields(sets),
-		// Only rules into numbered tables: the firmware's own (e.g. "fwmark 0xffffa00 lookup main") are not ours.
-		rules4: rt.MustRun(t, "ip rule | grep -E 'fwmark .* lookup [0-9]+' || true"),
-		rules6: rt.MustRun(t, "ip -6 rule | grep -E 'fwmark .* lookup [0-9]+' || true"),
+		// Only rules into numbered tables and those for replies (iif, with fake IP): the firmware's own (e.g. "fwmark
+		// 0xffffa00 lookup main") are not ours.
+		rules4: rt.MustRun(t, "ip rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"),
+		rules6: rt.MustRun(t, "ip -6 rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"),
 	}
 }
 

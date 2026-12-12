@@ -49,6 +49,17 @@ func (nh *Helper) CleanIPRules() error {
 		}
 	}
 
+	// Rules for replies (see IPSetToLink.insertIPRule) lead to the main table and are recognized by the mark.
+	for i := range rules {
+		rule := &rules[i]
+		if rule.Table != unix.RT_TABLE_MAIN || rule.IifName == "" || !ours[int(rule.Mark)] {
+			continue
+		}
+		if err := netlink.RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
+			errs = append(errs, fmt.Errorf("error while deleting stale rule: %w", err))
+		}
+	}
+
 	// The routes go only after all rules of the table (IPv4 and IPv6) are checked and deleted.
 	for table, routes := range routesByTable {
 		if !ours[table] {

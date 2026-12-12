@@ -48,6 +48,7 @@ type Router interface {
 // Records — кэш DNS-записей, из которого наполняются новые маршруты.
 type Records interface {
 	ListKnownDomains() []string
+	GetTargets(domainName string) []string
 	GetAddresses(domainName string) []*recordsCache.Address
 }
 
@@ -55,6 +56,9 @@ type Records interface {
 type Address struct {
 	IP  net.IP
 	TTL uint32
+	// Real — настоящий адрес, если клиенту вместо него выдан IP; иначе nil. По нему проверяются subnet-правила:
+	// в пакетах клиента настоящего адреса ещё нет, поэтому в ipset нужен IP.
+	Real net.IP
 }
 
 // Table — упорядоченный список наборов правил с их маршрутами.
@@ -308,8 +312,8 @@ func (t *Table) AddAddresses(names []string, addresses []Address) {
 	defer t.mu.RUnlock()
 
 	for _, e := range t.entries {
-		if e.previous != nil && e.previous.ruleSet.Matches(names) {
-			for _, address := range addresses {
+		if e.previous != nil {
+			for _, address := range matching(e.previous.ruleSet, names, addresses) {
 				if isPermanentHost(e.previous.ruleSet, address.IP) {
 					continue
 				}
@@ -319,7 +323,8 @@ func (t *Table) AddAddresses(names []string, addresses []Address) {
 			}
 		}
 
-		if !e.ruleSet.Matches(names) {
+		addresses := matching(e.ruleSet, names, addresses)
+		if len(addresses) == 0 {
 			continue
 		}
 		log.Debug().
@@ -354,6 +359,41 @@ func (t *Table) AddAddresses(names []string, addresses []Address) {
 				Msg("added to routing")
 		}
 	}
+}
+
+// matching возвращает адреса, подпадающие под набор: все, если совпало имя, иначе те, чей настоящий адрес входит в
+// подсети набора.
+func matching(rs rulesets.RuleSet, names []string, addresses []Address) []Address {
+	if rs.Matches(names) {
+		return addresses
+	}
+	var matched []Address
+	for _, address := range addresses {
+		if containsReal(rs, address.Real) {
+			matched = append(matched, address)
+		}
+	}
+	return matched
+}
+
+func containsReal(rs rulesets.RuleSet, real net.IP) bool {
+	addr, ok := netip.AddrFromSlice(real)
+	return ok && rs.ContainsAddr(addr)
+}
+
+// Routed для каждого адреса сообщает, попадёт ли в маршрут трафик на него, если он получен в ответе с именами names.
+func (t *Table) Routed(names []string, addrs []netip.Addr) []bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	routed := make([]bool, len(addrs))
+	for _, e := range t.entries {
+		matched := e.ruleSet.Matches(names)
+		for i, addr := range addrs {
+			routed[i] = routed[i] || matched || e.ruleSet.ContainsAddr(addr)
+		}
+	}
+	return routed
 }
 
 func isPermanentHost(rs rulesets.RuleSet, ip net.IP) bool {

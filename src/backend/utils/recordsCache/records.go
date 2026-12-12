@@ -9,7 +9,9 @@ import (
 )
 
 type Address struct {
-	Address  net.IP
+	Address net.IP
+	// Real — настоящий адрес, если Address — подменный; иначе nil.
+	Real     net.IP
 	Deadline time.Time
 }
 
@@ -69,6 +71,11 @@ func (r *Records) removeReverseAlias(alias, domainName string) {
 }
 
 func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
+	r.AddFakeAddress(domainName, addr, nil, ttl)
+}
+
+// AddFakeAddress добавляет адрес addr, выданный клиенту вместо real.
+func (r *Records) AddFakeAddress(domainName string, addr, real net.IP, ttl uint32) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
@@ -78,12 +85,14 @@ func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
 	for _, aRecord := range addresses {
 		if bytes.Equal(aRecord.Address, addr) {
 			aRecord.Deadline = deadline
+			aRecord.Real = real
 			return
 		}
 	}
 
 	r.addresses[domainName] = append(addresses, &Address{
 		Address:  addr,
+		Real:     real,
 		Deadline: deadline,
 	})
 }
@@ -153,6 +162,32 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 		}
 		seen[alias.Alias] = struct{}{}
 		domainName = alias.Alias
+	}
+}
+
+// GetTargets возвращает имена, на которые по CNAME указывает домен, если адреса записаны за ним самим, а не за
+// последним именем цепочки. Так их записывает fake IP: правило на цель CNAME должно находить и такие адреса.
+func (r *Records) GetTargets(domainName string) []string {
+	r.locker.RLock()
+	defer r.locker.RUnlock()
+
+	if len(r.addresses[domainName]) == 0 {
+		return nil
+	}
+	now := time.Now()
+	seen := map[string]struct{}{domainName: {}}
+	var targets []string
+	for {
+		alias, ok := r.aliases[domainName]
+		if !ok || now.After(alias.Deadline) {
+			return targets
+		}
+		domainName = alias.Alias
+		if _, ok := seen[domainName]; ok {
+			return targets
+		}
+		seen[domainName] = struct{}{}
+		targets = append(targets, domainName)
 	}
 }
 

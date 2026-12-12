@@ -77,7 +77,7 @@ func (r *DNSQueue) Enable() error {
 		return nil
 	}
 	r.enabled = true
-	for _, ipt := range r.nh.iptables() {
+	for _, ipt := range r.nh.Enabled() {
 		if err := r.insertIPTablesRules(ipt); err != nil {
 			_ = r.disable()
 			return err
@@ -99,7 +99,7 @@ func (r *DNSQueue) disable() error {
 	}
 	r.enabled = false
 	var errs []error
-	for _, ipt := range r.nh.iptables() {
+	for _, ipt := range r.nh.Enabled() {
 		errs = append(errs, r.deleteIPTablesRules(ipt))
 	}
 	return errors.Join(errs...)

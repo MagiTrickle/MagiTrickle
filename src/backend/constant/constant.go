@@ -18,6 +18,14 @@ var DefaultAppConfig = models.AppConfig{
 		MaxIdleConns:    10,
 		MaxConcurrent:   100,
 		Timeout:         5000 * time.Millisecond,
+		FakeIP: models.AppConfigFakeIP{
+			Enabled:      false,
+			Mode:         models.FakeIPModeRouted,
+			MaxAddresses: 0,
+			// Не частные сети: обращение публичного сайта к ним браузеры ограничивают (Local Network Access).
+			// 198.18.0.0/16 не взята, потому что её по умолчанию занимает mihomo.
+			Pool: []string{"198.19.0.0/16", "2001:2::/112"},
+		},
 	},
 	DNSJournal: models.AppConfigDNSJournal{
 		Size: 1000,

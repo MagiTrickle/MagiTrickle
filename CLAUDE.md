@@ -64,6 +64,7 @@ The root package (`src/backend/*.go`) contains the `App` struct — the central 
 - **`start.go`** — `App.Start()`: wires up DNS MITM proxy, iptables helper, `netfilterTools.Router`, `routing.Table`, HTTP/Unix API servers, and the netlink watcher. The main loop only reads netlink events: they are queued per interface (`interfaceEvents`, latest event wins) and passed to the Router in a separate goroutine, and routing retries run in another one (`retryLoop`: every minute and after events, with a 2s pause that merges a burst into one retry), so waiting for the Router never stops event reading
 - **`dns.go`** — DNS hooks for both interception modes; resolved addresses go to the cache and then to `routing.Table.AddAddresses`
 - **`dns_journal.go`** — writes every A/AAAA/CNAME answer the client gets into the DNS journal, with the rule sets it matched (`routing.Table.Match`, in apply order: the last one wins)
+- **`fake_ip.go`** — fake IP (`dnsProxy.fakeIP`, experimental, off by default): rewrites A/AAAA in answers to addresses of a pool (see "Fake IP" below)
 - **`dns_interception.go`** — picks the DNS interception mode (`dnsProxy.mode`: `auto`, `nfqueue`, `proxy`) and starts it
 - **`subscriptions.go`** — subscription fetching and auto-update scheduling. A subscription's `fetch_interface` binds the download to that interface (`SO_BINDTODEVICE`, like `curl --interface`; the host name still resolves through the system DNS), for lists not reachable directly. `subscriptionSyncMu` only serializes syncs and is held during the download instead of `stateMu`, so edits don't wait for a slow source. A download is applied only if the subscription's URL and rule objects are still the same (`sameFetchInput`); otherwise it is dropped — auto-update retries on the next tick, a manual sync returns `ErrSubscriptionChanged` (409)
 
@@ -81,6 +82,7 @@ Key sub-packages:
 | `utils/dnsMITMProxy/` | UDP/TCP DNS proxy with request/response hooks (mode `proxy`) |
 | `utils/dnsNFQueue/` | Reads DNS answers from an NFQUEUE, rewrites UDP ones (lengths and checksums recomputed) (mode `nfqueue`) |
 | `utils/netfilterTools/` | iptables chain management, ipset CRUD, port remap (53→3553); `Router` — ordered set of routes (ipset → interface) changed in two phases. Knows nothing about groups. Host entries are written with CIDR 0 (the kernel reports them as /32 or /128) |
+| `utils/fakeIP/` | Pool of fake addresses leased per (question name, real address); installs translations in batches through `netfilterTools.FakeNAT` and frees an address only after its translation is gone |
 | `utils/dnsJournal/` | Ring buffer of the last `dnsJournal.size` DNS answers (0 disables it), kept across `Start`. Subscribers get only a wake-up signal and read entries with `Since`, so a slow one skips evicted entries instead of slowing DNS. Served as SSE at `GET /api/v1/dns/journal` (`Last-Event-ID` = `<epoch>:<id>` resumes); on connect the buffered entries are matched again against the current rules (`App.MatchDNSNames` on `Entry.Names`), live ones keep the matches made at query time |
 | `utils/recordsCache/` | In-memory DNS A/AAAA/CNAME cache with TTL cleanup |
 | `utils/intID/` | 4-byte ID type used for groups and rules |
@@ -99,6 +101,17 @@ Then, in both modes:
 1. `handleMessage` processes A/AAAA/CNAME records of what the client actually receives
 2. Matching IPs are added to the group's ipset with TTL = DNS TTL + `AdditionalTTL` (default 3600s)
 3. iptables routes packets from the ipset through the group's configured interface
+
+### Fake IP
+
+With `dnsProxy.fakeIP.enabled` the client gets a pool address instead of the real one, so domains sharing a CDN address are routed separately. `mode`: `all` or `routed` (only names/addresses matching the rules now); `maxAddresses` limits how many fake addresses per family the answer keeps (0 — all).
+
+- `MT_ROUTING` in mangle `PREROUTING` still sees the fake address, which is what goes to ipsets; `MT_FAKEIP` (nat `PREROUTING`/`OUTPUT`) then does the DNAT. After it the packet carries the real address, so the routes' `ACCEPT` and `MASQUERADE` also match by mark (`Helper.FakeIP`)
+- Keenetic's fastnat leads an established connection past iptables and, if it has DNAT, puts the connection's mark on replies too. The `ip rule` `fwmark N iif <interface> lookup main suppress_prefixlength 0` keeps them from going back into the route's interface
+- Addresses are cached under the **question** name, not the record owner: domains often share the CNAME target, and by it they can't be told apart. `recordsCache.GetTargets` lets rules for the target still match
+- Subnet rules are written for real addresses, so `routing.Address.Real`/`recordsCache.Address.Real` are matched against them
+- The translation is in place before the answer leaves; if it can't be installed, the client gets the real address
+- `ipv4hint`/`ipv6hint` are removed from HTTPS/SVCB records of faked names; client TTL is capped at 60 s; TCP answers in mode `nfqueue` can't be rewritten and stay real
 
 ### Rule set order
 
@@ -134,6 +147,7 @@ Built frontend is placed into the package at `usr/share/magitrickle/skins/defaul
 
 Runtime config is YAML; platform-specific default paths are in `constant/path_*.go`. Default values are in `constant/constant.go`:
 - DNS interception mode `auto`, NFQUEUE number 3553; the DNS proxy listens on `[::]`:3553, upstream `127.0.0.1:53`
+- Fake IP disabled; mode `routed`, pool `198.19.0.0/16` and `2001:2::/112`
 - HTTP WebUI at `[::]`:8080
 - iptables chain prefix `MT_`, ipset prefix `mt_`
 - Default monitored interface: `br0`

@@ -3,6 +3,7 @@ package magitrickle
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,7 +161,45 @@ func validateAppConfig(c *models.AppConfig) error {
 		return fmt.Errorf("app.dnsProxy.mode %q is unknown, use %q, %q or %q",
 			c.DNSProxy.Mode, models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy)
 	}
+	return validateFakeIP(c.DNSProxy.FakeIP)
+}
+
+func validateFakeIP(c models.AppConfigFakeIP) error {
+	switch c.Mode {
+	case "", models.FakeIPModeAll, models.FakeIPModeRouted:
+	default:
+		return fmt.Errorf("app.dnsProxy.fakeIP.mode %q is unknown, use %q or %q", c.Mode, models.FakeIPModeAll, models.FakeIPModeRouted)
+	}
+	pools, err := parseFakeIPPool(c.Pool)
+	if err != nil {
+		return err
+	}
+	if c.Enabled && len(pools) == 0 {
+		return errors.New("app.dnsProxy.fakeIP.pool must not be empty when fakeIP is enabled")
+	}
 	return nil
+}
+
+// parseFakeIPPool разбирает подсети пула. Пересекаться они не могут: один адрес достался бы двум доменам.
+func parseFakeIPPool(pool []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(pool))
+	for _, s := range pool {
+		prefix, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("app.dnsProxy.fakeIP.pool: %w", err)
+		}
+		prefix = prefix.Masked()
+		if addr := prefix.Addr(); prefix.Bits() == 0 || addr.IsLoopback() || addr.IsMulticast() || addr.Is4In6() {
+			return nil, fmt.Errorf("app.dnsProxy.fakeIP.pool: %s cannot be used", s)
+		}
+		for _, other := range prefixes {
+			if prefix.Overlaps(other) {
+				return nil, fmt.Errorf("app.dnsProxy.fakeIP.pool: %s overlaps %s", prefix, other)
+			}
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }
 
 // repairConfig чинит в загруженном конфиге то, из-за чего не стоит

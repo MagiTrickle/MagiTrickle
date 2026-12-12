@@ -167,9 +167,9 @@ func (rt *Router) Enable() error {
 	if rt.enabled {
 		return nil
 	}
-	for _, ipt := range rt.nh.iptables() {
+	for _, ipt := range rt.nh.Enabled() {
 		if err := rt.hook(ipt); err != nil {
-			for _, ipt := range rt.nh.iptables() {
+			for _, ipt := range rt.nh.Enabled() {
 				_ = rt.unhook(ipt)
 			}
 			return err
@@ -193,7 +193,7 @@ func (rt *Router) Disable() error {
 	// Сначала убираем диспетчер (unhook очищает и удаляет его цепочку):
 	// пока он ссылается на цепочки маршрутов, их и ipset'ы не удалить.
 	var errs []error
-	for _, ipt := range rt.nh.iptables() {
+	for _, ipt := range rt.nh.Enabled() {
 		errs = append(errs, rt.unhook(ipt))
 	}
 	rt.dispatched, rt.dispatchedValid = nil, false
@@ -453,7 +453,7 @@ func (rt *Router) dispatch(routes []*Route) error {
 
 	rt.dispatchedValid = false
 	var errs []error
-	for _, ipt := range rt.nh.iptables() {
+	for _, ipt := range rt.nh.Enabled() {
 		errs = append(errs, rt.dispatchTo(ipt, chains))
 	}
 	if err := errors.Join(errs...); err != nil {

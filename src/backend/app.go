@@ -16,6 +16,7 @@ import (
 	"magitrickle/rulesets"
 	"magitrickle/utils/dnsJournal"
 	"magitrickle/utils/dnsMITMProxy"
+	"magitrickle/utils/fakeIP"
 	"magitrickle/utils/intID"
 	"magitrickle/utils/netfilterTools"
 	"magitrickle/utils/recordsCache"
@@ -68,6 +69,8 @@ type App struct {
 	router       *netfilterTools.Router
 	recordsCache *recordsCache.Records
 	dnsOverrider *netfilterTools.PortRemap
+	// fakeIP выдаёт подменные адреса; nil, если подмена выключена.
+	fakeIP *fakeIP.Pool
 
 	// dnsJournal живёт дольше одного Start: страница журнала не должна
 	// терять записи при перезапуске ядра.

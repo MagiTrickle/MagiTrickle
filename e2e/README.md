@@ -52,6 +52,16 @@ namespaces, so a veth (`mtfetch0`) carries the address of a helper HTTP server t
 (`SO_BINDTODEVICE`): a bound socket accepts only packets sent through the same device, so the server refuses
 direct connections and answers those bound to `mtfetch0`. The test checks this model before relying on it.
 
+## Fake IP
+
+`fake_ip_test.go` checks the traffic, not only the rules. A LAN client and the CDN server are modelled on veth pairs by
+the helper (`helper ask`, `helper echo`), which sends raw frames: without network namespaces the kernel would route
+ordinary sockets to itself. The same CDN address is reachable through the "VPN" and directly, and the answer tells
+which way the packet took and what source address the server saw. ndm's own rule accepting DNAT traffic is removed
+meanwhile, otherwise it would hide a missing rule of MagiTrickle. `TestFakeIPNFQueue` needs a board with NFQUEUE.
+Every path check sends 50 packets in one connection: ndm's fastnat takes over after the first few, and a single packet
+would not show what it breaks. The hardware NAT (`hw_nat`) is not emulated.
+
 ## Known flakiness
 
 The suite runs against an emulated router whose ndm daemon and QEMU user-mode network have timing of their own.
