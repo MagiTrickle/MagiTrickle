@@ -224,7 +224,7 @@ func provision(ipkPath, helperPath string) error {
 	// Dev builds must not be started by postinst: tests start the daemon themselves to capture its output.
 	cmds := []string{
 		"mkdir -p /opt/etc/config /opt/tmp /opt/tmp/www",
-		"echo RESTART_SERVICE_ON_UPDATE=false > /opt/etc/config/magitrickle.conf",
+		"echo RESTART_SERVICE_ON_INSTALL=false > /opt/etc/config/magitrickle.conf",
 		"killall magitrickled helper 2>/dev/null; true",
 	}
 	for _, c := range cmds {

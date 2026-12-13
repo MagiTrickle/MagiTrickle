@@ -145,7 +145,23 @@ func TestStalePIDFileIsIgnored(t *testing.T) {
 	}
 }
 
-// postinst reads RESTART_SERVICE_ON_UPDATE from /opt/etc/config/magitrickle.conf.
+// The settings the maintainer scripts read must be the ones the package ships.
+func TestPackageConfMatchesScripts(t *testing.T) {
+	conf := rt.MustRun(t, "tar -xzOf "+ipkOnDisk+" ./data.tar.gz | tar -xzO ."+pkgConf)
+	for _, want := range []struct{ script, name string }{
+		{"postinst", "RESTART_SERVICE_ON_INSTALL"},
+		{"prerm", "STOP_SERVICE_ON_UNINSTALL"},
+	} {
+		if !strings.Contains(conf, want.name+"=true") {
+			t.Errorf("%s is not in the packaged conf: %s", want.name, conf)
+		}
+		if script := rt.MustRun(t, "cat /opt/lib/opkg/info/magitrickle."+want.script); !strings.Contains(script, "$"+want.name) {
+			t.Errorf("%s does not read %s: %s", want.script, want.name, script)
+		}
+	}
+}
+
+// postinst reads RESTART_SERVICE_ON_INSTALL from /opt/etc/config/magitrickle.conf.
 func TestPostinstRestartOnUpdate(t *testing.T) {
 	reinstall := func() {
 		t.Helper()
@@ -155,23 +171,23 @@ func TestPostinstRestartOnUpdate(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		rt.Run("echo RESTART_SERVICE_ON_UPDATE=false > " + pkgConf)
+		rt.Run("echo RESTART_SERVICE_ON_INSTALL=false > " + pkgConf)
 		StopAll(t)
 	})
 
 	t.Run("false", func(t *testing.T) {
 		StopAll(t)
-		rt.MustRun(t, "echo RESTART_SERVICE_ON_UPDATE=false > "+pkgConf)
+		rt.MustRun(t, "echo RESTART_SERVICE_ON_INSTALL=false > "+pkgConf)
 		reinstall()
 		time.Sleep(3 * time.Second)
 		if running(t) {
-			t.Fatal("daemon was started although RESTART_SERVICE_ON_UPDATE=false")
+			t.Fatal("daemon was started although RESTART_SERVICE_ON_INSTALL=false")
 		}
 	})
 
 	t.Run("true", func(t *testing.T) {
 		StopAll(t)
-		rt.MustRun(t, "echo RESTART_SERVICE_ON_UPDATE=true > "+pkgConf)
+		rt.MustRun(t, "echo RESTART_SERVICE_ON_INSTALL=true > "+pkgConf)
 		reinstall()
 		WaitFor(t, 20*time.Second, "daemon started by postinst", func() bool { return running(t) })
 	})
@@ -195,7 +211,7 @@ func TestPostinstRestartOnUpdate(t *testing.T) {
 
 func TestUserConfigSurvivesUpgrade(t *testing.T) {
 	StopAll(t)
-	rt.MustRun(t, "echo RESTART_SERVICE_ON_UPDATE=false > "+pkgConf)
+	rt.MustRun(t, "echo RESTART_SERVICE_ON_INSTALL=false > "+pkgConf)
 	marker := DaemonConfig{LogLevel: "warn"}.YAML() + "# e2e-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
 	rt.MustRun(t, "opkg install --force-reinstall "+ipkOnDisk+" 2>&1")
@@ -203,7 +219,7 @@ func TestUserConfigSurvivesUpgrade(t *testing.T) {
 	if !strings.Contains(got, "# e2e-marker") {
 		t.Errorf("config.yaml was overwritten by upgrade:\n%s", got)
 	}
-	if conf := rt.MustRun(t, "cat "+pkgConf); !strings.Contains(conf, "RESTART_SERVICE_ON_UPDATE=false") {
+	if conf := rt.MustRun(t, "cat "+pkgConf); !strings.Contains(conf, "RESTART_SERVICE_ON_INSTALL=false") {
 		t.Errorf("package conf was overwritten by upgrade: %s", conf)
 	}
 }
