@@ -94,7 +94,8 @@ func TestNFQueueCapturesInterfacesOutsideLink(t *testing.T) {
 	waitMembers(t, ipsetName(g.ID, false), "203.0.113.135")
 }
 
-// UDP answers are rewritten on the way: AAAA records are dropped (and not routed), PTR gets the fake NXDOMAIN.
+// UDP answers are rewritten on the way: AAAA records are dropped (and not routed). PTR answers
+// pass as they are: the fake NXDOMAIN is for the proxy only.
 func TestNFQueueRewritesAnswers(t *testing.T) {
 	requireNFQueue(t)
 	routerDNSFromZone(t)
@@ -113,8 +114,8 @@ func TestNFQueueRewritesAnswers(t *testing.T) {
 	if got := sortedMembers(t, ipsetName(g.ID, true)); len(got) != 0 {
 		t.Errorf("dropped AAAA was routed: %v", got)
 	}
-	if rcode := queryRcode(t, "131.113.0.203.in-addr.arpa", "PTR"); rcode != "NXDOMAIN" {
-		t.Errorf("PTR rcode = %s, want the fake NXDOMAIN", rcode)
+	if rcode := queryRcode(t, "131.113.0.203.in-addr.arpa", "PTR"); rcode != "NOERROR" {
+		t.Errorf("PTR rcode = %s, want the answer of the DNS server (NOERROR)", rcode)
 	}
 }
 

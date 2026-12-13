@@ -91,15 +91,10 @@ func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, 
 }
 
 // dnsQueueHook делает то же, что оба хука прокси, но по одному ответу из очереди; возвращает замену ответа или nil.
+// PTR не подменяется: ответ DNS-сервера уже есть и верен.
 func (a *App) dnsQueueHook(clientAddr net.Addr, msg *dns.Msg, network string, canModify bool) *dns.Msg {
 	logQuestions(*msg, clientAddr, network)
 
-	if canModify {
-		if fake := a.fakePTR(*msg); fake != nil {
-			// Как и прокси: клиенту уходит тот же NXDOMAIN.
-			return fake
-		}
-	}
 	reply, changed := a.processResponse(*msg, clientAddr, network, canModify)
 	if !changed {
 		return nil
@@ -129,7 +124,7 @@ func logQuestions(msg dns.Msg, clientAddr net.Addr, network string) {
 	}
 }
 
-// fakePTR возвращает NXDOMAIN на одиночный PTR-вопрос, если не выключен DisableFakePTR; иначе nil.
+// fakePTR возвращает NXDOMAIN на одиночный PTR-вопрос к прокси, если не выключен DisableFakePTR; иначе nil.
 func (a *App) fakePTR(msg dns.Msg) *dns.Msg {
 	if a.cfg().DNSProxy.DisableFakePTR || len(msg.Question) != 1 || msg.Question[0].Qtype != dns.TypePTR {
 		return nil

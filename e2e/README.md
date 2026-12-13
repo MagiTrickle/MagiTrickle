@@ -43,7 +43,7 @@ NFQUEUE interception has its own tests:
 - `nfqueue_test.go` (skipped where the kernel has no NFQUEUE) — answers of the router's port 53 to the LAN, over UDP
   and TCP, from ndm's own DNS server and from a helper that takes port 53 over (`opkg dns-override`); answers on an
   interface left out of `link` (the queue takes every interface but `lo`); AAAA dropping
-  and fake PTR; the queue rules coming back after ndm rewrites the tables; DNS surviving `kill -9`.
+  and untouched PTR; the queue rules coming back after ndm rewrites the tables; DNS surviving `kill -9`.
 
 ## Subscriptions fetched through an interface
 
