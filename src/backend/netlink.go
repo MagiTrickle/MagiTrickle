@@ -1,10 +1,12 @@
 package magitrickle
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"slices"
 	"sync"
+	"time"
 
 	"magitrickle/constant"
 
@@ -29,6 +31,43 @@ func subscribeAddrUpdates() (chan netlink.AddrUpdate, chan struct{}, error) {
 		return nil, nil, fmt.Errorf("failed to subscribe to addr updates: %w", err)
 	}
 	return addrUpdateChannel, done, nil
+}
+
+// netlinkResubscribeDelay — пауза перед повторной подпиской, чтобы непрерывный поток событий не превратил её в цикл.
+const netlinkResubscribeDelay = time.Second
+
+// watchUpdates передаёт события из updates в handle, пока не отменён ctx. Библиотека закрывает канал при ошибке чтения
+// (например, при переполнении сокета); тогда подписка создаётся заново, и вызывается resubscribed: события за это
+// время потеряны.
+func watchUpdates[T any](ctx context.Context, updates chan T, done chan struct{}, subscribe func() (chan T, chan struct{}, error), handle func(T), resubscribed func()) {
+	for {
+		select {
+		case <-ctx.Done():
+			close(done)
+			return
+		case event, ok := <-updates:
+			if ok {
+				handle(event)
+				continue
+			}
+		}
+
+		close(done)
+		log.Warn().Msg("netlink subscription is broken, resubscribing")
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(netlinkResubscribeDelay):
+			}
+			var err error
+			if updates, done, err = subscribe(); err == nil {
+				break
+			}
+			log.Error().Err(err).Msg("failed to resubscribe to netlink")
+		}
+		resubscribed()
+	}
 }
 
 // interfaceEvents копит события netlink по интерфейсам, пока их не
@@ -129,6 +168,13 @@ func (a *App) handleAddr(events *interfaceEvents, event netlink.AddrUpdate) {
 			Msg("interface address changed")
 	}
 	events.putAddr(ifaceName, event)
+}
+
+// refreshLinks сверяет маршруты с интерфейсами (см. netfilterTools.Router.Refresh).
+func (a *App) refreshLinks() {
+	if err := a.router.Refresh(); err != nil {
+		log.Error().Err(err).Msg("failed to refresh interface routes")
+	}
 }
 
 // applyInterfaceEvents передаёт накопленные события маршрутам.

@@ -194,3 +194,81 @@ func TestInterfaceListWithoutRCI(t *testing.T) {
 		t.Errorf("interfaces = %+v", res.Interfaces)
 	}
 }
+
+const gwDev = "mtgw0"
+
+// newGatewayInterface creates an Ethernet-like interface whose gateway is known from a route in the main table.
+func newGatewayInterface(t *testing.T) (addGateway func()) {
+	t.Helper()
+	settleNDMAfter(t)
+	rt.MustRun(t, "ip link add "+gwDev+" type veth peer name mtgw1 && ip addr add 10.77.0.2/24 dev "+gwDev+
+		" && ip link set mtgw1 up && ip link set "+gwDev+" up")
+	t.Cleanup(func() { rt.Run("ip link del " + gwDev) })
+	addGateway = func() {
+		t.Helper()
+		rt.MustRun(t, "ip route replace 10.78.0.0/24 via 10.77.0.1 dev "+gwDev)
+	}
+	addGateway()
+	return addGateway
+}
+
+func hasGatewayRoute(t *testing.T) bool {
+	return strings.Contains(routeTable(t, false, firstTable), "default via 10.77.0.1 dev "+gwDev)
+}
+
+// The kernel drops the route when the interface goes down, and the gateway is the same when it is back. As with DHCP,
+// it appears later than the link and the address do, when no more events follow.
+func TestGatewayRouteRestoredAfterFlap(t *testing.T) {
+	addGateway := newGatewayInterface(t)
+	StartDaemon(t, DaemonConfig{ShowAll: true})
+	api.CreateGroup(t, Group{Name: "gw", Interface: gwDev, Enable: ptr(true)})
+	WaitFor(t, 5*time.Second, "route with gateway", func() bool { return hasGatewayRoute(t) })
+
+	t.Run("gateway is back at once", func(t *testing.T) {
+		rt.MustRun(t, "ip link set "+gwDev+" down; ip link set "+gwDev+" up; ip route replace 10.78.0.0/24 via 10.77.0.1 dev "+gwDev)
+		WaitFor(t, 15*time.Second, "route after flap", func() bool { return hasGatewayRoute(t) })
+	})
+	t.Run("gateway is back later", func(t *testing.T) {
+		rt.MustRun(t, "ip link set "+gwDev+" down; ip link set "+gwDev+" up")
+		time.Sleep(5 * time.Second)
+		if hasGatewayRoute(t) {
+			t.Fatal("gateway route without a gateway: the test proves nothing")
+		}
+		addGateway()
+		WaitFor(t, 75*time.Second, "route after the gateway appeared", func() bool { return hasGatewayRoute(t) })
+	})
+}
+
+// A burst of events the daemon has no time to read overflows its netlink socket. It must subscribe again, neither
+// spinning on the dead subscription nor missing later events.
+func TestNetlinkOverflow(t *testing.T) {
+	newGatewayInterface(t)
+	d := StartDaemon(t, DaemonConfig{ShowAll: true})
+	api.CreateGroup(t, Group{Name: "gw", Interface: gwDev, Enable: ptr(true)})
+	WaitFor(t, 5*time.Second, "route with gateway", func() bool { return hasGatewayRoute(t) })
+
+	rt.MustRun(t, "ip link add mtflood0 type dummy || ip link add mtflood0 type veth peer name mtflood1")
+	t.Cleanup(func() { rt.Run("ip link del mtflood0") })
+	rt.MustRun(t, "killall -STOP magitrickled")
+	t.Cleanup(func() { rt.Run("killall -CONT magitrickled") })
+	rt.MustRun(t, "i=0; while [ $i -lt 1500 ]; do echo link set mtflood0 up; echo link set mtflood0 down; i=$((i+1)); done > /opt/tmp/flood; ip -batch /opt/tmp/flood")
+	// Happens while nobody listens: only the resync after the new subscription can repair it.
+	rt.MustRun(t, "ip link set "+gwDev+" down; ip link set "+gwDev+" up; ip route replace 10.78.0.0/24 via 10.77.0.1 dev "+gwDev)
+	rt.MustRun(t, "killall -CONT magitrickled")
+
+	d.WaitLog("netlink subscription is broken, resubscribing", 15*time.Second)
+	WaitFor(t, 20*time.Second, "route repaired after the overflow", func() bool { return hasGatewayRoute(t) })
+
+	ticks := func() (n int) {
+		out := rt.MustRun(t, "awk '{print $14+$15}' /proc/$(pidof magitrickled)/stat")
+		if _, err := fmt.Sscan(out, &n); err != nil {
+			t.Fatalf("cpu time %q: %v", out, err)
+		}
+		return n
+	}
+	before := ticks()
+	time.Sleep(5 * time.Second)
+	if used := ticks() - before; used > 150 {
+		t.Errorf("idle daemon used %d CPU ticks in 5 s", used)
+	}
+}

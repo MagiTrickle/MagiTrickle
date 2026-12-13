@@ -11,6 +11,7 @@ import (
 
 	"magitrickle/utils/iptables"
 
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
@@ -203,7 +204,8 @@ func (r *IPSetToLink) deleteIPRule() error {
 	return errors.Join(errs...)
 }
 
-func (r *IPSetToLink) insertIPRoute() error {
+// insertIPRoute ставит недостающие маршруты. logLevel — уровень сообщений о неготовом интерфейсе.
+func (r *IPSetToLink) insertIPRoute(logLevel zerolog.Level) error {
 	if r.nh.IPTables4 != nil {
 		route := &netlink.Route{
 			Priority: blackholeRouteMetric,
@@ -239,29 +241,31 @@ func (r *IPSetToLink) insertIPRoute() error {
 	iface, err := netlink.LinkByName(r.ifaceName)
 	if err != nil {
 		if errors.As(err, &netlink.LinkNotFoundError{}) {
-			log.Warn().Str("iface", r.ifaceName).Msg("interface not found, it can be catched later")
+			log.WithLevel(logLevel).Str("iface", r.ifaceName).Msg("interface not found, it can be catched later")
 			return nil
 		}
 		return fmt.Errorf("error while getting interface: %w", err)
 	}
 	if iface.Attrs().Flags&net.FlagUp == 0 {
-		log.Warn().Str("iface", r.ifaceName).Msg("interface is down")
+		log.WithLevel(logLevel).Str("iface", r.ifaceName).Msg("interface is down")
 		return nil
 	}
 
 	var errs []error
 	if r.nh.IPTables4 != nil {
-		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1])
+		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1], logLevel)
 		errs = append(errs, err)
 	}
 	if r.nh.IPTables6 != nil {
-		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1])
+		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1], logLevel)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *netlink.Route) (*netlink.Route, error) {
+// updateIfaceRoute приводит маршрут через интерфейс к его текущему состоянию. current — маршрут, поставленный в прошлый
+// раз; ядро могло его уже удалить (например, когда интерфейс опускался), поэтому он добавляется заново в любом случае.
+func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *netlink.Route, logLevel zerolog.Level) (*netlink.Route, error) {
 	ipLen := net.IPv4len
 	if family == nl.FAMILY_V6 {
 		ipLen = net.IPv6len
@@ -278,28 +282,24 @@ func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *
 	if iface.Attrs().Flags&net.FlagPointToPoint == 0 {
 		gateway, err := getGwFromIface(iface, family)
 		if err != nil {
-			log.Warn().Str("iface", r.ifaceName).Err(err).Int("family", family).Msg("gateway not found")
+			log.WithLevel(logLevel).Str("iface", r.ifaceName).Err(err).Int("family", family).Msg("gateway not found")
 		} else {
 			route.Gw = gateway
 		}
 	}
 
 	deleted := false
-	if current != nil {
-		if route.Gw != nil && route.Gw.Equal(current.Gw) {
-			return current, nil
+	if current != nil && (current.LinkIndex != route.LinkIndex || route.Gw != nil && !route.Gw.Equal(current.Gw)) {
+		// ENODEV: интерфейс пересоздан, и маршрут удалён вместе с прежним.
+		if err := netlink.RouteDel(current); err != nil && !errors.Is(err, unix.ESRCH) && !errors.Is(err, unix.ENODEV) {
+			return current, fmt.Errorf("error deleting iface route: %w", err)
 		}
-		if route.Gw != nil {
-			if err := netlink.RouteDel(current); err != nil && !errors.Is(err, unix.ESRCH) {
-				return current, fmt.Errorf("error deleting iface route: %w", err)
-			}
-			deleted = true
-		}
+		deleted = true
 	}
 
 	if err := netlink.RouteAdd(route); err != nil {
 		if errors.Is(err, unix.ENODEV) {
-			log.Warn().Str("iface", r.ifaceName).Int("family", family).Msg("interface not ready for this IP family, skipping route")
+			log.WithLevel(logLevel).Str("iface", r.ifaceName).Int("family", family).Msg("interface not ready for this IP family, skipping route")
 			if deleted {
 				return nil, nil
 			}
@@ -307,6 +307,10 @@ func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *
 		}
 		if !errors.Is(err, unix.EEXIST) {
 			return nil, fmt.Errorf("error adding iface route: %w", err)
+		}
+		if current != nil && !deleted {
+			// Прежний маршрут на месте; шлюз в route мог не определиться.
+			return current, nil
 		}
 	}
 	return route, nil
@@ -405,7 +409,7 @@ func (r *IPSetToLink) enable() error {
 		return err
 	}
 
-	err = r.insertIPRoute()
+	err = r.insertIPRoute(zerolog.WarnLevel)
 	if err != nil {
 		return err
 	}
@@ -469,9 +473,19 @@ func (r *IPSetToLink) LinkUpHook(event netlink.LinkUpdate) error {
 		return nil
 	}
 
-	var errs []error
-	errs = append(errs, r.insertIPRoute())
-	return errors.Join(errs...)
+	return r.insertIPRoute(zerolog.WarnLevel)
+}
+
+// Refresh восстанавливает маршруты, если они разошлись с состоянием интерфейса: шлюз появляется в таблице main позже
+// событий интерфейса, а сами события могут потеряться.
+func (r *IPSetToLink) Refresh() error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if !r.enabled.Load() {
+		return nil
+	}
+	return r.insertIPRoute(zerolog.DebugLevel)
 }
 
 func (r *IPSetToLink) AddrChangeHook(event netlink.AddrUpdate) error {
@@ -492,11 +506,11 @@ func (r *IPSetToLink) AddrChangeHook(event netlink.AddrUpdate) error {
 
 	var errs []error
 	if r.nh.IPTables4 != nil {
-		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1])
+		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1], zerolog.WarnLevel)
 		errs = append(errs, err)
 	}
 	if r.nh.IPTables6 != nil {
-		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1])
+		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1], zerolog.WarnLevel)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

@@ -261,6 +261,7 @@ type fakeLink struct {
 func (l *fakeLink) chainName() string                       { return l.chain }
 func (l *fakeLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
 func (l *fakeLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
+func (l *fakeLink) refresh() error                          { return nil }
 
 func (l *fakeLink) enable() error {
 	if l.failEnable {

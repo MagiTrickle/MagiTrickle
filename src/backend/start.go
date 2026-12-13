@@ -89,20 +89,32 @@ func (a *App) Start(ctx context.Context) (err error) {
 		log.Warn().Err(err).Msg("failed to clear stale ip rules")
 	}
 
-	linkUpdateChannel, linkUpdateDone, err := subscribeLinkUpdates()
-	if err != nil {
-		return err
-	}
-	defer close(linkUpdateDone)
-
-	addrUpdateChannel, addrUpdateDone, err := subscribeAddrUpdates()
-	if err != nil {
-		return err
-	}
-	defer close(addrUpdateDone)
-
 	newCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	// События netlink читаются с самого начала и в своих горутинах: запуск и применение маршрутов могут занять время, а
+	// непрочитанные события переполнили бы сокет. Здесь они только копятся, Router'у их передаёт горутина ниже.
+	events := newInterfaceEvents()
+	retryRequests := make(chan struct{}, 1)
+	requestRetry := func() {
+		select {
+		case retryRequests <- struct{}{}:
+		default:
+		}
+	}
+	linkUpdates, linkDone, err := subscribeLinkUpdates()
+	if err != nil {
+		return err
+	}
+	go watchUpdates(newCtx, linkUpdates, linkDone, subscribeLinkUpdates,
+		func(event netlink.LinkUpdate) { a.handleLink(events, event) }, requestRetry)
+	addrUpdates, addrDone, err := subscribeAddrUpdates()
+	if err != nil {
+		return err
+	}
+	go watchUpdates(newCtx, addrUpdates, addrDone, subscribeAddrUpdates,
+		func(event netlink.AddrUpdate) { a.handleAddr(events, event) }, requestRetry)
+
 	errChan := make(chan error)
 
 	httpServer, err := api.SetupHTTP(a, errChan)
@@ -164,18 +176,6 @@ func (a *App) Start(ctx context.Context) (err error) {
 
 	go a.StartSubscriptionAutoUpdate(newCtx)
 
-	// Главный цикл только читает события netlink. Хуки Router'а и повтор
-	// маршрутизации ждут блокировку Router'а, поэтому идут в своих
-	// горутинах: иначе на время применения маршрутов чтение событий
-	// останавливалось бы.
-	events := newInterfaceEvents()
-	retryRequests := make(chan struct{}, 1)
-	requestRetry := func() {
-		select {
-		case retryRequests <- struct{}{}:
-		default:
-		}
-	}
 	workersCtx, stopWorkers := context.WithCancel(newCtx)
 	var workers sync.WaitGroup
 	workers.Add(2)
@@ -194,7 +194,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 	go func() {
 		defer workers.Done()
-		retryLoop(workersCtx, retryRequests, routingRetryInterval, retryRoutingDebounce, a.retryRouting)
+		retryLoop(workersCtx, retryRequests, routingRetryInterval, retryRoutingDebounce, func() {
+			a.refreshLinks()
+			a.retryRouting()
+		})
 	}()
 	// Останавливаем их раньше, чем снимется маршрутизация.
 	defer func() {
@@ -203,17 +206,11 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 	log.Info().Msg("service started")
 
-	for {
-		select {
-		case event := <-linkUpdateChannel:
-			a.handleLink(events, event)
-		case event := <-addrUpdateChannel:
-			a.handleAddr(events, event)
-		case err := <-errChan:
-			return err
-		case <-ctx.Done():
-			return nil
-		}
+	select {
+	case err := <-errChan:
+		return err
+	case <-ctx.Done():
+		return nil
 	}
 }
 
