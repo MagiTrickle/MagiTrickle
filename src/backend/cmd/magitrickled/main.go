@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"os/signal"
-	"path"
-	"strconv"
 	"sync"
 	"syscall"
 
@@ -17,43 +15,6 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-func getPIDPath(pid int) (string, error) {
-	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
-}
-
-func checkPIDFile() (int, error) {
-	data, err := os.ReadFile(constant.PIDPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, err
-	}
-
-	pid, err := strconv.Atoi(string(data))
-	if err != nil {
-		return 0, nil
-	}
-
-	currPID, _ := getPIDPath(os.Getpid())
-	filePID, _ := getPIDPath(pid)
-	if path.Base(currPID) == path.Base(filePID) {
-		return pid, nil
-	}
-
-	_ = os.Remove(constant.PIDPath)
-	return 0, nil
-}
-
-func createPIDFile() error {
-	pid := os.Getpid()
-	return os.WriteFile(constant.PIDPath, []byte(strconv.Itoa(pid)), 0644)
-}
-
-func removePIDFile() {
-	_ = os.Remove(constant.PIDPath)
-}
-
 func main() {
 	// Настройка zerolog
 	consoleLogger := zerolog.ConsoleWriter{Out: os.Stdout}
@@ -63,23 +24,20 @@ func main() {
 		Str("version", constant.Version).
 		Msg("starting MagiTrickle daemon")
 
-	pid, err := checkPIDFile()
+	pidFile, err := acquirePIDFile(constant.PIDPath)
 	if err != nil {
-		log.Fatal().Err(err).Msg("failed to check PID file")
-	}
-	if pid != 0 {
-		log.Fatal().Msg(fmt.Sprintf("process %d is already running", pid))
-	}
-
-	if err := createPIDFile(); err != nil {
+		var running *alreadyRunningError
+		if errors.As(err, &running) {
+			log.Fatal().Msg(running.Error())
+		}
 		log.Fatal().Err(err).Msg("failed to create PID file")
 	}
-	defer removePIDFile()
+	defer pidFile.release()
 
 	app, err := magitrickle.New()
 	if err != nil {
 		log.Error().Err(err).Msg("refusing to start")
-		removePIDFile()
+		pidFile.release()
 		os.Exit(1)
 	}
 
@@ -114,7 +72,7 @@ func main() {
 			log.Info().Msg("service stopped")
 			if err != nil {
 				// os.Exit skips the deferred cleanup. Init scripts and monitoring must see the failure.
-				removePIDFile()
+				pidFile.release()
 				os.Exit(1)
 			}
 			return

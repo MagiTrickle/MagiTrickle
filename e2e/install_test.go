@@ -145,6 +145,49 @@ func TestStalePIDFileIsIgnored(t *testing.T) {
 	}
 }
 
+// The PID file is on the USB drive and survives a power cut; after the boot the daemon may get the PID written there.
+func TestStalePIDFileWithOwnPIDIsIgnored(t *testing.T) {
+	StopAll(t)
+	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
+	t.Cleanup(func() { StopAll(t) })
+	rt.MustRun(t, "sh -c 'echo -n $$ > "+pidFile+"; exec "+daemonBin+"' > /opt/tmp/own-pid.log 2>&1 &")
+	WaitFor(t, 15*time.Second, "API", func() bool {
+		c, _, err := api.Do("GET", "/groups", nil)
+		return err == nil && c == 200
+	})
+}
+
+// opkg replaces the binary of a running daemon; the new one must still see that the old one is running.
+func TestSecondInstanceRefusedAfterBinaryReplaced(t *testing.T) {
+	d := StartDaemon(t, DaemonConfig{})
+	rt.MustRun(t, "cp "+daemonBin+" "+daemonBin+".new && mv "+daemonBin+".new "+daemonBin)
+	out, err := rt.Run(daemonBin)
+	if err == nil || !strings.Contains(stripANSI(out), "already running") {
+		t.Fatalf("second instance was not refused: %v\n%s", err, out)
+	}
+	if d.Exited() {
+		t.Fatal("first daemon died")
+	}
+	rt.MustRun(t, "test -s "+pidFile)
+}
+
+func TestSimultaneousStartLeavesOneInstance(t *testing.T) {
+	StopAll(t)
+	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
+	t.Cleanup(func() { StopAll(t) })
+	for i := 0; i < 5; i++ {
+		rt.MustRun(t, "for n in 1 2 3; do "+daemonBin+" > /opt/tmp/start$n.log 2>&1 & done")
+		WaitFor(t, 20*time.Second, "two of three instances refused", func() bool {
+			out, _ := rt.Run("cat /opt/tmp/start?.log | grep -c 'already running'")
+			return strings.TrimSpace(out) == "2"
+		})
+		if pids := strings.Fields(rt.MustRun(t, "pidof magitrickled")); len(pids) != 1 {
+			t.Fatalf("running instances: %v", pids)
+		}
+		StopAll(t)
+	}
+}
+
 // The settings the maintainer scripts read must be the ones the package ships.
 func TestPackageConfMatchesScripts(t *testing.T) {
 	conf := rt.MustRun(t, "tar -xzOf "+ipkOnDisk+" ./data.tar.gz | tar -xzO ."+pkgConf)
