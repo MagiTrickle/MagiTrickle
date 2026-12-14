@@ -14,7 +14,11 @@ import (
 
 // The Entware passwd may carry any crypt(3) flavour; MagiTrickle verifies $1$, $5$ and $6$.
 func TestAuthWithShaCryptPasswords(t *testing.T) {
-	passwd := "/opt/etc/passwd"
+	// The hashes are read from the shadow file where there is one (OpenWrt), otherwise from passwd.
+	passwd, entry := passwdFile, "%s:%s:1000:1000::/tmp:/bin/false"
+	if isOpenWrt {
+		passwd, entry = "/etc/shadow", "%s:%s:0:0:99999:7:::"
+	}
 	rt.MustRun(t, "cp "+passwd+" /opt/tmp/passwd.bak")
 	t.Cleanup(func() { rt.Run("cp /opt/tmp/passwd.bak " + passwd) })
 	// busybox cryptpw only does MD5, so the hashes are made on the host.
@@ -23,7 +27,7 @@ func TestAuthWithShaCryptPasswords(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openssl is required on the host to make sha-crypt hashes: %v", err)
 		}
-		rt.MustRun(t, fmt.Sprintf("echo '%s:%s:1000:1000::/tmp:/bin/false' >> %s", algo.user, strings.TrimSpace(string(out)), passwd))
+		rt.MustRun(t, fmt.Sprintf("echo '"+entry+"' >> %s", algo.user, strings.TrimSpace(string(out)), passwd))
 	}
 	StartDaemonRaw(t, authedConfig())
 	for _, user := range []string{"e2esha256", "e2esha512"} {
@@ -36,7 +40,7 @@ func TestAuthWithShaCryptPasswords(t *testing.T) {
 		}
 	}
 	// Accounts without a usable hash cannot log in.
-	rt.MustRun(t, "echo 'locked:*:1001:1001::/tmp:/bin/false' >> "+passwd)
+	rt.MustRun(t, "echo '"+fmt.Sprintf(entry, "locked", "*")+"' >> "+passwd)
 	if code, _ := rawDo(t, "POST", "/auth", "", map[string]string{"login": "locked", "password": "x"}); code != 403 {
 		t.Errorf("locked account = %d", code)
 	}
@@ -44,23 +48,23 @@ func TestAuthWithShaCryptPasswords(t *testing.T) {
 
 // The signing secret is generated once and reused: tokens survive a restart, and a corrupt secret is refused.
 func TestAuthTokenSurvivesRestart(t *testing.T) {
-	rt.MustRun(t, "rm -f /opt/var/lib/magitrickle/auth_secret")
+	rt.MustRun(t, "rm -f "+stateDir+"/auth_secret")
 	StartDaemonRaw(t, authedConfig())
 	_, body := rawDo(t, "POST", "/auth", "", map[string]string{"login": sshUser, "password": sshPass})
 	token := strings.Split(strings.Split(string(body), `"token":"`)[1], `"`)[0]
-	rt.MustRun(t, "test -s /opt/var/lib/magitrickle/auth_secret")
+	rt.MustRun(t, "test -s "+stateDir+"/auth_secret")
 
 	Restart(t)
 	if code, _ := rawDo(t, "GET", "/groups", token, nil); code != 200 {
 		t.Errorf("token rejected after restart: %d", code)
 	}
 
-	rt.MustRun(t, "echo '!!!not base64!!!' > /opt/var/lib/magitrickle/auth_secret")
+	rt.MustRun(t, "echo '!!!not base64!!!' > "+stateDir+"/auth_secret")
 	Restart(t)
 	if code, _ := rawDo(t, "POST", "/auth", "", map[string]string{"login": sshUser, "password": sshPass}); code == 200 {
 		t.Errorf("login succeeded with a corrupt secret")
 	}
-	rt.MustRun(t, "rm -f /opt/var/lib/magitrickle/auth_secret")
+	rt.MustRun(t, "rm -f "+stateDir+"/auth_secret")
 }
 
 func TestLogLevels(t *testing.T) {

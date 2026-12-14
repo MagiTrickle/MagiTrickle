@@ -26,11 +26,19 @@ func requireNFQueue(t *testing.T) {
 // (opkg dns-override) and a helper DNS server reading the same zone file as the upstream helper takes it.
 func routerDNSFromZone(t *testing.T) {
 	t.Helper()
-	rci.Batch(t, map[string]any{"parse": "opkg dns-override"})
+	if isKeenetic {
+		rci.Batch(t, map[string]any{"parse": "opkg dns-override"})
+	} else {
+		rt.MustRun(t, "/etc/init.d/dnsmasq stop")
+	}
 	var p *Process
 	t.Cleanup(func() {
 		if p != nil && !p.Exited() {
 			_ = p.Stop(5 * time.Second)
+		}
+		if !isKeenetic {
+			rt.Run("/etc/init.d/dnsmasq start")
+			return
 		}
 		rci.Batch(t, map[string]any{"parse": "no opkg dns-override"})
 		// ndm takes the port back; wait so the next test does not race it.
@@ -75,13 +83,13 @@ func TestNFQueueLANAnswersAreRouted(t *testing.T) {
 }
 
 // The queue takes answers on every interface but lo, not only on link: clients also sit in guest segments and behind
-// VPN servers. Here br0 is left out of link and its answers must still be routed.
+// VPN servers. Here the LAN bridge is left out of link and its answers must still be routed.
 func TestNFQueueCapturesInterfacesOutsideLink(t *testing.T) {
 	requireNFQueue(t)
 	routerDNSFromZone(t)
 	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true, Links: []string{wan}})
 	rules := rt.MustRun(t, "iptables -t mangle -S MT_DNSQ")
-	if strings.Contains(rules, "-o br0") || !strings.Contains(rules, "! -o lo") {
+	if strings.Contains(rules, "-o "+lanIface) || !strings.Contains(rules, "! -o lo") {
 		t.Fatalf("queue rules are not for all interfaces but lo:\n%s", rules)
 	}
 
@@ -94,7 +102,8 @@ func TestNFQueueCapturesInterfacesOutsideLink(t *testing.T) {
 	waitMembers(t, ipsetName(g.ID, false), "203.0.113.135")
 }
 
-// UDP answers are rewritten on the way: AAAA records are dropped (and not routed), PTR gets the fake NXDOMAIN.
+// UDP answers are rewritten on the way: AAAA records are dropped (and not routed). PTR answers
+// pass as they are: the fake NXDOMAIN is for the proxy only.
 func TestNFQueueRewritesAnswers(t *testing.T) {
 	requireNFQueue(t)
 	routerDNSFromZone(t)
@@ -113,8 +122,8 @@ func TestNFQueueRewritesAnswers(t *testing.T) {
 	if got := sortedMembers(t, ipsetName(g.ID, true)); len(got) != 0 {
 		t.Errorf("dropped AAAA was routed: %v", got)
 	}
-	if rcode := queryRcode(t, "131.113.0.203.in-addr.arpa", "PTR"); rcode != "NXDOMAIN" {
-		t.Errorf("PTR rcode = %s, want the fake NXDOMAIN", rcode)
+	if rcode := queryRcode(t, "131.113.0.203.in-addr.arpa", "PTR"); rcode != "NOERROR" {
+		t.Errorf("PTR rcode = %s, want the answer of the DNS server (NOERROR)", rcode)
 	}
 }
 
@@ -124,7 +133,7 @@ func TestNFQueueSeesNDMOwnDNS(t *testing.T) {
 	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "ndm", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-ndm.test", Enable: true}}})
-	rci.StaticHost(t, "nfq-ndm.test", "203.0.113.132")
+	staticHost(t, "nfq-ndm.test", "203.0.113.132")
 
 	if got := query(t, "nfq-ndm.test", "A"); len(got) != 1 || got[0] != "203.0.113.132" {
 		t.Fatalf("ndm answer: %v", got)
@@ -135,6 +144,7 @@ func TestNFQueueSeesNDMOwnDNS(t *testing.T) {
 // ndm rewrites the tables when an interface changes; the netfilter.d hook must bring the queue rules back, or
 // interception silently stops.
 func TestNFQueueRulesSurviveNDMRewrite(t *testing.T) {
+	requireKeenetic(t)
 	requireNFQueue(t)
 	routerDNSFromZone(t)
 	d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
@@ -142,8 +152,8 @@ func TestNFQueueRulesSurviveNDMRewrite(t *testing.T) {
 		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-after.test", Enable: true}}})
 
 	settleNDMAfter(t)
-	rci.SetInterface(t, wanRCI, false)
-	rci.SetInterface(t, wanRCI, true)
+	setInterface(t, wanRCI, false)
+	setInterface(t, wanRCI, true)
 	WaitFor(t, 30*time.Second, "hook events", func() bool { return len(hookEvents(d)) > 0 })
 	WaitFor(t, 10*time.Second, "queue jump", func() bool { return jumpPresent(t, "iptables", "mangle", "POSTROUTING", "MT_DNSQ") })
 	if n := jumps(strings.Split(rt.MustRun(t, "iptables -t mangle -S"), "\n"), "POSTROUTING", "MT_DNSQ"); n != 1 {

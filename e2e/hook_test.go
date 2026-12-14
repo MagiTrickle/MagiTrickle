@@ -65,6 +65,7 @@ var allJumps = []jump{
 }
 
 func TestHookScriptRestoresRules(t *testing.T) {
+	requireKeenetic(t)
 	d := StartDaemon(t, DaemonConfig{})
 	api.CreateGroup(t, Group{Name: "hook", Interface: wan, Enable: ptr(true)})
 	chain := "MT_ROUTING"
@@ -97,6 +98,7 @@ func iptSaveTool(t testing.TB, tool, table string) string {
 
 // The DNS redirect has to come back as the first rule, ahead of ndm's own redirects.
 func TestHookRestoresDNSRedirectFirst(t *testing.T) {
+	requireKeenetic(t)
 	StartDaemon(t, DaemonConfig{})
 	WaitFor(t, 5*time.Second, "DNSOR", func() bool { return jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR") })
 
@@ -127,6 +129,7 @@ func hookRun(t *testing.T) (rc int, elapsed time.Duration) {
 // ndm runs the hook synchronously, so it must neither fail nor hang when the daemon is gone: with no socket at all,
 // and with a socket file left behind that nobody listens on.
 func TestHookScriptWithoutDaemonIsHarmless(t *testing.T) {
+	requireKeenetic(t)
 	StopAll(t)
 	rt.Run("rm -f " + sockFile)
 	t.Run("no socket", func(t *testing.T) {
@@ -147,6 +150,7 @@ func TestHookScriptWithoutDaemonIsHarmless(t *testing.T) {
 }
 
 func TestHookEndpointValidation(t *testing.T) {
+	requireKeenetic(t)
 	d := StartDaemon(t, DaemonConfig{})
 	post := func(body string) int {
 		req, _ := http.NewRequest("POST", mtBase+"/system/hooks/netfilterd", strings.NewReader(body))
@@ -178,6 +182,7 @@ func TestHookEndpointValidation(t *testing.T) {
 
 // ndm hands the hook to us for real when the Internet connection is switched in the Keenetic UI.
 func TestNDMFiresHookOnConnectionToggle(t *testing.T) {
+	requireKeenetic(t)
 	settleNDMAfter(t)
 	d := StartDaemon(t, DaemonConfig{})
 	api.CreateGroup(t, Group{Name: "ndm", Interface: wan, Enable: ptr(true)})
@@ -208,6 +213,7 @@ func TestNDMFiresHookOnConnectionToggle(t *testing.T) {
 }
 
 func TestNDMHookStorm(t *testing.T) {
+	requireKeenetic(t)
 	settleNDMAfter(t)
 	d := StartDaemon(t, DaemonConfig{})
 	api.CreateGroup(t, Group{Name: "storm", Interface: wan, Enable: ptr(true)})
@@ -235,6 +241,7 @@ func TestNDMHookStorm(t *testing.T) {
 
 // Another trigger that touches the nat table: the guest network coming up.
 func TestNDMFiresNATHookOnGuestNetworkToggle(t *testing.T) {
+	requireKeenetic(t)
 	settleNDMAfter(t)
 	d := StartDaemon(t, DaemonConfig{})
 	api.CreateGroup(t, Group{Name: "guest", Interface: wan, Enable: ptr(true)})

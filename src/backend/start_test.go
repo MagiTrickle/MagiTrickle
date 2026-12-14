@@ -82,3 +82,47 @@ func TestInterfaceEventsKeepLatestPerInterface(t *testing.T) {
 		t.Error("events were not cleared by take")
 	}
 }
+
+func TestWatchUpdatesResubscribesAfterClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	first, firstDone := make(chan int, 1), make(chan struct{})
+	second, secondDone := make(chan int, 1), make(chan struct{})
+	first <- 1
+	second <- 2
+	close(first)
+
+	handled := make(chan int, 10)
+	resubscribed := make(chan struct{}, 1)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		watchUpdates(ctx, first, firstDone,
+			func() (chan int, chan struct{}, error) { return second, secondDone, nil },
+			func(event int) { handled <- event },
+			func() { resubscribed <- struct{}{} })
+	}()
+
+	for _, want := range []int{1, 2} {
+		select {
+		case got := <-handled:
+			if got != want {
+				t.Fatalf("event = %d, want %d", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("event %d was not handled", want)
+		}
+	}
+	select {
+	case <-resubscribed:
+	default:
+		t.Error("resubscribed was not called, lost events would go unnoticed")
+	}
+	cancel()
+	for name, ch := range map[string]chan struct{}{"first subscription": firstDone, "second subscription": secondDone, "watcher": stopped} {
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Errorf("%s was not closed", name)
+		}
+	}
+}

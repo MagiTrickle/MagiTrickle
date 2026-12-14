@@ -63,6 +63,7 @@ type routeLink interface {
 	chainName() string
 	linkUpHook(event netlink.LinkUpdate) error
 	addrChangeHook(event netlink.AddrUpdate) error
+	refresh() error
 }
 
 // Route — поднятый маршрут. Через него наполняется ipset; после снятия
@@ -105,6 +106,7 @@ func (l netlinkLink) linkUpHook(event netlink.LinkUpdate) error {
 func (l netlinkLink) addrChangeHook(event netlink.AddrUpdate) error {
 	return l.IPSetToLink.AddrChangeHook(event)
 }
+func (l netlinkLink) refresh() error { return l.IPSetToLink.Refresh() }
 
 // Router держит упорядоченный список маршрутов.
 //
@@ -366,7 +368,8 @@ func (rt *Router) LinkUpHook(event netlink.LinkUpdate) error {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	return rt.eachLink(event.Link.Attrs().Name, func(link routeLink) error {
+	ifaceName := event.Link.Attrs().Name
+	return rt.eachLink(func(route *Route) bool { return route.spec.Interface == ifaceName }, func(link routeLink) error {
 		return link.linkUpHook(event)
 	})
 }
@@ -377,17 +380,25 @@ func (rt *Router) AddrChangeHook(ifaceName string, event netlink.AddrUpdate) err
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	return rt.eachLink(ifaceName, func(link routeLink) error {
+	return rt.eachLink(func(route *Route) bool { return route.spec.Interface == ifaceName }, func(link routeLink) error {
 		return link.addrChangeHook(event)
 	})
 }
 
-// eachLink вызывает fn для каждой привязки к интерфейсу ifaceName по разу.
-func (rt *Router) eachLink(ifaceName string, fn func(routeLink) error) error {
+// Refresh восстанавливает маршруты всех привязок (см. IPSetToLink.Refresh).
+func (rt *Router) Refresh() error {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	return rt.eachLink(func(*Route) bool { return true }, routeLink.refresh)
+}
+
+// eachLink вызывает fn по разу для каждой привязки маршрутов, выбранных match.
+func (rt *Router) eachLink(match func(*Route) bool, fn func(routeLink) error) error {
 	seen := make(map[routeLink]struct{})
 	var errs []error
 	for _, route := range rt.all() {
-		if _, ok := seen[route.link]; ok || route.spec.Interface != ifaceName {
+		if _, ok := seen[route.link]; ok || !match(route) {
 			continue
 		}
 		seen[route.link] = struct{}{}

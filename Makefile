@@ -97,7 +97,9 @@ APK_DIR := $(BUILD_DIR)/apk
 
 # Build properties
 
+# With cgo (on by default when the target matches the build machine) the binary needs glibc, which OpenWrt does not have.
 GO_FLAGS := \
+	CGO_ENABLED=0 \
 	$(if $(GOOS),GOOS="$(GOOS)") \
 	$(if $(GOARCH),GOARCH="$(GOARCH)") \
 	$(if $(GOMIPS),GOMIPS="$(GOMIPS)") \
@@ -117,7 +119,7 @@ endif
 BACKEND_DEPENDENCIES := ./src/backend/go.mod ./src/backend/go.sum
 BACKEND_SOURCES := $(shell find ./src/backend -type f -name '*.go' 2>/dev/null)
 BACKEND_SOURCES += $(BACKEND_DEPENDENCIES)
-BACKEND_BUILD_PROPERTIES := PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" GOOS=\"$(GOOS)\" GOARCH=\"$(GOARCH)\" GOMIPS=\"$(GOMIPS)\" GOARM=\"$(GOARM)\" GO386=\"$(GO386)\" GO_TAGS=\"$(GO_TAGS)\" PKG_VERSION=\"$(PKG_VERSION)\"
+BACKEND_BUILD_PROPERTIES := CGO_ENABLED=0 PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" GOOS=\"$(GOOS)\" GOARCH=\"$(GOARCH)\" GOMIPS=\"$(GOMIPS)\" GOARM=\"$(GOARM)\" GO386=\"$(GO386)\" GO_TAGS=\"$(GO_TAGS)\" PKG_VERSION=\"$(PKG_VERSION)\"
 
 FRONTEND_DEPENDENCIES := ./src/frontend/package.json ./src/frontend/package-lock.json
 FRONTEND_SOURCES := $(shell find ./src/frontend/src -type f 2>/dev/null)

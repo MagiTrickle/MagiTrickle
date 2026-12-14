@@ -70,8 +70,7 @@ func jumps(lines []string, parent, chain string) int {
 }
 
 func TestNetfilterLayout(t *testing.T) {
-	rci.CreateWireguard(t, "Wireguard5", "E2E VPN")
-	t.Cleanup(func() { rci.DeleteInterface(t, "Wireguard5") })
+	newVPN(t, "Wireguard5", "E2E VPN")
 	StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "layout", Interface: "nwg5", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
@@ -222,9 +221,9 @@ func TestGroupDisableEnableDelete(t *testing.T) {
 	waitMembers(t, ipsetName(g.ID, false), "192.0.2.10")
 
 	// Changing the interface re-creates the filter rule for the new device.
-	g.Interface = "br0"
+	g.Interface = lanIface
 	api.OK(t, "PUT", "/groups/"+g.ID, g, nil)
-	WaitFor(t, 5*time.Second, "interface change", func() bool { return count(snapshot(t).filter4, "-o br0") == 1 })
+	WaitFor(t, 5*time.Second, "interface change", func() bool { return count(snapshot(t).filter4, "-o "+lanIface) == 1 })
 	if s := snapshot(t); count(s.filter4, "-o "+wan) != 0 {
 		t.Errorf("old interface still in filter chain: %v", s.filter4)
 	}
@@ -236,7 +235,7 @@ func TestGroupDisableEnableDelete(t *testing.T) {
 func TestMultipleGroupsGetDistinctMarks(t *testing.T) {
 	StartDaemon(t, DaemonConfig{})
 	g1 := api.CreateGroup(t, Group{Name: "one", Interface: wan, Enable: ptr(true)})
-	g2 := api.CreateGroup(t, Group{Name: "two", Interface: "br0", Enable: ptr(true)})
+	g2 := api.CreateGroup(t, Group{Name: "two", Interface: lanIface, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "both groups", func() bool {
 		s := snapshot(t)
 		return count(s.mangle4, g1.ID) > 0 && count(s.mangle4, g2.ID) > 0
@@ -279,7 +278,7 @@ func TestGracefulShutdownCleansUp(t *testing.T) {
 		}
 	}
 	// ndm's own tables must be intact.
-	if !containsLine(strings.Split(iptSave(t, "nat", false), "\n"), "_NDM_DNAT") {
+	if isKeenetic && !containsLine(strings.Split(iptSave(t, "nat", false), "\n"), "_NDM_DNAT") {
 		t.Errorf("ndm chains disappeared from nat")
 	}
 }
@@ -424,7 +423,7 @@ func TestRestartRemovesStaleIPTablesEntries(t *testing.T) {
 	if n := jumps(s.nat4, "PREROUTING", "MT_DNSOR"); n != 1 {
 		t.Errorf("DNSOR jumps = %d", n)
 	}
-	if !strings.Contains(iptSave(t, "nat", false), "_NDM_DNAT") {
+	if isKeenetic && !strings.Contains(iptSave(t, "nat", false), "_NDM_DNAT") {
 		t.Error("ndm chains damaged by the sweep")
 	}
 }

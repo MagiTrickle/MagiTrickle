@@ -1,4 +1,7 @@
-# E2E tests on an emulated Keenetic KN-1012
+# E2E tests on an emulated Keenetic KN-1012 and on an OpenWrt x86_64 VM
+
+`E2E_PLATFORM` picks the router (one suite for both): `keenetic` (default, described below) or `openwrt`
+([OpenWrt on x86_64](#openwrt-x86_64), QEMU with KVM).
 
 The suite installs the real `.ipk` (entware `aarch64-3.10_kn`) into KeeneticOS running under
 [router-emulator](https://github.com/stavultras/router-emulator) and drives it over SSH, the Keenetic RCI
@@ -26,6 +29,29 @@ Credentials baked into the image: web/RCI `admin:E2ETests`, Entware SSH (host po
 printed when a test fails. A scripted upstream DNS server and a list server (`helper/`, cross-compiled to arm64)
 run on the router, which keeps everything offline. A full run takes 10-12 minutes, so pass `-timeout 30m` (the default 10m is not enough).
 
+## OpenWrt x86_64
+
+    ./prepare-base-openwrt.sh                          # once: downloads OpenWrt 24.10.5, installs the tools (needs internet)
+    cd e2e && E2E_PLATFORM=openwrt go test -count=1 -timeout 40m -v .
+    ./emulator-openwrt.sh start; E2E_PLATFORM=openwrt E2E_REUSE=1 go test -run Routing -v .   # keep the VM between runs
+
+The VM (`emulator-openwrt.sh`: QEMU + KVM, 512 MiB, a throw-away copy of `~/.cache/magitrickle-e2e/openwrt-base.img` in
+`/dev/shm`) has two NICs like a router: LAN `br-lan` 192.168.1.1 (SSH 8022, the API 8081, DNS 8053 are forwarded) and an
+offline WAN (`eth1`, 10.0.2.15 from QEMU's DHCP). Needs `qemu-system-x86_64`, `/dev/kvm`, `socat`, `sshpass`; SSH is
+`root:keenetic`. The suite installs the real `openwrt_x86_64` `.ipk` and starts the daemon itself, as on Keenetic.
+
+What differs from Keenetic:
+
+- paths and the LAN bridge (`platform_test.go`): `/etc/magitrickle/state`, `/usr/bin`, `br-lan`; the scratch directory
+  `/opt/tmp` is the tests' own and is created on both platforms;
+- no ndm: `fw4` is disabled for the run (the test interfaces belong to no firewall zone, so it would drop their traffic),
+  a link toggle is `ip link set`, a tunnel is a dummy device named `nwgN`, the router's own resolver is dnsmasq
+  (stopped for the tests that put a helper on port 53, given static names through `/tmp/dnsmasq.d`);
+- skipped (`requireKeenetic`): the `netfilter.d` hook, ndm rewriting the tables (`TestNDM*`, `*SurviveNDMRewrite`,
+  Keenetic interface descriptions), Entware packaging (`RESTART_SERVICE_ON_INSTALL`);
+- OpenWrt-only (`install_openwrt_test.go`): procd service, the UCI switch, respawn, conffiles on upgrade, removal;
+- NFQUEUE works here, so the `nfqueue` tests run (and `dnsProxy.mode: auto` picks it).
+
 ## Boards
 
 Board-specific names (the WAN interface in the kernel and in ndm) and NFQUEUE support are detected from the router at
@@ -43,7 +69,7 @@ NFQUEUE interception has its own tests:
 - `nfqueue_test.go` (skipped where the kernel has no NFQUEUE) — answers of the router's port 53 to the LAN, over UDP
   and TCP, from ndm's own DNS server and from a helper that takes port 53 over (`opkg dns-override`); answers on an
   interface left out of `link` (the queue takes every interface but `lo`); AAAA dropping
-  and fake PTR; the queue rules coming back after ndm rewrites the tables; DNS surviving `kill -9`.
+  and untouched PTR; the queue rules coming back after ndm rewrites the tables; DNS surviving `kill -9`.
 
 ## Subscriptions fetched through an interface
 
@@ -77,5 +103,5 @@ the request it was then not able to answer). Re-run the failed test on its own, 
 
 ## CI
 
-These tests are not run in CI: they need QEMU, a KeeneticOS NAND image and an Entware USB image that live outside
-this repository. Run them locally before merging changes to the netfilter, DNS proxy, API or packaging code.
+The Keenetic tests are not run in CI: they need QEMU, a KeeneticOS NAND image and an Entware USB image that live
+outside this repository. The OpenWrt ones need only QEMU with KVM and the public OpenWrt image. Run them locally before merging changes to the netfilter, DNS proxy, API or packaging code.

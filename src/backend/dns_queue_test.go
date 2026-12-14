@@ -86,17 +86,10 @@ func ptrResponse() dns.Msg {
 	return m
 }
 
-func TestDNSQueueHookFakePTR(t *testing.T) {
+func TestDNSQueueHookPassesPTR(t *testing.T) {
 	msg := ptrResponse()
-	reply := queueApp(t, nil).dnsQueueHook(nil, &msg, "udp", true)
-	if reply == nil || reply.Rcode != dns.RcodeNameError || reply.Id != msg.Id || len(reply.Answer) != 0 {
-		t.Fatalf("PTR must be answered with NXDOMAIN, got %v", reply)
-	}
-
-	msg = ptrResponse()
-	disabled := queueApp(t, func(c *models.AppConfig) { c.DNSProxy.DisableFakePTR = true })
-	if reply := disabled.dnsQueueHook(nil, &msg, "udp", true); reply != nil {
-		t.Errorf("PTR with disableFakePTR must pass as is, got %v", reply)
+	if reply := queueApp(t, nil).dnsQueueHook(nil, &msg, "udp", true); reply != nil {
+		t.Errorf("the fake PTR is for the proxy only, the answer must pass as is, got %v", reply)
 	}
 }
 

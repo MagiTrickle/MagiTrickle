@@ -20,8 +20,6 @@ import (
 //	E2E_SKIP_INSTALL=1  keep the package already installed on the router
 const (
 	sshAddr       = "127.0.0.1:8022"
-	daemonBin     = "/opt/bin/magitrickled"
-	configPath    = "/opt/var/lib/magitrickle/config.yaml"
 	upstreamAddr  = "127.0.0.1:5454"
 	subscribePort = "8099"
 )
@@ -41,7 +39,7 @@ const slirpWANAddr = "10.0.2.15"
 // so this waits for it.
 func detectBoard() error {
 	deadline := time.Now().Add(90 * time.Second)
-	for wan == "" || wanRCI == "" {
+	for wan == "" || (isKeenetic && wanRCI == "") {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("no interface with %s: kernel %q, ndm %q", slirpWANAddr, wan, wanRCI)
 		}
@@ -53,7 +51,7 @@ func detectBoard() error {
 				}
 			}
 		}
-		if data, err := rci.Do("GET", "/rci/show/interface", nil); err == nil {
+		if data, err := rci.Do("GET", "/rci/show/interface", nil); isKeenetic && err == nil {
 			var ifaces map[string]struct {
 				Address string `json:"address"`
 			}
@@ -65,15 +63,22 @@ func detectBoard() error {
 				}
 			}
 		}
-		if wan == "" || wanRCI == "" {
+		if wan == "" || (isKeenetic && wanRCI == "") {
 			time.Sleep(2 * time.Second)
 		}
 	}
-	targets, err := rt.Run("cat /proc/net/ip_tables_targets")
-	if err != nil {
-		return err
+	if isKeenetic {
+		targets, err := rt.Run("cat /proc/net/ip_tables_targets")
+		if err != nil {
+			return err
+		}
+		nfqueueSupported = strings.Contains(targets, "NFQUEUE")
+	} else {
+		// iptables-nft does not load ip_tables, so ask the tool itself.
+		_, err := rt.Run("iptables -t mangle -N MT_E2E_PROBE && iptables -t mangle -A MT_E2E_PROBE -j NFQUEUE --queue-num 1 --queue-bypass; " +
+			"r=$?; iptables -t mangle -F MT_E2E_PROBE; iptables -t mangle -X MT_E2E_PROBE; exit $r")
+		nfqueueSupported = err == nil
 	}
-	nfqueueSupported = strings.Contains(targets, "NFQUEUE")
 	fmt.Fprintf(os.Stderr, "board: WAN %s (%s), NFQUEUE %v\n", wan, wanRCI, nfqueueSupported)
 	return nil
 }
@@ -111,12 +116,12 @@ func run(m *testing.M) int {
 	}
 
 	if os.Getenv("E2E_REUSE") == "" {
-		if out, err := exec.Command(filepath.Join(wd, "emulator.sh"), "start").CombinedOutput(); err != nil {
+		if out, err := exec.Command(filepath.Join(wd, pick("emulator.sh", "emulator-openwrt.sh")), "start").CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "emulator start: %v\n%s", err, out)
 			return 1
 		}
 		if os.Getenv("E2E_KEEP") == "" {
-			defer exec.Command(filepath.Join(wd, "emulator.sh"), "stop").Run()
+			defer exec.Command(filepath.Join(wd, pick("emulator.sh", "emulator-openwrt.sh")), "stop").Run()
 		}
 	}
 
@@ -125,7 +130,7 @@ func run(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "ssh:", err)
 		return 1
 	}
-	rci = newRCI()
+	rci = newRCI() // only used on Keenetic
 	api = newAPI()
 
 	if err := provision(ipk, helper); err != nil {
@@ -191,14 +196,20 @@ func dialWithRetry(addr string, d time.Duration) (*Router, error) {
 
 func buildPackage() (string, error) {
 	const version = "0.0.0-e2e"
-	cmd := exec.Command("make", "build", "package",
-		"PLATFORM=entware", "TARGET=aarch64-3.10_kn", "GOOS=linux", "GOARCH=arm64", "PKG_VERSION="+version)
+	args := []string{"build", "package", "PKG_VERSION=" + version}
+	if isOpenWrt {
+		// package would also make an .apk, which refuses this version.
+		args = []string{"build", "package_ipk", "PKG_VERSION=" + version, "PLATFORM=openwrt", "TARGET=x86_64", "GOOS=linux", "GOARCH=amd64"}
+	} else {
+		args = append(args, "PLATFORM=entware", "TARGET=aarch64-3.10_kn", "GOOS=linux", "GOARCH=arm64")
+	}
+	cmd := exec.Command("make", args...)
 	cmd.Dir = repoRoot
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
-	matches, _ := filepath.Glob(filepath.Join(repoRoot, ".build", "magitrickle_"+version+"-*_entware_aarch64-3.10_kn.ipk"))
+	matches, _ := filepath.Glob(filepath.Join(repoRoot, ".build", "magitrickle_"+version+"-*_"+pick("entware_aarch64-3.10_kn", "openwrt_x86_64")+".ipk"))
 	if len(matches) == 0 {
 		return "", fmt.Errorf("package not found after make")
 	}
@@ -208,7 +219,7 @@ func buildPackage() (string, error) {
 func buildHelper() (string, error) {
 	out := filepath.Join(os.TempDir(), "magitrickle-e2e-helper")
 	cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", out, "./helper")
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+pick("arm64", "amd64"), "CGO_ENABLED=0")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("%v\n%s", err, b)
 	}
@@ -223,9 +234,19 @@ func provision(ipkPath, helperPath string) error {
 	}
 	// Dev builds must not be started by postinst: tests start the daemon themselves to capture its output.
 	cmds := []string{
-		"mkdir -p /opt/etc/config /opt/tmp /opt/tmp/www",
-		"echo RESTART_SERVICE_ON_UPDATE=false > /opt/etc/config/magitrickle.conf",
+		"mkdir -p /opt/tmp /opt/tmp/www",
 		"killall magitrickled helper 2>/dev/null; true",
+	}
+	if isKeenetic {
+		cmds = append(cmds,
+			"mkdir -p /opt/etc/config",
+			"echo RESTART_SERVICE_ON_INSTALL=false > /opt/etc/config/magitrickle.conf")
+	} else {
+		// The tests start the daemon themselves. fw4 is stopped for good: it would drop the traffic of the test
+		// interfaces, which belong to no zone, and a hotplug event would start it again.
+		cmds = append(cmds,
+			"/etc/init.d/magitrickle stop 2>/dev/null; /etc/init.d/magitrickle disable 2>/dev/null; true",
+			"/etc/init.d/firewall disable; /etc/init.d/firewall stop; true")
 	}
 	for _, c := range cmds {
 		if out, err := rt.Run(c); err != nil {
@@ -250,10 +271,10 @@ func provision(ipkPath, helperPath string) error {
 		if err != nil {
 			return err
 		}
-		if err := rt.Put("/opt/tmp/magitrickle.ipk", ipk, 0o644); err != nil {
+		if err := rt.Put(ipkOnDisk, ipk, 0o644); err != nil {
 			return err
 		}
-		if out, err := rt.Run("opkg install --force-reinstall /opt/tmp/magitrickle.ipk"); err != nil {
+		if out, err := rt.Run("opkg install --force-reinstall " + ipkOnDisk); err != nil {
 			return fmt.Errorf("opkg install: %v\n%s", err, out)
 		}
 	}
@@ -333,7 +354,7 @@ func (c DaemonConfig) YAML() string {
 		c.AdditionalTTL = "1h"
 	}
 	if len(c.Links) == 0 {
-		c.Links = []string{"br0"}
+		c.Links = []string{lanIface}
 	}
 	if c.Upstream == "" {
 		c.Upstream = upstreamAddr
@@ -520,7 +541,11 @@ func (d *Daemon) CountLog(pattern string) int {
 func StopAll(t testing.TB) {
 	t.Helper()
 	// The init script's boot-time loop (uptime < 300s) would respawn the daemon behind our back.
-	rt.Run("for p in $(ps | grep '[S]99magitrickle' | awk '{print $1}'); do kill $p; done")
+	if isKeenetic {
+		rt.Run("for p in $(ps | grep '[S]99magitrickle' | awk '{print $1}'); do kill $p; done")
+	} else {
+		rt.Run("/etc/init.d/magitrickle stop >/dev/null 2>&1") // procd would respawn the daemon
+	}
 	if _, err := rt.Run("killall magitrickled 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pidof magitrickled >/dev/null || exit 0; sleep 1; done; killall -9 magitrickled"); err != nil {
 		t.Logf("stopAll: %v", err)
 	}

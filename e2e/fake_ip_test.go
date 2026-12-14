@@ -213,6 +213,7 @@ func fakeJumps(t *testing.T) int {
 
 // ndm rewrites the nat table on its own; translations already given to clients must come back with it.
 func TestFakeIPSurvivesNDMRewrite(t *testing.T) {
+	requireKeenetic(t)
 	fakeIPNetwork(t)
 	SetZone(t, ZoneRecord{Name: "rewrite.test", Type: "A", Value: cdnAddr4})
 	d := StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
@@ -225,8 +226,8 @@ func TestFakeIPSurvivesNDMRewrite(t *testing.T) {
 	WaitFor(t, 10*time.Second, "translation", func() bool { return askCDN(addr) == answerOf("mtvpn1", addr) })
 
 	before := len(hookEvents(d))
-	rci.SetInterface(t, wanRCI, false)
-	rci.SetInterface(t, wanRCI, true)
+	setInterface(t, wanRCI, false)
+	setInterface(t, wanRCI, true)
 	WaitFor(t, 30*time.Second, "hook events", func() bool { return len(hookEvents(d)) > before })
 	WaitFor(t, 20*time.Second, "translation after ndm", func() bool { return fakeJumps(t) == 2 && askCDN(addr) == answerOf("mtvpn1", addr) })
 }

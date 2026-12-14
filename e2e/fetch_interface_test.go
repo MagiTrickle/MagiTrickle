@@ -10,27 +10,46 @@ const (
 	fetchDev     = "mtfetch0"
 	fetchDevPeer = "mtfetch1"
 	fetchAddr    = "198.18.0.1"
+	fetchNS      = "mtfetchns"
+	fetchNSAddr  = "198.18.0.2" // the server's address in the namespace
 	fetchPort    = "8098"
 )
 
-// listBehindInterface serves /opt/tmp/www from a server that only answers clients bound to fetchDev: the router
-// has no network namespaces, so "reachable only through that interface" is modelled with SO_BINDTODEVICE on
-// both ends (a bound socket accepts only packets the sender sent through the same device).
+// listBehindInterface serves /opt/tmp/www from a server that only answers clients bound to fetchDev.
+//
+// The Keenetic kernel has no network namespaces, so "reachable only through that interface" is modelled with
+// SO_BINDTODEVICE on both ends (a bound socket accepts only packets the sender sent through the same device).
+// Elsewhere the server lives in a namespace behind a veth, and the router has no route to it: only a socket bound to
+// the veth finds the way (a bound lookup falls back to on-link).
 func listBehindInterface(t *testing.T) string {
 	t.Helper()
 	settleNDMAfter(t)
-	rt.MustRun(t, "ip link add "+fetchDev+" type veth peer name "+fetchDevPeer+
-		" && ip addr add "+fetchAddr+"/32 dev "+fetchDev+
-		" && ip link set "+fetchDevPeer+" up && ip link set "+fetchDev+" up")
-	t.Cleanup(func() { rt.Run("ip link del " + fetchDev) })
-
-	srv, err := rt.Spawn("helper-http-dev", "/opt/tmp/helper http "+fetchAddr+":"+fetchPort+" /opt/tmp/www "+fetchDev)
+	host := fetchAddr
+	var srv *Process
+	var err error
+	if isKeenetic {
+		rt.MustRun(t, "ip link add "+fetchDev+" type veth peer name "+fetchDevPeer+
+			" && ip addr add "+fetchAddr+"/32 dev "+fetchDev+
+			" && ip link set "+fetchDevPeer+" up && ip link set "+fetchDev+" up")
+		t.Cleanup(func() { rt.Run("ip link del " + fetchDev) })
+		srv, err = rt.Spawn("helper-http-dev", "/opt/tmp/helper http "+fetchAddr+":"+fetchPort+" /opt/tmp/www "+fetchDev)
+	} else {
+		host = fetchNSAddr
+		rt.Run("ip netns del " + fetchNS)
+		rt.MustRun(t, "ip netns add "+fetchNS+
+			" && ip link add "+fetchDev+" type veth peer name "+fetchDevPeer+" netns "+fetchNS+
+			" && ip addr add "+fetchAddr+"/24 dev "+fetchDev+" noprefixroute && ip link set "+fetchDev+" up"+
+			" && ip -n "+fetchNS+" addr add "+fetchNSAddr+"/24 dev "+fetchDevPeer+
+			" && ip -n "+fetchNS+" link set "+fetchDevPeer+" up && ip -n "+fetchNS+" link set lo up")
+		t.Cleanup(func() { rt.Run("ip link del " + fetchDev + "; ip netns del " + fetchNS) })
+		srv, err = rt.Spawn("helper-http-dev", "ip netns exec "+fetchNS+" /opt/tmp/helper http "+fetchNSAddr+":"+fetchPort+" /opt/tmp/www")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { srv.Stop(5 * time.Second) })
 
-	base := "http://" + fetchAddr + ":" + fetchPort + "/"
+	base := "http://" + host + ":" + fetchPort + "/"
 	// The model itself: refused directly, served through the interface.
 	deadline := time.Now().Add(10 * time.Second)
 	for {

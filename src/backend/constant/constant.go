@@ -53,7 +53,7 @@ var DefaultAppConfig = models.AppConfig{
 		DisableIPv6:         false,
 		StartMarkTableIndex: 0x4D616769, // Magi
 	},
-	Link:              []string{"br0"},
+	Link:              []string{DefaultLink},
 	ShowAllInterfaces: false,
 	LogLevel:          "info",
 }
