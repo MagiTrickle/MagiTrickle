@@ -13,7 +13,7 @@ func TestConfigSaveAndReload(t *testing.T) {
 			{Name: "d", Type: "domain", Rule: "p.persist.test", Enable: true},
 			{Name: "s", Type: "subnet", Rule: "192.0.2.50", Enable: false},
 		}})
-	off := api.CreateGroup(t, Group{Name: "disabled", Interface: "br0", Enable: ptr(false)})
+	off := api.CreateGroup(t, Group{Name: "disabled", Interface: lanIface, Enable: ptr(false)})
 	api.Save(t)
 
 	yaml := rt.MustRun(t, "cat "+configPath)

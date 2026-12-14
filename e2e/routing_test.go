@@ -17,12 +17,6 @@ func routeTable(t testing.TB, v6 bool, table int) string {
 	return out
 }
 
-func newVPN(t *testing.T, id, desc string) {
-	t.Helper()
-	rci.CreateWireguard(t, id, desc)
-	t.Cleanup(func() { rci.DeleteInterface(t, id) })
-}
-
 func TestRoutingTableForTunnel(t *testing.T) {
 	newVPN(t, "Wireguard5", "E2E VPN")
 	StartDaemon(t, DaemonConfig{})
@@ -108,9 +102,9 @@ func TestRouteRestoredAfterInterfaceFlap(t *testing.T) {
 	api.CreateGroup(t, Group{Name: "flap", Interface: "nwg5", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "route", func() bool { return strings.Contains(routeTable(t, false, firstTable), "default dev nwg5") })
 
-	rci.SetInterface(t, "Wireguard5", false)
+	setInterface(t, "Wireguard5", false)
 	rt.Run(fmt.Sprintf("ip route flush table %d", firstTable)) // whatever the kernel/ndm did to the table
-	rci.SetInterface(t, "Wireguard5", true)
+	setInterface(t, "Wireguard5", true)
 	WaitFor(t, 20*time.Second, "route after link up", func() bool {
 		return strings.Contains(routeTable(t, false, firstTable), "default dev nwg5")
 	})
@@ -147,10 +141,10 @@ func TestInterfaceListShowsTunnelsWithKeeneticNames(t *testing.T) {
 	if _, ok := byID["blackhole"]; !ok || res.Interfaces[0].ID != "blackhole" {
 		t.Errorf("blackhole must come first: %+v", res.Interfaces)
 	}
-	if byID["nwg5"] != "E2E VPN" {
+	if isKeenetic && byID["nwg5"] != "E2E VPN" {
 		t.Errorf("nwg5 alias = %q, want the Keenetic description; list: %+v", byID["nwg5"], res.Interfaces)
 	}
-	for _, hidden := range []string{wan, "br0", "lo", "ra0", "ezcfg0"} {
+	for _, hidden := range []string{wan, lanIface, "lo", "ra0", "ezcfg0"} {
 		if _, ok := byID[hidden]; ok {
 			t.Errorf("%s must not be offered as a routing target by default", hidden)
 		}
@@ -167,12 +161,15 @@ func TestInterfaceListShowAll(t *testing.T) {
 	for _, i := range res.Interfaces {
 		byID[i.ID] = i.Name
 	}
-	for _, want := range []string{"blackhole", wan, "br0", "lo"} {
+	for _, want := range []string{"blackhole", wan, lanIface, "lo"} {
 		if _, ok := byID[want]; !ok {
 			t.Errorf("%s missing with showAllInterfaces", want)
 		}
 	}
 	// Keenetic descriptions for system interfaces come from RCI.
+	if !isKeenetic {
+		return
+	}
 	if byID["br0"] != "Home network" {
 		t.Errorf("br0 alias = %q, want 'Home network'", byID["br0"])
 	}

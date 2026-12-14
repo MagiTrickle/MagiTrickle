@@ -22,7 +22,7 @@ func TestGroupCRUD(t *testing.T) {
 	}
 
 	// Invalid colors fall back to white, absent enable defaults to true.
-	g2 := api.CreateGroup(t, Group{Name: "second", Color: "red", Interface: "br0"})
+	g2 := api.CreateGroup(t, Group{Name: "second", Color: "red", Interface: lanIface})
 	if g2.Color != "#ffffff" || g2.Enable == nil || !*g2.Enable {
 		t.Errorf("defaults not applied: %+v", g2)
 	}
@@ -36,11 +36,11 @@ func TestGroupCRUD(t *testing.T) {
 	}
 
 	g.Name = "renamed"
-	g.Interface = "br0"
+	g.Interface = lanIface
 	g.Enable = ptr(false)
 	var upd Group
 	api.OK(t, "PUT", "/groups/"+g.ID, g, &upd)
-	if upd.Name != "renamed" || upd.Interface != "br0" || *upd.Enable {
+	if upd.Name != "renamed" || upd.Interface != lanIface || *upd.Enable {
 		t.Errorf("update not applied: %+v", upd)
 	}
 	if got := api.Group(t, g.ID); got.Name != "renamed" {
@@ -168,7 +168,7 @@ func TestPutGroupsReplacesEverything(t *testing.T) {
 
 	var res struct{ Groups []Group }
 	api.OK(t, "PUT", "/groups", map[string]any{"groups": []Group{
-		{ID: keep.ID, Name: "keep2", Interface: "br0", Enable: ptr(true),
+		{ID: keep.ID, Name: "keep2", Interface: lanIface, Enable: ptr(true),
 			Rules: &[]Rule{{Name: "r", Type: "subnet", Rule: "192.0.2.2", Enable: true}}},
 		{Name: "added", Interface: wan, Enable: ptr(true)},
 	}}, &res)

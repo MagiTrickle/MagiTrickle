@@ -158,7 +158,7 @@ func TestConfigWriteFailures(t *testing.T) {
 	})
 
 	t.Run("state directory is a file", func(t *testing.T) {
-		dir := "/opt/var/lib/magitrickle"
+		dir := stateDir
 		rt.MustRun(t, "rm -rf /opt/tmp/state.bak; mv "+dir+" /opt/tmp/state.bak && echo x > "+dir)
 		t.Cleanup(func() { rt.Run("rm -rf " + dir + "; mv /opt/tmp/state.bak " + dir) })
 		if c := api.Status(t, "POST", "/system/config/save", nil); c != 500 {

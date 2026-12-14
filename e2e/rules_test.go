@@ -147,7 +147,7 @@ func TestSameNameInTwoGroups(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	rules := &[]Rule{{Name: "r", Type: "namespace", Rule: "both.rt.test", Enable: true}}
 	g1 := api.CreateGroup(t, Group{Name: "one", Interface: wan, Enable: ptr(true), Rules: rules})
-	g2 := api.CreateGroup(t, Group{Name: "two", Interface: "br0", Enable: ptr(true), Rules: rules})
+	g2 := api.CreateGroup(t, Group{Name: "two", Interface: lanIface, Enable: ptr(true), Rules: rules})
 	SetZone(t, ZoneRecord{Name: "www.both.rt.test", Type: "A", Value: "203.0.113.30"})
 	query(t, "www.both.rt.test", "A")
 	waitMembers(t, ipsetName(g1.ID, false), "203.0.113.30")

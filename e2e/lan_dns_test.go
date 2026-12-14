@@ -52,7 +52,7 @@ func TestLANClientDNSBypassesProxyWithoutRemap(t *testing.T) {
 func TestLANClientDNSWorksAfterDaemonStops(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
 	WaitFor(t, 5*time.Second, "DNSOR", func() bool { return jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR") })
-	rci.StaticHost(t, "ndm-own.test", "203.0.113.122")
+	staticHost(t, "ndm-own.test", "203.0.113.122")
 	if err := d.Stop(15 * time.Second); err != nil {
 		t.Fatal(err)
 	}
