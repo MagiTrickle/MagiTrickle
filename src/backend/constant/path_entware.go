@@ -10,4 +10,5 @@ const (
 	SockPath     = "/opt/var/run/magitrickle.sock"
 	PasswdFile   = "/opt/etc/passwd"
 	ShadowFile   = "/opt/etc/shadow"
+	DefaultLink  = "br0"
 )
