@@ -88,12 +88,14 @@
       toast.warning(t("Empty config exported"));
     }
     const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    link.href = url;
     link.download = "config.mtrickle";
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   function importConfig(event: Event) {
@@ -140,7 +142,7 @@
     await tick();
     try {
       await store.addRulesToGroup(group_index, rules);
-      pendingToast = t("Imported rules: " + rules.length);
+      pendingToast = `${t("Imported rules: ")}${rules.length}`;
     } catch (error) {
       console.error("Failed to import rules:", error);
       toast.error(t("Failed to import rules"));

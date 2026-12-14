@@ -35,7 +35,7 @@ export function parseConfig(json: string): Config {
 
 export const RuleSchema = object({
   enable: fallback(boolean(), true),
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), randomId()),
+  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   name: fallback(string(), ""),
   rule: string(),
   type: fallback(string(), "namespace"),
@@ -43,7 +43,7 @@ export const RuleSchema = object({
 export type Rule = InferOutput<typeof RuleSchema>;
 
 export const GroupSchema = object({
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), randomId()),
+  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   name: fallback(string(), ""),
   color: fallback(optional(string()), "#ffffff"),
   interface: string(),
@@ -54,14 +54,14 @@ export type Group = InferOutput<typeof GroupSchema>;
 
 export const SubscriptionRuleSchema = object({
   enable: fallback(boolean(), true),
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), randomId()),
+  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   rule: string(),
   type: fallback(string(), "namespace"),
 });
 export type SubscriptionRule = InferOutput<typeof SubscriptionRuleSchema>;
 
 export const SubscriptionSchema = object({
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), randomId()),
+  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   name: fallback(string(), ""),
   interface: string(),
   fetchInterface: fallback(optional(string()), ""),

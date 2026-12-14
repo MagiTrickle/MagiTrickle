@@ -1,6 +1,7 @@
 import { tick } from "svelte";
 
 import { t } from "../../data/locale.svelte";
+import { navigation } from "../../data/navigation.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
 import { defaultGroup, defaultRule } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
@@ -101,7 +102,8 @@ export class GroupsStore {
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
   valid_rules = $state(true);
-  canSave = $derived(this.tracker.isDirty && this.valid_rules);
+  isSaving = $state(false);
+  canSave = $derived(this.tracker.isDirty && this.valid_rules && !this.isSaving);
 
   open_state = $state<Record<string, boolean>>({});
 
@@ -315,9 +317,10 @@ export class GroupsStore {
   };
 
   handleSaveShortcut = (event: KeyboardEvent) => {
+    if (navigation.activeTab !== "groups") return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
       if (this.canSave) {
-        event.preventDefault();
         this.saveChanges();
       }
     }
@@ -619,7 +622,8 @@ export class GroupsStore {
   }
 
   saveChanges() {
-    if (!this.tracker.isDirty) return;
+    if (!this.canSave || this.isSaving) return;
+    this.isSaving = true;
     overlay.show(t("saving changes..."));
 
     const rawData = $state.snapshot(this.data);
@@ -628,10 +632,11 @@ export class GroupsStore {
       .put("/groups?save=true", { groups: rawData })
       .then(() => {
         this.tracker.reset(rawData);
-        overlay.hide();
         toast.success(t("Saved"));
       })
-      .catch(() => {
+      .catch(() => {})
+      .finally(() => {
+        this.isSaving = false;
         overlay.hide();
       });
   }

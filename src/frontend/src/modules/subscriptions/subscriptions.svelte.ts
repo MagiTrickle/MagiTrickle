@@ -1,5 +1,6 @@
 import { interfaces } from "../../data/interfaces.svelte";
 import { t } from "../../data/locale.svelte";
+import { navigation } from "../../data/navigation.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
 
 import { type Subscription, type SubscriptionRule } from "../../types";
@@ -106,7 +107,10 @@ export class SubscriptionsStore {
     return errors;
   });
   valid_subscription_urls = $derived(this.subscriptionUrlErrors.size === 0);
-  canSave = $derived(this.tracker.isDirty && this.valid_rules && this.valid_subscription_urls);
+  isSaving = $state(false);
+  canSave = $derived(
+    this.tracker.isDirty && this.valid_rules && this.valid_subscription_urls && !this.isSaving,
+  );
 
   open_state = $state<Record<string, boolean>>({});
 
@@ -310,9 +314,10 @@ export class SubscriptionsStore {
   };
 
   handleSaveShortcut = (event: KeyboardEvent) => {
+    if (navigation.activeTab !== "subscriptions") return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
       if (this.canSave) {
-        event.preventDefault();
         this.saveChanges();
       }
     }
@@ -463,7 +468,8 @@ export class SubscriptionsStore {
   }
 
   saveChanges() {
-    if (!this.canSave) return;
+    if (!this.canSave || this.isSaving) return;
+    this.isSaving = true;
     overlay.show(t("saving changes..."));
 
     const rawData = $state.snapshot(this.data).map((subscription) => ({
@@ -475,10 +481,11 @@ export class SubscriptionsStore {
       .put("/subscriptions", { subscriptions: rawData })
       .then(() => {
         this.tracker.reset(rawData);
-        overlay.hide();
         toast.success(t("Saved"));
       })
-      .catch(() => {
+      .catch(() => {})
+      .finally(() => {
+        this.isSaving = false;
         overlay.hide();
       });
   }
@@ -539,8 +546,6 @@ export class SubscriptionsStore {
       if (error instanceof HttpError && error.status === 409) {
         // Подписку изменили, пока сервер её скачивал; результат отброшен.
         toast.error(t("Subscription was changed during sync, try again"));
-      } else {
-        toast.error(t("Failed to sync"));
       }
     } finally {
       overlay.hide();
@@ -556,7 +561,10 @@ export class SubscriptionsStore {
     overlay.show(t("deleting subscription..."));
     try {
       await fetcher.delete(`/subscriptions/${removed.id}`);
-      this.data.splice(index, 1);
+      const currentIndex = this.data.findIndex((item) => item.id === removed.id);
+      if (currentIndex >= 0) {
+        this.data.splice(currentIndex, 1);
+      }
       this.tracker.acknowledgeDelete(this.data, removed.id);
       delete this.open_state[removed.id];
       this.removeForcedGroup(removed.id);
@@ -564,7 +572,6 @@ export class SubscriptionsStore {
       toast.success(t("Deleted"));
     } catch (error) {
       console.error(error);
-      toast.error(t("Failed to delete subscription"));
     } finally {
       overlay.hide();
     }

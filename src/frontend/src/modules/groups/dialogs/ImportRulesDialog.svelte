@@ -27,6 +27,7 @@
   let import_rules_text = $state("");
   let triedSubmit = $state(false);
   let isParsing = $state(false);
+  let parseToken = 0;
   let isEditing = $state(true);
   let textAreaRef = $state<HTMLTextAreaElement | null>(null);
   let editorHeight = $state(200);
@@ -136,6 +137,7 @@
   };
 
   function handleKeydown(e: KeyboardEvent) {
+    if (!open) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
       submit();
@@ -148,8 +150,8 @@
     if (isValidSubnet(p)) return "subnet";
     if (isValidNamespace(p)) return "namespace";
     if (isValidDomain(p)) return "domain";
-    if (isValidRegex(p)) return "regex";
     if (isValidWildcard(p)) return "wildcard";
+    if (isValidRegex(p)) return "regex";
     return null;
   }
 
@@ -182,10 +184,13 @@
   async function parseRules(force = false) {
     if (!force && (!import_rules_text.trim() || isParsing)) return;
 
+    const token = ++parseToken;
     isParsing = true;
     isEditing = false;
 
     await new Promise((r) => setTimeout(r, 400));
+    if (token !== parseToken || !open) return;
+
     const lines = getParsedData(import_rules_text, selectedRuleType);
     allParsedLines = lines;
     previewLines = lines.slice(0, ROWS_LIMIT);
@@ -238,6 +243,8 @@
   }
 
   function close() {
+    parseToken += 1;
+    isParsing = false;
     import_rules_text = "";
     previewLines = [];
     allParsedLines = [];
@@ -275,7 +282,7 @@
   on:close={close}
   on:submit={submit}
 >
-  <div slot="body" class="dialog-body">
+  <div slot="body" class="dialog-body import-rules-body">
     <div
       class="editor-container"
       class:parsing={isParsing}
@@ -345,9 +352,7 @@
 
   <div slot="actions" class="rule-type-select">
     <Select options={RULE_TYPE_SELECT} bind:selected={selectedRuleType} />
-    <Button type="submit" onclick={submit} style="color: var(--text); font-size: 1rem;"
-      >{t("Import")}</Button
-    >
+    <Button type="submit" style="color: var(--text); font-size: 1rem;">{t("Import")}</Button>
   </div>
 </GenericDialog>
 
@@ -554,7 +559,7 @@
   }
 
   @media (max-width: 600px) {
-    :global([data-dialog-content]) {
+    :global([data-dialog-content]:has(.import-rules-body)) {
       max-width: calc(100vw - 2rem) !important;
       max-height: calc(100vh - 2rem) !important;
       padding: 0.75rem !important;

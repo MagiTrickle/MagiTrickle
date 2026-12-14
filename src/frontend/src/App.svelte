@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
 
   import AuthPage from "./components/AuthPage.svelte";
+  import Toast from "./components/feedback/Toast.svelte";
   import AppLayout from "./components/layout/AppLayout.svelte";
   import { authState, token } from "./data/auth.svelte";
   import { fetchInterfaces } from "./data/interfaces.svelte";
@@ -37,4 +38,5 @@
   <AppLayout />
 {/if}
 
+<Toast />
 <TooltipLayer />
