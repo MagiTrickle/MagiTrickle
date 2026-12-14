@@ -17,7 +17,7 @@
     isValidSubnet,
     isValidSubnet6,
     isValidWildcard,
-    VALIDATOP_MAP,
+    VALIDATOR_MAP,
   } from "../../../utils/rule-validators";
 
   let { open = $bindable(false), group_index = null } = $props();
@@ -142,7 +142,7 @@
     }
   }
 
-  function detectRuleType(pattern: string): keyof typeof VALIDATOP_MAP | null {
+  function detectRuleType(pattern: string): keyof typeof VALIDATOR_MAP | null {
     const p = pattern.trim();
     if (isValidSubnet6(p)) return "subnet6";
     if (isValidSubnet(p)) return "subnet";
@@ -165,7 +165,7 @@
       if (ruleType === "auto") {
         type = detectRuleType(trimmed);
       } else {
-        const validator = VALIDATOP_MAP[ruleType];
+        const validator = VALIDATOR_MAP[ruleType];
         if (validator && validator(trimmed)) {
           type = ruleType;
         }

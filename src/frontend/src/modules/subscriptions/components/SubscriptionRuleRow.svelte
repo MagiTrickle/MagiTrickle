@@ -8,7 +8,7 @@
   import { SUBSCRIPTIONS_STORE_CONTEXT, type SubscriptionsStore } from "../subscriptions.svelte";
 
   import { RULE_TYPES, type SubscriptionRule } from "../../../types";
-  import { VALIDATOP_MAP } from "../../../utils/rule-validators";
+  import { VALIDATOR_MAP } from "../../../utils/rule-validators";
 
   type Props = {
     rule: SubscriptionRule;
@@ -25,7 +25,7 @@
 
   function isPatternInvalid() {
     return (
-      rule.rule.length === 0 || (VALIDATOP_MAP[rule.type] && !VALIDATOP_MAP[rule.type](rule.rule))
+      rule.rule.length === 0 || (VALIDATOR_MAP[rule.type] && !VALIDATOR_MAP[rule.type](rule.rule))
     );
   }
 

@@ -8,9 +8,9 @@
   import { t } from "../../../data/locale.svelte";
 
   import { Delete, Grip, TriangleAlert } from "../../../components/ui/icons";
-  import { dnd_state, draggable, droppable } from "../../../lib/dnd";
+  import { createDragPreview, dnd_state, draggable, droppable } from "../../../lib/dnd";
   import { RULE_TYPES, type Rule } from "../../../types";
-  import { VALIDATOP_MAP } from "../../../utils/rule-validators";
+  import { VALIDATOR_MAP } from "../../../utils/rule-validators";
   import {
     GROUPS_STORE_CONTEXT,
     RULE_SEARCH_MATCH_NAME,
@@ -50,7 +50,7 @@
   function patternValidation() {
     if (
       input.value.length === 0 ||
-      (VALIDATOP_MAP[rule.type] && !VALIDATOP_MAP[rule.type](input.value))
+      (VALIDATOR_MAP[rule.type] && !VALIDATOR_MAP[rule.type](input.value))
     ) {
       input.classList.add("invalid");
     } else {
@@ -138,36 +138,6 @@
     );
   }
 
-  function createRuleDragPreview(rowEl: HTMLElement, title: string) {
-    const badge = document.createElement("div");
-    badge.style.cssText =
-      "position:fixed;top:-1000px;left:-1000px;pointer-events:none;z-index:2147483647;transform:translateZ(0);font:600 13px/1.2 var(--font, -apple-system, system-ui, Segoe UI, Roboto, sans-serif);color:var(--text,#e5e7eb);";
-    const inner = document.createElement("div");
-    inner.style.cssText =
-      "display:flex;align-items:center;gap:.5rem;padding:.35rem .6rem;border-radius:.6rem;background:var(--bg-light,rgba(30,30,36,.92));border:1px solid var(--bg-light-extra,rgba(255,255,255,.12));box-shadow:0 6px 18px rgba(0,0,0,.35);backdrop-filter:saturate(120%) blur(6px);";
-
-    const gripClone = rowEl.querySelector(".grip")?.cloneNode(true) as HTMLElement | null;
-    if (gripClone) {
-      gripClone.style.cssText += "opacity:.85;display:flex;align-items:center;";
-      inner.appendChild(gripClone);
-    } else {
-      const dots = document.createElement("span");
-      dots.textContent = "⋮⋮";
-      (dots.style as any).letterSpacing = "2px";
-      dots.style.opacity = "0.85";
-      inner.appendChild(dots);
-    }
-
-    const label = document.createElement("span");
-    label.textContent = title || "rule";
-    label.style.cssText =
-      "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-    inner.appendChild(label);
-
-    badge.appendChild(inner);
-    document.body.appendChild(badge);
-    return badge;
-  }
 </script>
 
 <div
@@ -185,7 +155,12 @@
     handle: ".grip",
     effects: { effectAllowed: "move", dropEffect: "move" },
     dragImage: (node) =>
-      createRuleDragPreview((node.querySelector(".rule-row") ?? node) as HTMLElement, rule.name),
+      createDragPreview({
+        sourceEl: (node.querySelector(".rule-row") ?? node) as HTMLElement,
+        label: rule.name || "rule",
+        gripSelector: ".grip",
+        gripPosition: "start",
+      }),
   }}
   use:droppable={{
     data: dropData,

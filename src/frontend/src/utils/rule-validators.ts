@@ -54,7 +54,7 @@ export function isValidRegex(pattern: string): boolean {
   }
 }
 
-export const VALIDATOP_MAP: Record<string, (pattern: string) => boolean> = {
+export const VALIDATOR_MAP: Record<string, (pattern: string) => boolean> = {
   regex: isValidRegex,
   wildcard: isValidWildcard,
   domain: isValidDomain,

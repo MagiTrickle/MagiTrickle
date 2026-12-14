@@ -10,7 +10,7 @@
 
   import { defaultRule } from "../../../utils/defaults";
   import { toast } from "../../../utils/events";
-  import { VALIDATOP_MAP } from "../../../utils/rule-validators";
+  import { VALIDATOR_MAP } from "../../../utils/rule-validators";
   import { domainOf, domainSuggestions, patternFor } from "../suggestions";
   import type { JournalEntry } from "../types";
 
@@ -52,7 +52,7 @@
   );
   let selectedDomain = $derived(domainOf(ruleType, pattern));
   let patternValid = $derived(
-    pattern.length > 0 && (!VALIDATOP_MAP[ruleType] || VALIDATOP_MAP[ruleType](pattern)),
+    pattern.length > 0 && (!VALIDATOR_MAP[ruleType] || VALIDATOR_MAP[ruleType](pattern)),
   );
 
   let selectedGroup = $derived(groups.find((group) => group.id === groupId));
