@@ -235,7 +235,9 @@
   .status {
     display: inline-flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 0.35rem;
+    min-width: 5rem;
     margin-right: 0.35rem;
     font-size: 0.85rem;
     color: var(--text-2);
