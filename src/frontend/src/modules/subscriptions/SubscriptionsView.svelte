@@ -4,11 +4,11 @@
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
   import PageControls from "../../components/layout/PageControls.svelte";
+  import PageSearch from "../../components/layout/PageSearch.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import { t } from "../../data/locale.svelte";
   import { navigation } from "../../data/navigation.svelte";
   import SubscriptionPanel from "./components/SubscriptionPanel.svelte";
-  import SubscriptionSearch from "./components/SubscriptionSearch.svelte";
   import AddSubscriptionDialog from "./dialogs/AddSubscriptionDialog.svelte";
   import {
     SUBSCRIPTIONS_STORE_CONTEXT,
@@ -89,7 +89,11 @@
     saveLabel={t("Save Changes")}
   >
     {#snippet search()}
-      <SubscriptionSearch />
+      <PageSearch
+        class="subscription-controls-search"
+        placeholder={t("Search subscriptions and rules...")}
+        bind:value={store.searchValue}
+      />
     {/snippet}
   </PageControls>
 

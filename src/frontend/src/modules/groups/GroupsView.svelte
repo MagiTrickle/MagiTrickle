@@ -4,11 +4,11 @@
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
   import PageControls from "../../components/layout/PageControls.svelte";
+  import PageSearch from "../../components/layout/PageSearch.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import { t } from "../../data/locale.svelte";
   import { navigation } from "../../data/navigation.svelte";
   import GroupPanel from "./components/GroupPanel.svelte";
-  import Search from "./components/Search.svelte";
   import ImportConfigDialog from "./dialogs/ImportConfigDialog.svelte";
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
   import {
@@ -222,7 +222,11 @@
     saveLabel={t("Save Changes")}
   >
     {#snippet search()}
-      <Search />
+      <PageSearch
+        class="group-controls-search"
+        placeholder={t("Search groups and rules...")}
+        bind:value={store.searchValue}
+      />
     {/snippet}
   </PageControls>
 
