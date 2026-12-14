@@ -7,6 +7,7 @@ import { type Subscription, type SubscriptionRule } from "../../types";
 import { randomId } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
 import { fetcher, HttpError } from "../../utils/fetcher";
+import { isValidRule } from "../../utils/rule-validators";
 
 export const SUBSCRIPTIONS_STORE_CONTEXT = Symbol("subscriptions-store");
 
@@ -79,7 +80,10 @@ export class SubscriptionsStore {
   tracker = $state(new ChangeTracker<Subscription[]>([]));
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
-  valid_rules = $state(true);
+  get valid_rules() {
+    this.dataRevision;
+    return this.data.every((subscription) => subscription.rules.every(isValidRule));
+  }
   subscriptionUrlErrors = $derived.by(() => {
     const errors = new Map<string, string>();
     const idsByUrl = new Map<string, string[]>();
@@ -187,12 +191,6 @@ export class SubscriptionsStore {
       });
 
       $effect(() => {
-        this.dataRevision;
-        if (typeof window === "undefined") return;
-        setTimeout(() => this.checkRulesValidityState(), 10);
-      });
-
-      $effect(() => {
         const query = this.normalizedSearch;
         this.dataRevision;
         this.data.length;
@@ -283,9 +281,6 @@ export class SubscriptionsStore {
         [];
       this.tracker = new ChangeTracker(fetched);
       this.dataRevision = 0;
-      if (typeof window !== "undefined") {
-        setTimeout(() => this.checkRulesValidityState(), 10);
-      }
     } catch (error) {
       this.fetchError = true;
       console.error("Failed to load subscriptions:", error);
@@ -489,11 +484,6 @@ export class SubscriptionsStore {
         overlay.hide();
       });
   }
-
-  checkRulesValidityState = () => {
-    if (typeof document === "undefined") return;
-    this.valid_rules = !document.querySelector(".subscription-rule .invalid");
-  };
 
   markDataRevision = () => {
     this.dataRevision += 1;

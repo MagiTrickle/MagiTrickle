@@ -10,7 +10,7 @@
   import { Delete, Grip, TriangleAlert } from "../../../components/ui/icons";
   import { createDragPreview, dnd_state, draggable, droppable } from "../../../lib/dnd";
   import { RULE_TYPES, type Rule } from "../../../types";
-  import { VALIDATOR_MAP } from "../../../utils/rule-validators";
+  import { isValidRule } from "../../../utils/rule-validators";
   import {
     GROUPS_STORE_CONTEXT,
     RULE_SEARCH_MATCH_NAME,
@@ -45,19 +45,7 @@
     throw new Error("GroupsStore context is missing");
   }
 
-  let input: HTMLInputElement;
-
-  function patternValidation() {
-    if (
-      input.value.length === 0 ||
-      (VALIDATOR_MAP[rule.type] && !VALIDATOR_MAP[rule.type](input.value))
-    ) {
-      input.classList.add("invalid");
-    } else {
-      input.classList.remove("invalid");
-    }
-    store.markDataRevision();
-  }
+  let isPatternInvalid = $derived(!isValidRule(rule));
 
   type DnDTransferData = {
     rule_id: string;
@@ -206,7 +194,7 @@
     </div>
     <div class="type">
       <div class="label">{t("Type")}</div>
-      <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={patternValidation} />
+      <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={store.markDataRevision} />
     </div>
     <div class="pattern">
       <div class="label">{t("Pattern")}</div>
@@ -215,11 +203,10 @@
           type="text"
           placeholder={t("rule pattern...")}
           class="table-input pattern-input"
+          class:invalid={isPatternInvalid}
           class:search-text-hidden={hasPatternSearchHighlight}
           bind:value={rule.rule}
-          bind:this={input}
-          oninput={patternValidation}
-          onfocusout={patternValidation}
+          oninput={store.markDataRevision}
         />
         {#if hasPatternSearchHighlight && patternHighlightParts}
           <div class="search-highlight-overlay" aria-hidden="true">
