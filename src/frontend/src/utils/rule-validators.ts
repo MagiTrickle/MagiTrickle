@@ -54,7 +54,7 @@ export function isValidRegex(pattern: string): boolean {
   }
 }
 
-export const VALIDATOP_MAP: Record<string, (pattern: string) => boolean> = {
+export const VALIDATOR_MAP: Record<string, (pattern: string) => boolean> = {
   regex: isValidRegex,
   wildcard: isValidWildcard,
   domain: isValidDomain,
@@ -62,3 +62,9 @@ export const VALIDATOP_MAP: Record<string, (pattern: string) => boolean> = {
   subnet: isValidSubnet,
   subnet6: isValidSubnet6,
 };
+
+export function isValidRule(rule: { rule: string; type: string }): boolean {
+  if (!rule.rule) return false;
+  const validator = VALIDATOR_MAP[rule.type];
+  return validator ? validator(rule.rule) : true;
+}

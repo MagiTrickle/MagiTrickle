@@ -1,15 +1,19 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 
-import {
+import { installSvelteRunesMocks } from "../mocks/setup-svelte-runes";
+import type { Group, Rule } from "../../src/types";
+
+installSvelteRunesMocks();
+
+const {
   cloneGroupsWithNewIds,
   prependGroups,
   prependRules,
   restoreGroupRulesOrder,
   sortGroupRules,
   toConfigPayload,
-} from "../../src/modules/groups/groups-data";
-import type { Group, Rule } from "../../src/types";
+} = await import("../../src/modules/groups/groups-data");
 
 const makeRule = (id: string, name = id, pattern = `${id}.example.com`): Rule => ({
   id,

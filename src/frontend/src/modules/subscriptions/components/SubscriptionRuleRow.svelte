@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, tick } from "svelte";
+  import { getContext } from "svelte";
 
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
@@ -8,7 +8,7 @@
   import { SUBSCRIPTIONS_STORE_CONTEXT, type SubscriptionsStore } from "../subscriptions.svelte";
 
   import { RULE_TYPES, type SubscriptionRule } from "../../../types";
-  import { VALIDATOP_MAP } from "../../../utils/rule-validators";
+  import { isValidRule } from "../../../utils/rule-validators";
 
   type Props = {
     rule: SubscriptionRule;
@@ -24,16 +24,12 @@
   }
 
   function isPatternInvalid() {
-    return (
-      rule.rule.length === 0 || (VALIDATOP_MAP[rule.type] && !VALIDATOP_MAP[rule.type](rule.rule))
-    );
+    return !isValidRule(rule);
   }
 
-  async function handleTypeChange(value: string) {
+  function handleTypeChange(value: string) {
     rule.type = value;
     store.markDataRevision();
-    await tick();
-    store.checkRulesValidityState();
   }
 </script>
 

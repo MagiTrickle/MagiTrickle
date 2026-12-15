@@ -108,7 +108,6 @@ const createStore = (groups: Group[] = []) => {
   const store = new GroupsStore();
   store.data.splice(0, store.data.length, ...structuredClone(groups));
   store.dataRevision = 0;
-  store.valid_rules = true;
   store.open_state = {};
   for (const group of store.data) {
     store.open_state[group.id] = false;
@@ -130,18 +129,18 @@ const withPatchedGlobal = async <T>(key: string, value: unknown, action: () => T
 };
 
 describe("GroupsStore mutations and validation", () => {
-  it("checkRulesValidityState toggles valid_rules based on invalid inputs", async () => {
-    const store = createStore();
+  it("valid_rules derives validity from rule data including collapsed groups", () => {
+    const store = createStore([makeGroup("g1", [makeRule("r1", "ok", "example.com")])]);
+    assert.strictEqual(store.valid_rules, true);
 
-    await withPatchedGlobal("document", { querySelector: () => ({}) }, () => {
-      store.checkRulesValidityState();
-      assert.strictEqual(store.valid_rules, false);
-    });
+    store.data[0].rules[0].rule = "";
+    assert.strictEqual(store.valid_rules, false);
 
-    await withPatchedGlobal("document", { querySelector: () => null }, () => {
-      store.checkRulesValidityState();
-      assert.strictEqual(store.valid_rules, true);
-    });
+    store.data[0].rules[0].rule = "bad..domain";
+    assert.strictEqual(store.valid_rules, false);
+
+    store.data[0].rules[0].rule = "example.org";
+    assert.strictEqual(store.valid_rules, true);
   });
 
   it("markDataRevision increments revision counter", () => {

@@ -51,7 +51,7 @@
     Link,
     Refresh,
   } from "../../../components/ui/icons";
-  import { draggable } from "../../../lib/dnd";
+  import { createDragPreview, draggable } from "../../../lib/dnd";
   import { type SubscriptionRule } from "../../../types";
 
   type Props = {
@@ -184,39 +184,6 @@
     name: string;
     count: number;
   };
-
-  function createSubscriptionDragPreview(headerEl: HTMLElement, name: string, count: number) {
-    const badge = document.createElement("div");
-    badge.style.cssText =
-      "position:fixed;top:-1000px;left:-1000px;pointer-events:none;z-index:2147483647;transform:translateZ(0);font:600 13px/1.2 var(--font, -apple-system, system-ui, Segoe UI, Roboto, sans-serif);color:var(--text,#e5e7eb);";
-
-    const inner = document.createElement("div");
-    inner.style.cssText =
-      "display:flex;align-items:center;gap:.55rem;padding:.42rem .7rem;border-radius:.7rem;background:var(--bg-light,rgba(30,30,36,.92));border:1px solid var(--bg-light-extra,rgba(255,255,255,.12));box-shadow:0 6px 18px rgba(0,0,0,.35);backdrop-filter:saturate(120%) blur(6px);";
-
-    const title = document.createElement("span");
-    title.textContent = name || "subscription";
-    title.style.cssText =
-      "max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-    inner.appendChild(title);
-
-    const cnt = document.createElement("span");
-    cnt.textContent = `• ${count}`;
-    cnt.style.opacity = "0.8";
-    inner.appendChild(cnt);
-
-    const gripClone = headerEl
-      .querySelector(".subscription-grip")
-      ?.cloneNode(true) as HTMLElement | null;
-    if (gripClone) {
-      gripClone.style.cssText += "opacity:.9;display:flex;align-items:center;margin-left:.25rem;";
-      inner.appendChild(gripClone);
-    }
-
-    badge.appendChild(inner);
-    document.body.appendChild(badge);
-    return badge;
-  }
 </script>
 
 <svelte:window bind:innerWidth={client_width} />
@@ -237,11 +204,12 @@
       handle: ".subscription-grip",
       effects: { effectAllowed: "move", dropEffect: "move" },
       dragImage: (node) =>
-        createSubscriptionDragPreview(
-          (node.querySelector(".subscription-header") ?? node) as HTMLElement,
-          subscription.name,
-          subscription.rules.length,
-        ),
+        createDragPreview({
+          sourceEl: (node.querySelector(".subscription-header") ?? node) as HTMLElement,
+          label: subscription.name || "subscription",
+          gripSelector: ".subscription-grip",
+          count: subscription.rules.length,
+        }),
     }}
   >
     <Collapsible.Root open={effectiveOpen} onOpenChange={toggleOpen}>

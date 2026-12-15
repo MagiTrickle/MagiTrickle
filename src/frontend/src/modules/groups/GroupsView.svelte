@@ -4,11 +4,11 @@
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
   import PageControls from "../../components/layout/PageControls.svelte";
+  import PageSearch from "../../components/layout/PageSearch.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import { t } from "../../data/locale.svelte";
   import { navigation } from "../../data/navigation.svelte";
   import GroupPanel from "./components/GroupPanel.svelte";
-  import Search from "./components/Search.svelte";
   import ImportConfigDialog from "./dialogs/ImportConfigDialog.svelte";
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
   import {
@@ -88,12 +88,14 @@
       toast.warning(t("Empty config exported"));
     }
     const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    link.href = url;
     link.download = "config.mtrickle";
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   function importConfig(event: Event) {
@@ -140,7 +142,7 @@
     await tick();
     try {
       await store.addRulesToGroup(group_index, rules);
-      pendingToast = t("Imported rules: " + rules.length);
+      pendingToast = `${t("Imported rules: ")}${rules.length}`;
     } catch (error) {
       console.error("Failed to import rules:", error);
       toast.error(t("Failed to import rules"));
@@ -222,7 +224,11 @@
     saveLabel={t("Save Changes")}
   >
     {#snippet search()}
-      <Search />
+      <PageSearch
+        class="group-controls-search"
+        placeholder={t("Search groups and rules...")}
+        bind:value={store.searchValue}
+      />
     {/snippet}
   </PageControls>
 

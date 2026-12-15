@@ -1,11 +1,13 @@
 import { tick } from "svelte";
 
 import { t } from "../../data/locale.svelte";
+import { navigation } from "../../data/navigation.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
 import { defaultGroup, defaultRule } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
 import { fetcher } from "../../utils/fetcher";
 import { type Group, type Rule } from "../../types";
+import { isValidRule } from "../../utils/rule-validators";
 import { type SortDirection, type SortField } from "../../utils/rule-sorter";
 import { captureRuleMove } from "./rule-motion";
 import {
@@ -100,8 +102,12 @@ export class GroupsStore {
   tracker = $state(new ChangeTracker<Group[]>([]));
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
-  valid_rules = $state(true);
-  canSave = $derived(this.tracker.isDirty && this.valid_rules);
+  isSaving = $state(false);
+  get valid_rules() {
+    this.dataRevision;
+    return this.data.every((group) => group.rules.every(isValidRule));
+  }
+  canSave = $derived(this.tracker.isDirty && this.valid_rules && !this.isSaving);
 
   open_state = $state<Record<string, boolean>>({});
 
@@ -184,12 +190,6 @@ export class GroupsStore {
 
         window.addEventListener("beforeunload", handleBeforeUnload);
         return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-      });
-
-      $effect(() => {
-        this.dataRevision;
-        if (typeof window === "undefined") return;
-        setTimeout(() => this.checkRulesValidityState(), 10);
       });
 
       $effect(() => {
@@ -298,9 +298,6 @@ export class GroupsStore {
         (await fetcher.get<{ groups: Group[] }>("/groups?with_rules=true"))?.groups ?? [];
       this.tracker = new ChangeTracker(fetched);
       this.dataRevision = 0;
-      if (typeof window !== "undefined") {
-        setTimeout(() => this.checkRulesValidityState(), 10);
-      }
     } catch (error) {
       this.fetchError = true;
       console.error("Failed to load groups:", error);
@@ -315,9 +312,10 @@ export class GroupsStore {
   };
 
   handleSaveShortcut = (event: KeyboardEvent) => {
+    if (navigation.activeTab !== "groups") return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
       if (this.canSave) {
-        event.preventDefault();
         this.saveChanges();
       }
     }
@@ -619,7 +617,8 @@ export class GroupsStore {
   }
 
   saveChanges() {
-    if (!this.tracker.isDirty) return;
+    if (!this.canSave || this.isSaving) return;
+    this.isSaving = true;
     overlay.show(t("saving changes..."));
 
     const rawData = $state.snapshot(this.data);
@@ -628,18 +627,14 @@ export class GroupsStore {
       .put("/groups?save=true", { groups: rawData })
       .then(() => {
         this.tracker.reset(rawData);
-        overlay.hide();
         toast.success(t("Saved"));
       })
-      .catch(() => {
+      .catch(() => {})
+      .finally(() => {
+        this.isSaving = false;
         overlay.hide();
       });
   }
-
-  checkRulesValidityState = () => {
-    if (typeof document === "undefined") return;
-    this.valid_rules = !document.querySelector(".rule input.invalid");
-  };
 
   #sortDuplicateConflicts(conflicts: GroupDuplicateConflict[]) {
     conflicts.sort((a, b) => {
@@ -966,9 +961,6 @@ export class GroupsStore {
     if (!group) return;
     group.rules.unshift(rule);
     this.markDataRevision();
-    if (!rule.rule || !rule.name) {
-      this.valid_rules = false;
-    }
     if (this.searchActive) {
       this.forceVisibleRule(group.id, rule.id);
     }
@@ -977,8 +969,6 @@ export class GroupsStore {
     const el = document.querySelector(`.rule[data-group-uuid="${group.id}"][data-uuid="${rule.id}"]`);
     if (el) {
       el.querySelector<HTMLInputElement>("div.name input")?.focus();
-      el.querySelector<HTMLInputElement>("div.pattern input")?.classList.add("invalid");
-      this.checkRulesValidityState();
     }
   }
 

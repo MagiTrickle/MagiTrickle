@@ -1,42 +1,22 @@
 <script lang="ts">
-  import { getContext } from "svelte";
+  import { Search } from "../ui/icons";
 
-  import { t } from "../../../data/locale.svelte";
-  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
+  type Props = {
+    value?: string;
+    placeholder?: string;
+    class?: string;
+  };
 
-  import { Search } from "../../../components/ui/icons";
-
-  const store = getContext<GroupsStore>(GROUPS_STORE_CONTEXT);
-  if (!store) {
-    throw new Error("GroupsStore context is missing");
-  }
+  let { value = $bindable(""), placeholder = "", class: className = "" }: Props = $props();
 
   let inputRef: HTMLInputElement;
-
-  function handleSearchShortcut(event: KeyboardEvent) {
-    if (
-      event.defaultPrevented ||
-      event.altKey ||
-      event.shiftKey ||
-      !(event.metaKey || event.ctrlKey) ||
-      (event.code !== "KeyF" && event.key.toLowerCase() !== "f") ||
-      document.querySelector('[data-dialog-content][data-state="open"]') ||
-      !inputRef?.getClientRects().length
-    )
-      return;
-
-    event.preventDefault();
-    inputRef.focus();
-    inputRef.select();
-  }
 
   function handleContainerClick() {
     inputRef?.focus();
   }
 
   function handleContainerPointerDown(event: PointerEvent) {
-    const target = event.target;
-    if (target instanceof HTMLInputElement) return;
+    if (event.target instanceof HTMLInputElement) return;
 
     // Keep focus on input to avoid blur->focus flicker that retriggers layout transitions.
     event.preventDefault();
@@ -47,14 +27,12 @@
     if (event.key !== "Escape") return;
 
     event.preventDefault();
-    store.searchValue = "";
+    value = "";
     inputRef?.blur();
   }
 </script>
 
-<svelte:window onkeydown={handleSearchShortcut} />
-
-<div class="group-controls-search">
+<div class={`page-search ${className}`}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -72,8 +50,8 @@
         type="search"
         class="search-input"
         data-page-search
-        placeholder={t("Search groups and rules...")}
-        bind:value={store.searchValue}
+        {placeholder}
+        bind:value
         onkeydown={handleInputKeydown}
       />
     </div>
@@ -81,7 +59,7 @@
 </div>
 
 <style>
-  .group-controls-search {
+  .page-search {
     display: flex;
     align-items: center;
     flex: 0 1 auto;
@@ -185,7 +163,7 @@
       opacity: 0;
     }
 
-    .group-controls-search {
+    .page-search {
       flex: 1 1 auto;
       min-width: 0;
     }

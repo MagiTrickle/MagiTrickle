@@ -127,7 +127,7 @@
     </div>
     <div class="buttons">
       <Button type="button" onclick={close}>{t("Cancel")}</Button>
-      <Button type="submit" onclick={submit}>{t("Import")}</Button>
+      <Button type="submit">{t("Import")}</Button>
     </div>
   </div>
 </GenericDialog>

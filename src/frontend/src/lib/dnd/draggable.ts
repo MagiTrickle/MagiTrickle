@@ -58,6 +58,34 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
   let savedWebkitUserSelect = "";
   let pointerUpReset: number | null = null;
   let activeDrag = false;
+  let pointerUpListening = false;
+  let dropListening = false;
+
+  function attachPointerUp() {
+    if (pointerUpListening) return;
+    pointerUpListening = true;
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+  }
+
+  function detachPointerUp() {
+    if (!pointerUpListening) return;
+    pointerUpListening = false;
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onPointerUp, true);
+  }
+
+  function attachDrop() {
+    if (dropListening) return;
+    dropListening = true;
+    window.addEventListener("drop", handleDragEnd as any);
+  }
+
+  function detachDrop() {
+    if (!dropListening) return;
+    dropListening = false;
+    window.removeEventListener("drop", handleDragEnd as any);
+  }
 
   function preventSelect(e: Event) {
     e.preventDefault();
@@ -97,10 +125,12 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     if (startedFromHandle) {
       document.documentElement.classList.add("dnd-possible");
       installBlockers(); // важно: до возможного selectstart
+      attachPointerUp();
     }
   }
 
   function onPointerUp() {
+    detachPointerUp();
     if (pointerUpReset != null) window.clearTimeout(pointerUpReset);
     // Safari может завершить pointer sequence до события dragstart.
     pointerUpReset = window.setTimeout(() => {
@@ -178,6 +208,8 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     dnd_state.valid_droppable = false;
 
     activeDrag = true;
+    detachPointerUp();
+    attachDrop();
 
     document.documentElement.setAttribute("data-dnd-scope", options.scope);
 
@@ -199,14 +231,7 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     });
   }
 
-  function handleDragEnd(_ev: DragEvent) {
-    if (!activeDrag) return;
-    activeDrag = false;
-
-    if (dnd_state.valid_droppable && options?.onDrop) {
-      options.onDrop(dnd_state.source as S, dnd_state.target as T);
-    }
-
+  function resetDragState() {
     dnd_state.is_dragging = false;
     dnd_state.source = null;
     dnd_state.target = null;
@@ -230,12 +255,21 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     node.draggable = true;
   }
 
+  function handleDragEnd(_ev: DragEvent) {
+    if (!activeDrag) return;
+    activeDrag = false;
+    detachDrop();
+
+    if (dnd_state.valid_droppable && options?.onDrop) {
+      options.onDrop(dnd_state.source as S, dnd_state.target as T);
+    }
+
+    resetDragState();
+  }
+
   node.addEventListener("pointerdown", onPointerDown, true);
-  window.addEventListener("pointerup", onPointerUp, true);
   node.addEventListener("dragstart", handleDragStart, true);
   node.addEventListener("dragend", handleDragEnd);
-
-  window.addEventListener("drop", handleDragEnd as any);
 
   return {
     update(new_options: DraggableOptions<S, T>) {
@@ -244,14 +278,18 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     },
     destroy() {
       node.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("pointerup", onPointerUp, true);
       node.removeEventListener("dragstart", handleDragStart, true);
       node.removeEventListener("dragend", handleDragEnd);
-      window.removeEventListener("drop", handleDragEnd as any);
+      detachPointerUp();
+      detachDrop();
       if (pointerUpReset != null) window.clearTimeout(pointerUpReset);
-      activeDrag = false;
-      removeBlockers();
-      document.documentElement.classList.remove("dnd-dragging", "dnd-possible");
+      if (activeDrag) {
+        activeDrag = false;
+        resetDragState();
+      } else {
+        removeBlockers();
+        document.documentElement.classList.remove("dnd-possible");
+      }
     },
   };
 }

@@ -7,11 +7,9 @@
   import JournalView from "../../modules/journal/JournalView.svelte";
   import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
   // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
-  // import SettingsPanel from "../../modules/settings/SettingsPanel.svelte";
   import Overlay from "../feedback/Overlay.svelte";
   import ScrollToTop from "../feedback/ScrollToTop.svelte";
   import SnowField from "../feedback/SnowField.svelte";
-  import Toast from "../feedback/Toast.svelte";
   import HeaderSettings from "./HeaderSettings.svelte";
 
   import { Journal, LayoutList, Menu, RSS } from "../ui/icons";
@@ -50,7 +48,6 @@
 
 <svelte:window onkeydown={handleSearchShortcut} />
 
-<Toast />
 <Overlay />
 <ScrollToTop />
 {#if [11, 0, 1].includes(new Date().getMonth())}
