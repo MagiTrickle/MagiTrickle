@@ -3,6 +3,7 @@ export function installSvelteRunesMocks() {
   if (g.__svelteRunesMocksInstalled) return;
 
   const state = ((value: unknown) => value) as any;
+  state.raw = (value: unknown) => value;
   state.snapshot = (value: unknown) => {
     try {
       return structuredClone(value);
