@@ -234,7 +234,6 @@ export class ChangeTracker<T extends object> {
   }
 
   get data() {
-    const _ = this.version;
     return this.proxy;
   }
 
@@ -286,7 +285,8 @@ export class ChangeTracker<T extends object> {
     }
 
     this.init(snapshot);
-    this.proxy = this.createProxy(this.state);
+    this.proxyCache.set(this.state, this.proxy);
+    this.reverseProxyCache.set(this.proxy, this.state);
     this.notify();
   }
 
