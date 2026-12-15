@@ -209,7 +209,7 @@ describe("ChangeTracker", () => {
       assert.strictEqual(tracker.isDirty, false);
     });
 
-    it("should expose a fresh root proxy after reset so add/delete acknowledgements still work", () => {
+    it("should keep the root proxy registered after reset so add/delete acknowledgements still work", () => {
       const tracker = new ChangeTracker([createItem({ id: "1" })]);
       const firstProxy = tracker.data;
 
@@ -218,7 +218,7 @@ describe("ChangeTracker", () => {
       const secondProxy = tracker.data;
       const added = createItem({ id: "2" });
 
-      assert.notStrictEqual(secondProxy, firstProxy);
+      assert.strictEqual(secondProxy, firstProxy);
 
       secondProxy.push(added);
       tracker.acknowledgeNewItem(secondProxy, added, "end");
