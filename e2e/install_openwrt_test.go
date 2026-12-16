@@ -25,7 +25,6 @@ func restoreServiceState(t *testing.T) {
 }
 
 func TestOpenWrtServiceIsEnabledByPackage(t *testing.T) {
-	requireOpenWrt(t)
 	restoreServiceState(t)
 	rt.MustRun(t, "opkg install --force-reinstall "+ipkOnDisk)
 	rt.MustRun(t, initd+" enabled")
@@ -37,7 +36,6 @@ func TestOpenWrtServiceIsEnabledByPackage(t *testing.T) {
 }
 
 func TestOpenWrtUCIDisabledDoesNotStart(t *testing.T) {
-	requireOpenWrt(t)
 	restoreServiceState(t)
 	StopAll(t)
 	rt.MustRun(t, "uci set magitrickle.main.enabled=0 && uci commit magitrickle")
@@ -53,7 +51,6 @@ func TestOpenWrtUCIDisabledDoesNotStart(t *testing.T) {
 
 // procd restarts a daemon that died.
 func TestOpenWrtProcdRespawnsKilledDaemon(t *testing.T) {
-	requireOpenWrt(t)
 	restoreServiceState(t)
 	StopAll(t)
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
@@ -77,7 +74,6 @@ func TestOpenWrtProcdRespawnsKilledDaemon(t *testing.T) {
 
 // conffiles of the package: the user's config.yaml and the UCI file stay as they are on upgrade.
 func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
-	requireOpenWrt(t)
 	restoreServiceState(t)
 	StopAll(t)
 	conf := rt.MustRun(t, "cat "+opkgInfo+"/magitrickle.conffiles")
@@ -101,7 +97,6 @@ func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
 
 // sysupgrade keeps what keep.d lists, so the config must be there.
 func TestOpenWrtSysupgradeKeepList(t *testing.T) {
-	requireOpenWrt(t)
 	keep := rt.MustRun(t, "cat /lib/upgrade/keep.d/magitrickle")
 	for _, want := range []string{"/etc/magitrickle"} {
 		if !strings.Contains(keep, want) {
@@ -112,7 +107,6 @@ func TestOpenWrtSysupgradeKeepList(t *testing.T) {
 
 // Removing the package stops the daemon (prerm) and takes the DNS interception with it.
 func TestOpenWrtRemoveStopsDaemon(t *testing.T) {
-	requireOpenWrt(t)
 	restoreServiceState(t)
 	t.Cleanup(func() { rt.Run("opkg install " + ipkOnDisk) })
 	StopAll(t)

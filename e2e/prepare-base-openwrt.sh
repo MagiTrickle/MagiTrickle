@@ -24,10 +24,10 @@ export E2E_OPENWRT_BASE=$out E2E_WAN=user
 "$here/emulator-openwrt.sh" start
 T=${E2E_TMP:-/dev/shm/router-e2e-openwrt}
 ssh() {
-	SSHPASS=keenetic sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p 8022 root@127.0.0.1 "$@"
+	SSHPASS=openwrt sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p 8022 root@127.0.0.1 "$@"
 }
 # No root password in the stock image and dropbear refuses empty ones: set it through the serial console.
-(printf '\r'; sleep 1; printf '(echo keenetic; echo keenetic) | passwd root\r'; sleep 2) |
+(printf '\r'; sleep 1; printf '(echo openwrt; echo openwrt) | passwd root\r'; sleep 2) |
 	socat -T3 - UNIX-CONNECT:"$T/console.sock" >/dev/null
 for _ in $(seq 20); do ssh true 2>/dev/null && break; sleep 1; done
 

@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-const hookFile = "/opt/etc/ndm/netfilter.d/100-magitrickle"
-
 func running(t testing.TB) bool {
 	t.Helper()
 	_, err := rt.Run("pidof magitrickled")
@@ -17,9 +15,6 @@ func running(t testing.TB) bool {
 func TestPackageFiles(t *testing.T) {
 	StopAll(t)
 	executables := map[string]string{daemonBin: "-rwxr-xr-x", initd: "-rwxr-xr-x"}
-	if isKeenetic {
-		executables[hookFile] = "-rwxr-xr-x"
-	}
 	for path, mode := range executables {
 		out := rt.MustRun(t, "ls -l "+path)
 		if !strings.HasPrefix(out, mode[:4]) || !strings.Contains(out, "x") {
@@ -39,11 +34,6 @@ func TestPackageFiles(t *testing.T) {
 	if out := rt.MustRun(t, "opkg files magitrickle"); !strings.Contains(out, initd) {
 		t.Errorf("init script is not listed in package: %s", out)
 	}
-	if isKeenetic {
-		if out := rt.MustRun(t, "opkg files magitrickle"); !strings.Contains(out, hookFile) {
-			t.Errorf("hook file is not listed in package: %s", out)
-		}
-	}
 	conf := rt.MustRun(t, "cat "+opkgInfo+"/magitrickle.conffiles")
 	for _, f := range []string{configPath, pkgConf} {
 		if !strings.Contains(conf, f) {
@@ -52,10 +42,6 @@ func TestPackageFiles(t *testing.T) {
 	}
 	if out := rt.MustRun(t, "head -c 4 "+daemonBin+" | hexdump -C | head -1"); !strings.Contains(out, "7f 45 4c 46") {
 		t.Errorf("daemon is not an ELF binary: %s", out)
-	}
-	if isKeenetic {
-		// The binary must be runnable on this kernel/libc (kn build tag => needs socat for the hook).
-		rt.MustRun(t, "which socat")
 	}
 }
 
@@ -75,10 +61,7 @@ func TestInitScript(t *testing.T) {
 	StopAll(t)
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
 
-	out := rt.MustRun(t, initd+" start")
-	if isKeenetic && !strings.Contains(stripANSI(out), "done") {
-		t.Errorf("start output: %q", out)
-	}
+	rt.MustRun(t, initd+" start")
 	WaitFor(t, 10*time.Second, "daemon to start", func() bool { return running(t) })
 	WaitFor(t, 10*time.Second, "API", func() bool {
 		c, _, err := api.Do("GET", "/groups", nil)
@@ -89,13 +72,6 @@ func TestInitScript(t *testing.T) {
 		t.Errorf("pid file %q != running pid %q", pid1, live)
 	}
 	rt.MustRun(t, "test -S "+sockFile)
-
-	// start on a running daemon is a no-op
-	if isKeenetic {
-		if out := stripANSI(rt.MustRun(t, initd+" start")); !strings.Contains(out, "already running") {
-			t.Errorf("second start: %q", out)
-		}
-	}
 
 	rt.MustRun(t, initd+" restart")
 	// procd starts and stops instances asynchronously, so the new process shows up a moment after the command returns.
@@ -185,87 +161,5 @@ func TestSimultaneousStartLeavesOneInstance(t *testing.T) {
 			t.Fatalf("running instances: %v", pids)
 		}
 		StopAll(t)
-	}
-}
-
-// The settings the maintainer scripts read must be the ones the package ships.
-func TestPackageConfMatchesScripts(t *testing.T) {
-	requireKeenetic(t)
-	conf := rt.MustRun(t, "tar -xzOf "+ipkOnDisk+" ./data.tar.gz | tar -xzO ."+pkgConf)
-	for _, want := range []struct{ script, name string }{
-		{"postinst", "RESTART_SERVICE_ON_INSTALL"},
-		{"prerm", "STOP_SERVICE_ON_UNINSTALL"},
-	} {
-		if !strings.Contains(conf, want.name+"=true") {
-			t.Errorf("%s is not in the packaged conf: %s", want.name, conf)
-		}
-		if script := rt.MustRun(t, "cat "+opkgInfo+"/magitrickle."+want.script); !strings.Contains(script, "$"+want.name) {
-			t.Errorf("%s does not read %s: %s", want.script, want.name, script)
-		}
-	}
-}
-
-// postinst reads RESTART_SERVICE_ON_INSTALL from /opt/etc/config/magitrickle.conf.
-func TestPostinstRestartOnUpdate(t *testing.T) {
-	requireKeenetic(t)
-	reinstall := func() {
-		t.Helper()
-		out, err := rt.Run("opkg install --force-reinstall " + ipkOnDisk + " 2>&1")
-		if err != nil {
-			t.Fatalf("reinstall: %v\n%s", err, out)
-		}
-	}
-	t.Cleanup(func() {
-		rt.Run("echo RESTART_SERVICE_ON_INSTALL=false > " + pkgConf)
-		StopAll(t)
-	})
-
-	t.Run("false", func(t *testing.T) {
-		StopAll(t)
-		rt.MustRun(t, "echo RESTART_SERVICE_ON_INSTALL=false > "+pkgConf)
-		reinstall()
-		time.Sleep(3 * time.Second)
-		if running(t) {
-			t.Fatal("daemon was started although RESTART_SERVICE_ON_INSTALL=false")
-		}
-	})
-
-	t.Run("true", func(t *testing.T) {
-		StopAll(t)
-		rt.MustRun(t, "echo RESTART_SERVICE_ON_INSTALL=true > "+pkgConf)
-		reinstall()
-		WaitFor(t, 20*time.Second, "daemon started by postinst", func() bool { return running(t) })
-	})
-
-	t.Run("true restarts a running daemon", func(t *testing.T) {
-		before := strings.TrimSpace(rt.MustRun(t, "pidof magitrickled"))
-		reinstall()
-		WaitFor(t, 20*time.Second, "daemon restarted by postinst", func() bool {
-			out, err := rt.Run("pidof magitrickled")
-			return err == nil && strings.TrimSpace(out) != before
-		})
-	})
-
-	t.Run("missing config defaults to restart", func(t *testing.T) {
-		StopAll(t)
-		rt.MustRun(t, "rm -f "+pkgConf+" "+pkgConf+"-opkg")
-		reinstall()
-		WaitFor(t, 20*time.Second, "daemon started by postinst", func() bool { return running(t) })
-	})
-}
-
-func TestUserConfigSurvivesUpgrade(t *testing.T) {
-	requireKeenetic(t)
-	StopAll(t)
-	rt.MustRun(t, "echo RESTART_SERVICE_ON_INSTALL=false > "+pkgConf)
-	marker := DaemonConfig{LogLevel: "warn"}.YAML() + "# e2e-marker\n"
-	rt.MustPut(t, configPath, []byte(marker), 0o644)
-	rt.MustRun(t, "opkg install --force-reinstall "+ipkOnDisk+" 2>&1")
-	got := rt.MustRun(t, "cat "+configPath)
-	if !strings.Contains(got, "# e2e-marker") {
-		t.Errorf("config.yaml was overwritten by upgrade:\n%s", got)
-	}
-	if conf := rt.MustRun(t, "cat "+pkgConf); !strings.Contains(conf, "RESTART_SERVICE_ON_INSTALL=false") {
-		t.Errorf("package conf was overwritten by upgrade: %s", conf)
 	}
 }

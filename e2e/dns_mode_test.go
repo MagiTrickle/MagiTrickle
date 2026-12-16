@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Mode auto picks NFQUEUE where the emulated router has it enabled and falls back to the DNS proxy otherwise (the default setup).
+// Mode auto picks NFQUEUE where the kernel has it and falls back to the DNS proxy otherwise.
 func TestDNSModeAuto(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{Mode: "auto"})
 	nat, mangle := rt.MustRun(t, "iptables -t nat -S"), rt.MustRun(t, "iptables -t mangle -S")

@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +13,7 @@ import (
 
 // Environment variables:
 //
-//	E2E_REUSE=1   use an already running emulator (see emulator.sh start) instead of booting one
+//	E2E_REUSE=1   use an already running emulator (see emulator-openwrt.sh start) instead of booting one
 //	E2E_KEEP=1    leave the emulator running after the tests
 //	E2E_IPK=path  install this package instead of building one
 //	E2E_SKIP_INSTALL=1  keep the package already installed on the router
@@ -24,24 +23,22 @@ const (
 	subscribePort = "8099"
 )
 
-// Facts about the emulated board the tests depend on (see detectBoard).
 var (
-	// wan is the kernel name of the WAN interface (eth3 on KN-1012), wanRCI its Keenetic name (GigabitEthernet1).
-	wan, wanRCI string
-	// nfqueueSupported: the kernel has NFQUEUE (disabled in the default emulator configuration), so mode auto picks it.
+	// wan is the kernel name of the WAN interface.
+	wan string
+	// nfqueueSupported: the kernel has NFQUEUE, so mode auto picks it.
 	nfqueueSupported bool
 )
 
 // slirpWANAddr is the address QEMU's user-mode network gives the WAN.
 const slirpWANAddr = "10.0.2.15"
 
-// detectBoard finds the WAN by the address slirp hands out, both in the kernel and in ndm. The WAN gets it by DHCP,
-// so this waits for it.
+// detectBoard finds the WAN by the address slirp hands out. The WAN gets it by DHCP, so this waits for it.
 func detectBoard() error {
 	deadline := time.Now().Add(90 * time.Second)
-	for wan == "" || (isKeenetic && wanRCI == "") {
+	for wan == "" {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("no interface with %s: kernel %q, ndm %q", slirpWANAddr, wan, wanRCI)
+			return fmt.Errorf("no interface with %s", slirpWANAddr)
 		}
 		if out, err := rt.Run("ip -o -4 addr show"); err == nil {
 			for _, line := range strings.Split(out, "\n") {
@@ -51,41 +48,20 @@ func detectBoard() error {
 				}
 			}
 		}
-		if data, err := rci.Do("GET", "/rci/show/interface", nil); isKeenetic && err == nil {
-			var ifaces map[string]struct {
-				Address string `json:"address"`
-			}
-			if json.Unmarshal(data, &ifaces) == nil {
-				for name, i := range ifaces {
-					if i.Address == slirpWANAddr {
-						wanRCI = name
-					}
-				}
-			}
-		}
-		if wan == "" || (isKeenetic && wanRCI == "") {
+		if wan == "" {
 			time.Sleep(2 * time.Second)
 		}
 	}
-	if isKeenetic {
-		targets, err := rt.Run("cat /proc/net/ip_tables_targets")
-		if err != nil {
-			return err
-		}
-		nfqueueSupported = strings.Contains(targets, "NFQUEUE")
-	} else {
-		// iptables-nft does not load ip_tables, so ask the tool itself.
-		_, err := rt.Run("iptables -t mangle -N MT_E2E_PROBE && iptables -t mangle -A MT_E2E_PROBE -j NFQUEUE --queue-num 1 --queue-bypass; " +
-			"r=$?; iptables -t mangle -F MT_E2E_PROBE; iptables -t mangle -X MT_E2E_PROBE; exit $r")
-		nfqueueSupported = err == nil
-	}
-	fmt.Fprintf(os.Stderr, "board: WAN %s (%s), NFQUEUE %v\n", wan, wanRCI, nfqueueSupported)
+	// iptables-nft does not load ip_tables, so ask the tool itself.
+	_, err := rt.Run("iptables -t mangle -N MT_E2E_PROBE && iptables -t mangle -A MT_E2E_PROBE -j NFQUEUE --queue-num 1 --queue-bypass; " +
+		"r=$?; iptables -t mangle -F MT_E2E_PROBE; iptables -t mangle -X MT_E2E_PROBE; exit $r")
+	nfqueueSupported = err == nil
+	fmt.Fprintf(os.Stderr, "board: WAN %s, NFQUEUE %v\n", wan, nfqueueSupported)
 	return nil
 }
 
 var (
 	rt  *Router
-	rci *RCI
 	api *API
 
 	repoRoot string
@@ -116,12 +92,12 @@ func run(m *testing.M) int {
 	}
 
 	if os.Getenv("E2E_REUSE") == "" {
-		if out, err := exec.Command(filepath.Join(wd, pick("emulator.sh", "emulator-openwrt.sh")), "start").CombinedOutput(); err != nil {
+		if out, err := exec.Command(filepath.Join(wd, "emulator-openwrt.sh"), "start").CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "emulator start: %v\n%s", err, out)
 			return 1
 		}
 		if os.Getenv("E2E_KEEP") == "" {
-			defer exec.Command(filepath.Join(wd, pick("emulator.sh", "emulator-openwrt.sh")), "stop").Run()
+			defer exec.Command(filepath.Join(wd, "emulator-openwrt.sh"), "stop").Run()
 		}
 	}
 
@@ -130,7 +106,6 @@ func run(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "ssh:", err)
 		return 1
 	}
-	rci = newRCI() // only used on Keenetic
 	api = newAPI()
 
 	if err := provision(ipk, helper); err != nil {
@@ -177,7 +152,7 @@ func fetchCoverage(dir string) {
 
 // StopAllQuiet stops the daemon with SIGTERM so that it flushes its coverage counters.
 func StopAllQuiet() {
-	rt.Run("for p in $(ps | grep '[S]99magitrickle' | awk '{print $1}'); do kill $p; done; killall magitrickled; sleep 3")
+	rt.Run("killall magitrickled; sleep 3")
 }
 
 func dialWithRetry(addr string, d time.Duration) (*Router, error) {
@@ -196,20 +171,14 @@ func dialWithRetry(addr string, d time.Duration) (*Router, error) {
 
 func buildPackage() (string, error) {
 	const version = "0.0.0-e2e"
-	args := []string{"build", "package", "PKG_VERSION=" + version}
-	if isOpenWrt {
-		// package would also make an .apk, which refuses this version.
-		args = []string{"build", "package_ipk", "PKG_VERSION=" + version, "PLATFORM=openwrt", "TARGET=x86_64", "GOOS=linux", "GOARCH=amd64"}
-	} else {
-		args = append(args, "PLATFORM=entware", "TARGET=aarch64-3.10_kn", "GOOS=linux", "GOARCH=arm64")
-	}
-	cmd := exec.Command("make", args...)
+	// package would also make an .apk, which refuses this version.
+	cmd := exec.Command("make", "build", "package_ipk", "PKG_VERSION="+version, "PLATFORM=openwrt", "TARGET=x86_64", "GOOS=linux", "GOARCH=amd64")
 	cmd.Dir = repoRoot
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
-	matches, _ := filepath.Glob(filepath.Join(repoRoot, ".build", "magitrickle_"+version+"-*_"+pick("entware_aarch64-3.10_kn", "openwrt_x86_64")+".ipk"))
+	matches, _ := filepath.Glob(filepath.Join(repoRoot, ".build", "magitrickle_"+version+"-*_openwrt_x86_64.ipk"))
 	if len(matches) == 0 {
 		return "", fmt.Errorf("package not found after make")
 	}
@@ -219,7 +188,7 @@ func buildPackage() (string, error) {
 func buildHelper() (string, error) {
 	out := filepath.Join(os.TempDir(), "magitrickle-e2e-helper")
 	cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", out, "./helper")
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+pick("arm64", "amd64"), "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("%v\n%s", err, b)
 	}
@@ -232,21 +201,13 @@ func provision(ipkPath, helperPath string) error {
 	if err != nil {
 		return err
 	}
-	// Dev builds must not be started by postinst: tests start the daemon themselves to capture its output.
+	// The tests start the daemon themselves. fw4 is stopped for good: it would drop the traffic of the test
+	// interfaces, which belong to no zone, and a hotplug event would start it again.
 	cmds := []string{
 		"mkdir -p /opt/tmp /opt/tmp/www",
 		"killall magitrickled helper 2>/dev/null; true",
-	}
-	if isKeenetic {
-		cmds = append(cmds,
-			"mkdir -p /opt/etc/config",
-			"echo RESTART_SERVICE_ON_INSTALL=false > /opt/etc/config/magitrickle.conf")
-	} else {
-		// The tests start the daemon themselves. fw4 is stopped for good: it would drop the traffic of the test
-		// interfaces, which belong to no zone, and a hotplug event would start it again.
-		cmds = append(cmds,
-			"/etc/init.d/magitrickle stop 2>/dev/null; /etc/init.d/magitrickle disable 2>/dev/null; true",
-			"/etc/init.d/firewall disable; /etc/init.d/firewall stop; true")
+		"/etc/init.d/magitrickle stop 2>/dev/null; /etc/init.d/magitrickle disable 2>/dev/null; true",
+		"/etc/init.d/firewall disable; /etc/init.d/firewall stop; true",
 	}
 	for _, c := range cmds {
 		if out, err := rt.Run(c); err != nil {
@@ -292,24 +253,21 @@ func provision(ipkPath, helperPath string) error {
 			return fmt.Errorf("helper exited: %s", p.Log.String())
 		}
 	}
-	return waitNDMSettled(60 * time.Second)
+	return waitSettled(60 * time.Second)
 }
 
-// settleNDMAfter makes the test wait, when it is over and everything it started has been torn down, until ndm
-// has finished reacting to what the test did to the interfaces. Otherwise the next test starts its daemon while
-// ndm is still rewriting netfilter rules, and its iptables-restore loses the race. Call it first in the test:
-// cleanups run in reverse order, so this one runs last.
-func settleNDMAfter(t *testing.T) {
+// settleAfter makes the test wait, when it is over and everything it started has been torn down, until the router
+// stops reacting to what the test did to the interfaces. Call it first in the test: cleanups run in reverse order.
+func settleAfter(t *testing.T) {
 	t.Cleanup(func() {
-		if err := waitNDMSettled(60 * time.Second); err != nil {
+		if err := waitSettled(60 * time.Second); err != nil {
 			t.Logf("%v", err)
 		}
 	})
 }
 
-// waitNDMSettled waits until ndm stops rewriting netfilter rules and interface addresses after boot. A test that
-// starts the daemon in the middle of that races with ndm's own iptables-restore and fails spuriously.
-func waitNDMSettled(timeout time.Duration) error {
+// waitSettled waits until netfilter rules and interface addresses stop changing.
+func waitSettled(timeout time.Duration) error {
 	const snapshot = `(iptables-save; ip6tables-save; ip -o addr | awk '{print $2, $3, $4}') 2>&1 | grep -v '^#' | sed 's/\[[0-9:]*\]//' | md5sum`
 	deadline := time.Now().Add(timeout)
 	last, stable := "", 0
@@ -324,7 +282,7 @@ func waitNDMSettled(timeout time.Duration) error {
 		}
 		time.Sleep(time.Second)
 	}
-	return fmt.Errorf("ndm did not settle within %v", timeout)
+	return fmt.Errorf("router did not settle within %v", timeout)
 }
 
 // DaemonConfig is rendered into config.yaml. Zero values pick test-friendly defaults.
@@ -540,12 +498,7 @@ func (d *Daemon) CountLog(pattern string) int {
 // StopAll stops any running daemon (including ones started by init.d).
 func StopAll(t testing.TB) {
 	t.Helper()
-	// The init script's boot-time loop (uptime < 300s) would respawn the daemon behind our back.
-	if isKeenetic {
-		rt.Run("for p in $(ps | grep '[S]99magitrickle' | awk '{print $1}'); do kill $p; done")
-	} else {
-		rt.Run("/etc/init.d/magitrickle stop >/dev/null 2>&1") // procd would respawn the daemon
-	}
+	rt.Run("/etc/init.d/magitrickle stop >/dev/null 2>&1") // procd would respawn the daemon
 	if _, err := rt.Run("killall magitrickled 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pidof magitrickled >/dev/null || exit 0; sleep 1; done; killall -9 magitrickled"); err != nil {
 		t.Logf("stopAll: %v", err)
 	}

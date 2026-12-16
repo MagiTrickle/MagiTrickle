@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// Hosts behind the router. The router kernel has no network namespaces, so a host on the far end of a veth pair is
-// modelled with raw frames: the kernel would route anything sent through ordinary sockets to itself.
+// Hosts behind the router. A host on the far end of a veth pair is modelled with raw frames, without network namespaces: the kernel would route anything sent through ordinary sockets to itself.
 
 const (
 	ethPAll  = 0x0003

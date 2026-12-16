@@ -70,7 +70,7 @@ func jumps(lines []string, parent, chain string) int {
 }
 
 func TestNetfilterLayout(t *testing.T) {
-	newVPN(t, "Wireguard5", "E2E VPN")
+	newVPN(t, "nwg5")
 	StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "layout", Interface: "nwg5", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
@@ -145,7 +145,7 @@ func TestDNSRemapRules(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, strings.Join(s.nat4, "\n"))
 		}
 	}
-	// The redirect must be the first rule of nat PREROUTING so ndm's own DNS redirects cannot pre-empt it.
+	// The redirect must be the first rule of nat PREROUTING so other DNS redirects cannot pre-empt it.
 	first := rt.MustRun(t, "iptables -t nat -S PREROUTING | sed -n 2p")
 	if strings.TrimSpace(first) != "-A PREROUTING -j MT_DNSOR" {
 		t.Errorf("first PREROUTING rule: %q", first)
@@ -276,10 +276,6 @@ func TestGracefulShutdownCleansUp(t *testing.T) {
 		if _, err := rt.Run("test -e " + f); err == nil {
 			t.Errorf("%s left after SIGTERM", f)
 		}
-	}
-	// ndm's own tables must be intact.
-	if isKeenetic && !containsLine(strings.Split(iptSave(t, "nat", false), "\n"), "_NDM_DNAT") {
-		t.Errorf("ndm chains disappeared from nat")
 	}
 }
 
@@ -418,12 +414,15 @@ func TestRestartRemovesStaleIPTablesEntries(t *testing.T) {
 	if !ipsetExists(t, "other_keep") {
 		t.Error("the sweep destroyed a set that is not ours")
 	}
-	// Only the daemon's own redirect remains, and ndm's chains are untouched.
+	// Only the daemon's own redirect remains.
 	s := snapshot(t)
 	if n := jumps(s.nat4, "PREROUTING", "MT_DNSOR"); n != 1 {
 		t.Errorf("DNSOR jumps = %d", n)
 	}
-	if isKeenetic && !strings.Contains(iptSave(t, "nat", false), "_NDM_DNAT") {
-		t.Error("ndm chains damaged by the sweep")
-	}
+}
+
+func jumpPresent(t testing.TB, tool, table, parent, chain string) bool {
+	t.Helper()
+	_, err := rt.Run(fmt.Sprintf("%s -t %s -C %s -j %s", tool, table, parent, chain))
+	return err == nil
 }

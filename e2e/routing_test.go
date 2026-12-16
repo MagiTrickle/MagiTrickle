@@ -18,7 +18,7 @@ func routeTable(t testing.TB, v6 bool, table int) string {
 }
 
 func TestRoutingTableForTunnel(t *testing.T) {
-	newVPN(t, "Wireguard5", "E2E VPN")
+	newVPN(t, "nwg5")
 	StartDaemon(t, DaemonConfig{})
 	api.CreateGroup(t, Group{Name: "vpn", Interface: "nwg5", Enable: ptr(true)})
 
@@ -56,7 +56,7 @@ func TestBlackholeGroup(t *testing.T) {
 }
 
 func TestGatewayRouteOnEthernetInterface(t *testing.T) {
-	// ndm may still be re-applying the WAN after an earlier link toggle.
+	// The WAN may still be coming back after an earlier link toggle.
 	var lastOut string
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -89,29 +89,29 @@ func TestRouteAppearsWhenInterfaceComesUp(t *testing.T) {
 		t.Fatal("route to a nonexistent interface")
 	}
 
-	newVPN(t, "Wireguard7", "Late VPN")
+	newVPN(t, "nwg7")
 	WaitFor(t, 20*time.Second, "route via nwg7", func() bool {
 		return strings.Contains(routeTable(t, false, firstTable), "default dev nwg7")
 	})
 }
 
 func TestRouteRestoredAfterInterfaceFlap(t *testing.T) {
-	settleNDMAfter(t)
-	newVPN(t, "Wireguard5", "E2E VPN")
+	settleAfter(t)
+	newVPN(t, "nwg5")
 	StartDaemon(t, DaemonConfig{})
 	api.CreateGroup(t, Group{Name: "flap", Interface: "nwg5", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "route", func() bool { return strings.Contains(routeTable(t, false, firstTable), "default dev nwg5") })
 
-	setInterface(t, "Wireguard5", false)
-	rt.Run(fmt.Sprintf("ip route flush table %d", firstTable)) // whatever the kernel/ndm did to the table
-	setInterface(t, "Wireguard5", true)
+	setInterface(t, "nwg5", false)
+	rt.Run(fmt.Sprintf("ip route flush table %d", firstTable)) // whatever the kernel did to the table
+	setInterface(t, "nwg5", true)
 	WaitFor(t, 20*time.Second, "route after link up", func() bool {
 		return strings.Contains(routeTable(t, false, firstTable), "default dev nwg5")
 	})
 }
 
 func TestAddressChangeIsHandled(t *testing.T) {
-	newVPN(t, "Wireguard5", "E2E VPN")
+	newVPN(t, "nwg5")
 	d := StartDaemon(t, DaemonConfig{})
 	api.CreateGroup(t, Group{Name: "addr", Interface: "nwg5", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "route", func() bool { return strings.Contains(routeTable(t, false, firstTable), "default dev nwg5") })
@@ -126,8 +126,8 @@ func TestAddressChangeIsHandled(t *testing.T) {
 	}
 }
 
-func TestInterfaceListShowsTunnelsWithKeeneticNames(t *testing.T) {
-	newVPN(t, "Wireguard5", "E2E VPN")
+func TestInterfaceListShowsTunnels(t *testing.T) {
+	newVPN(t, "nwg5")
 	StartDaemon(t, DaemonConfig{})
 
 	var res struct {
@@ -141,10 +141,7 @@ func TestInterfaceListShowsTunnelsWithKeeneticNames(t *testing.T) {
 	if _, ok := byID["blackhole"]; !ok || res.Interfaces[0].ID != "blackhole" {
 		t.Errorf("blackhole must come first: %+v", res.Interfaces)
 	}
-	if isKeenetic && byID["nwg5"] != "E2E VPN" {
-		t.Errorf("nwg5 alias = %q, want the Keenetic description; list: %+v", byID["nwg5"], res.Interfaces)
-	}
-	for _, hidden := range []string{wan, lanIface, "lo", "ra0", "ezcfg0"} {
+	for _, hidden := range []string{wan, lanIface, "lo"} {
 		if _, ok := byID[hidden]; ok {
 			t.Errorf("%s must not be offered as a routing target by default", hidden)
 		}
@@ -166,30 +163,6 @@ func TestInterfaceListShowAll(t *testing.T) {
 			t.Errorf("%s missing with showAllInterfaces", want)
 		}
 	}
-	// Keenetic descriptions for system interfaces come from RCI.
-	if !isKeenetic {
-		return
-	}
-	if byID["br0"] != "Home network" {
-		t.Errorf("br0 alias = %q, want 'Home network'", byID["br0"])
-	}
-	if byID[wan] != "Broadband connection" {
-		t.Errorf("%s alias = %q, want 'Broadband connection'", wan, byID[wan])
-	}
-}
-
-func TestInterfaceListWithoutRCI(t *testing.T) {
-	// The alias lookup is best effort: when RCI is unreachable the list is still served.
-	StartDaemon(t, DaemonConfig{ShowAll: true})
-	rt.MustRun(t, "iptables -I OUTPUT -p tcp --dport 79 -j DROP")
-	t.Cleanup(func() { rt.Run("iptables -D OUTPUT -p tcp --dport 79 -j DROP") })
-	var res struct {
-		Interfaces []struct{ ID, Name string }
-	}
-	api.OK(t, "GET", "/system/interfaces", nil, &res)
-	if len(res.Interfaces) < 2 {
-		t.Errorf("interfaces = %+v", res.Interfaces)
-	}
 }
 
 const gwDev = "mtgw0"
@@ -197,7 +170,7 @@ const gwDev = "mtgw0"
 // newGatewayInterface creates an Ethernet-like interface whose gateway is known from a route in the main table.
 func newGatewayInterface(t *testing.T) (addGateway func()) {
 	t.Helper()
-	settleNDMAfter(t)
+	settleAfter(t)
 	rt.MustRun(t, "ip link add "+gwDev+" type veth peer name mtgw1 && ip addr add 10.77.0.2/24 dev "+gwDev+
 		" && ip link set mtgw1 up && ip link set "+gwDev+" up")
 	t.Cleanup(func() { rt.Run("ip link del " + gwDev) })
