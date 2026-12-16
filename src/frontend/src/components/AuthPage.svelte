@@ -73,7 +73,6 @@
               enterkeyhint="next"
               required
               bind:value={login}
-              placeholder="..."
             />
           </div>
         </div>
@@ -90,7 +89,6 @@
               enterkeyhint="done"
               required
               bind:value={password}
-              placeholder="..."
             />
             <button
               type="button"

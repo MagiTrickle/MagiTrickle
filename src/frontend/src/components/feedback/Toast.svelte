@@ -3,9 +3,7 @@
   import { flip } from "svelte/animate";
   import { cubicInOut } from "svelte/easing";
 
-  import { t } from "../../data/locale.svelte";
-
-  import { CircleCheck, CircleInfo, CircleX, X } from "../ui/icons";
+  import { CircleCheck, CircleInfo, CircleX } from "../ui/icons";
 
   type ToastType = "info" | "success" | "error" | "warning";
   type ToastItem = {
@@ -176,14 +174,6 @@
         <div class="content">
           {toast.content}
         </div>
-        <button
-          type="button"
-          class="close"
-          aria-label={t("Close")}
-          onclick={() => removeToast(toast.id)}
-        >
-          <X size={16} />
-        </button>
       </div>
     </div>
   {/each}
@@ -236,31 +226,5 @@
     position: relative;
     top: 2px;
     margin-right: 0.3rem;
-  }
-
-  .close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 24px;
-    min-height: 24px;
-    margin-left: 0.5rem;
-    padding: 0;
-    border: 0;
-    border-radius: 0.35rem;
-    background: transparent;
-    color: var(--text-2);
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .close:hover {
-    color: var(--text);
-    background: var(--bg-light-extra);
-  }
-
-  .close:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
   }
 </style>
