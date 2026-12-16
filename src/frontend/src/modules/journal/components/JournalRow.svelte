@@ -186,6 +186,14 @@
 <style>
   .entry {
     border-bottom: 1px solid var(--border-light);
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 2.7rem;
+  }
+
+  @supports not (content-visibility: auto) {
+    .entry {
+      contain: layout style paint;
+    }
   }
 
   .entry.expanded {

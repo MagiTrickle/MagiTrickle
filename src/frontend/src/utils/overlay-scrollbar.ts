@@ -200,8 +200,17 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
   resizeObserver.observe(document.documentElement);
 
   if (options.targetSelector) {
-    const mutationObserver = new MutationObserver(scheduleSync);
-    mutationObserver.observe(document.body, { childList: true, subtree: true });
+    // Only resync target on tab activation; ResizeObserver already tracks mount and height changes.
+    const mutationObserver = new MutationObserver((records) => {
+      if (records.some((record) => (record.target as Element).hasAttribute?.("data-tabs-content"))) {
+        scheduleSync();
+      }
+    });
+    mutationObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: ["data-state"],
+      subtree: true,
+    });
   }
 
   thumb.addEventListener("pointerdown", (event) => {
