@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
 	"magitrickle/models"
@@ -111,7 +110,7 @@ type fakeAnswer struct {
 func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, canModify bool) (reply dns.Msg, changed bool) {
 	cfg := a.cfg()
 	extraTTL := uint32(cfg.Netfilter.IPSet.AdditionalTTL.Seconds())
-	name := strings.ToLower(trimFQDN(msg.Question[0].Name))
+	name := normalizeDomain(msg.Question[0].Name)
 	names := []string{name}
 	var answers []*fakeAnswer
 	byRR := make(map[dns.RR]*fakeAnswer)
@@ -119,10 +118,10 @@ func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, can
 		if rr == nil {
 			continue
 		}
-		owner := strings.ToLower(trimFQDN(rr.Header().Name))
+		owner := normalizeDomain(rr.Header().Name)
 		names = appendName(names, owner)
 		if cname, ok := rr.(*dns.CNAME); ok {
-			target := strings.ToLower(trimFQDN(cname.Target))
+			target := normalizeDomain(cname.Target)
 			names = appendName(names, target)
 			a.recordsCache.AddAlias(owner, target, cname.Hdr.Ttl+extraTTL)
 		}

@@ -25,7 +25,7 @@ func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, dr
 		return
 	}
 
-	name := trimFQDN(question.Name)
+	name := normalizeDomain(question.Name)
 	names := []string{name}
 	answers := make([]dnsJournal.Answer, 0, len(msg.Answer))
 	for _, rr := range msg.Answer {
@@ -34,7 +34,7 @@ func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, dr
 		}
 		header := rr.Header()
 		answer := dnsJournal.Answer{
-			Name: trimFQDN(header.Name),
+			Name: normalizeDomain(header.Name),
 			Type: dns.TypeToString[header.Rrtype],
 			TTL:  header.Ttl,
 		}
@@ -44,7 +44,7 @@ func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, dr
 		case *dns.AAAA:
 			answer.Value = v.AAAA.String()
 		case *dns.CNAME:
-			answer.Value = trimFQDN(v.Target)
+			answer.Value = normalizeDomain(v.Target)
 			names = appendName(names, answer.Value)
 		default:
 			answer.Value = strings.TrimPrefix(rr.String(), header.String())

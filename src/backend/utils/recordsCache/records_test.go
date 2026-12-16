@@ -337,3 +337,21 @@ func TestGetAddressesResultIsNotChangedByLaterUpdates(t *testing.T) {
 	}
 	<-done
 }
+
+func TestCaseInsensitiveDomains(t *testing.T) {
+	r := New()
+	r.AddAddress("Cdn.Example.COM", []byte{1, 2, 3, 4}, 60)
+	r.AddAlias("Ya.Ru", "cdn.example.com", 60)
+	r.AddAlias("YA.ru", "ya.ru", 60) // self-alias in different case must be ignored
+
+	if got := r.GetAddresses("ya.ru"); len(got) != 1 || !bytes.Equal(got[0].Address, []byte{1, 2, 3, 4}) {
+		t.Fatalf("GetAddresses(ya.ru) = %v, want 1.2.3.4", got)
+	}
+	aliases := r.GetAliases("CDN.EXAMPLE.COM")
+	if !slices.Contains(aliases, "cdn.example.com") || !slices.Contains(aliases, "ya.ru") {
+		t.Fatalf("GetAliases(CDN.EXAMPLE.COM) = %v, want cdn.example.com and ya.ru", aliases)
+	}
+	if len(r.ListKnownDomains()) != 2 {
+		t.Fatalf("ListKnownDomains() = %v, want 2 canonical domains", r.ListKnownDomains())
+	}
+}

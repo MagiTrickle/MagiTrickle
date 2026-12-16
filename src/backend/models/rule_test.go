@@ -15,6 +15,7 @@ func TestRule_IsMatch_Domain(t *testing.T) {
 		want   bool
 	}{
 		{"example.com", true},
+		{"Example.COM", true},
 		{"noexample.com", false},
 		{"sub.example.com", false},
 		{"example.com.ru", false},
@@ -40,7 +41,9 @@ func TestRule_IsMatch_Namespace(t *testing.T) {
 		want   bool
 	}{
 		{"example.com", true},
+		{"Example.COM", true},
 		{"sub.example.com", true},
+		{"Sub.EXAMPLE.Com", true},
 		{"deep.sub.example.com", true},
 		{"noexample.com", false},
 		{"notexample.com", false},
@@ -114,6 +117,8 @@ func TestRule_IsMatch_Wildcard(t *testing.T) {
 		// '?' — ровно один символ.
 		{"api?.x.com", "api.x.com", false},
 		{"api?.x.com", "api1.x.com", true},
+		{"API?.X.com", "api1.x.COM", true},
+		{"*.Example.COM", "Sub.example.com", true},
 		{"a?b", "ab", false},
 	}
 
@@ -170,6 +175,24 @@ func TestRule_IsMatch_RegEx_Invalid(t *testing.T) {
 	// Проверяем что Compile возвращает ошибку
 	if err := rule.Compile(); err == nil {
 		t.Error("Compile() should return error for invalid regex")
+	}
+}
+
+func TestRule_IsMatch_CaseInsensitiveRule(t *testing.T) {
+	tests := []struct {
+		ruleType, rule, domain string
+	}{
+		{RuleTypeDomain, "Ya.Ru", "ya.ru"},
+		{RuleTypeNamespace, "Ya.Ru", "mail.ya.ru"},
+		{RuleTypeWildcard, "*.Ya.Ru", "mail.ya.ru"},
+		{RuleTypeWildcard, "Api?.Ya.Ru", "api1.ya.ru"},
+		{RuleTypeRegEx, `^Ya\.Ru$`, "ya.ru"},
+	}
+	for _, tt := range tests {
+		rule := &Rule{Type: tt.ruleType, Rule: tt.rule}
+		if !rule.IsMatch(tt.domain) {
+			t.Errorf("Rule{Type: %q, Rule: %q}.IsMatch(%q) = false, want true", tt.ruleType, tt.rule, tt.domain)
+		}
 	}
 }
 
