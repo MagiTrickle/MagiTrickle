@@ -88,6 +88,40 @@ func TestNFQueueCapturesInterfacesOutsideLink(t *testing.T) {
 	waitMembers(t, ipsetName(g.ID, false), "203.0.113.135")
 }
 
+// Queries to port 53 redirected to a resolver on another port: its answers reach mangle POSTROUTING with that source
+// port. Only this resolver knows the zone, so an answer proves the redirect worked.
+func TestNFQueueAnswersOfRedirectedQueries(t *testing.T) {
+	requireNFQueue(t)
+	const port = "41100"
+	p, err := rt.Spawn("helper-dns-redirect", "/opt/tmp/helper dns :"+port+" /opt/tmp/zone.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Stop(5 * time.Second) })
+	for _, proto := range []string{"udp", "tcp"} {
+		rule := " PREROUTING -i " + lanIface + " -p " + proto + " --dport 53 -j REDIRECT --to-ports " + port
+		rt.MustRun(t, "iptables -t nat -I"+rule)
+		t.Cleanup(func() { rt.Run("iptables -t nat -D" + rule) })
+	}
+
+	for i, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) {
+			d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
+			name := "nfq-redirect-" + network + ".test"
+			addr := []string{"203.0.113.140", "203.0.113.141"}[i]
+			g := api.CreateGroup(t, Group{Name: "redirect", Interface: wan, Enable: ptr(true),
+				Rules: &[]Rule{{Name: "r", Type: "domain", Rule: name, Enable: true}}})
+			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: addr})
+
+			if got := queryNet(t, network, name, "A"); len(got) != 1 || got[0] != addr {
+				t.Fatalf("answer: %v", got)
+			}
+			waitMembers(t, ipsetName(g.ID, false), addr)
+			d.WaitLog(`requested record.*name=`+regexp.QuoteMeta(name)+`.*network=`+network, 5*time.Second)
+		})
+	}
+}
+
 // UDP answers are rewritten on the way: AAAA records are dropped (and not routed). PTR answers
 // pass as they are: the fake NXDOMAIN is for the proxy only.
 func TestNFQueueRewritesAnswers(t *testing.T) {

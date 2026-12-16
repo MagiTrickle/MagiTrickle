@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/rs/zerolog/log"
+
 	"magitrickle/utils/iptables"
 )
 
@@ -30,23 +32,40 @@ func (nh *Helper) DNSQueue(name string, queueNum uint16) *DNSQueue {
 	}
 }
 
-func (r *DNSQueue) rules() [][]string {
+// rules возвращает правила цепочки. С byOrigPort добавляются правила по порту исходного запроса (conntrack): в mangle
+// POSTROUTING порт ответа ещё не возвращён из REDIRECT, и ответы на запросы, перенаправленные прошивкой (например,
+// политики Keenetic: 53 -> 41100), идут не с порта 53. Модуля conntrack может не быть, поэтому они необязательны.
+func (r *DNSQueue) rules(byOrigPort bool) [][]string {
+	queue := []string{"-j", "NFQUEUE", "--queue-num", strconv.Itoa(int(r.queueNum)), "--queue-bypass"}
 	var rules [][]string
 	for _, proto := range []string{"udp", "tcp"} {
-		rules = append(rules, []string{
-			"!", "-o", "lo", "-p", proto, "--sport", "53",
-			"-j", "NFQUEUE", "--queue-num", strconv.Itoa(int(r.queueNum)), "--queue-bypass",
-		})
+		rules = append(rules, append([]string{"!", "-o", "lo", "-p", proto, "--sport", "53"}, queue...))
+	}
+	if byOrigPort {
+		for _, proto := range []string{"udp", "tcp"} {
+			rules = append(rules, append([]string{
+				"!", "-o", "lo", "-p", proto, "-m", "conntrack", "--ctdir", "REPLY", "--ctorigdstport", "53",
+			}, queue...))
+		}
 	}
 	return rules
 }
 
 func (r *DNSQueue) insertIPTablesRules(ipt *iptables.IPTables) error {
-	if err := ipt.SetChain("mangle", r.chainName, r.rules()); err != nil {
+	if err := ipt.SetChain("mangle", r.chainName, r.rules(true)); err != nil {
 		return fmt.Errorf("failed to create chain: %w", err)
 	}
 	if err := ipt.Append("mangle", "POSTROUTING", "-j", r.chainName); err != nil {
 		return fmt.Errorf("failed to link chain: %w", err)
+	}
+	err := ipt.Commit()
+	if err == nil {
+		return nil
+	}
+	// Скорее всего, ядро без conntrack: остаются только правила по порту ответа.
+	log.Warn().Err(err).Msg("NFQUEUE rules by original port failed, retrying without them")
+	if err := ipt.SetChain("mangle", r.chainName, r.rules(false)); err != nil {
+		return fmt.Errorf("failed to create chain: %w", err)
 	}
 	if err := ipt.Commit(); err != nil {
 		return fmt.Errorf("failed to commit iptables rules: %w", err)

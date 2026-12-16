@@ -41,7 +41,7 @@ NFQUEUE interception has its own tests:
   start without kernel support;
 - `nfqueue_test.go` (skipped where the kernel has no NFQUEUE) — answers of the router's port 53 to the LAN, over UDP
   and TCP, from dnsmasq and from a helper that takes port 53 over; answers on an interface left out of `link` (the
-  queue takes every interface but `lo`); AAAA dropping and untouched
+  queue takes every interface but `lo`); answers to queries redirected to another port; AAAA dropping and untouched
   PTR; DNS surviving `kill -9`.
 
 ## Subscriptions fetched through an interface
