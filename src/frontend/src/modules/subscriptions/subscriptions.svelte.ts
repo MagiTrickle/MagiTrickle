@@ -542,30 +542,15 @@ export class SubscriptionsStore {
     }
   }
 
-  async deleteSubscription(index: number, confirmed = false) {
-    if (!confirmed && !confirm(t("Delete this subscription?"))) return;
-
+  deleteSubscription = (index: number) => {
     const removed = this.data[index];
     if (!removed) return;
 
-    overlay.show(t("deleting subscription..."));
-    try {
-      await fetcher.delete(`/subscriptions/${removed.id}`);
-      const currentIndex = this.data.findIndex((item) => item.id === removed.id);
-      if (currentIndex >= 0) {
-        this.data.splice(currentIndex, 1);
-      }
-      this.tracker.acknowledgeDelete(this.data, removed.id);
-      delete this.open_state[removed.id];
-      this.removeForcedGroup(removed.id);
-      this.markDataRevision();
-      toast.success(t("Deleted"));
-    } catch (error) {
-      console.error(error);
-    } finally {
-      overlay.hide();
-    }
-  }
+    this.data.splice(index, 1);
+    delete this.open_state[removed.id];
+    this.removeForcedGroup(removed.id);
+    this.markDataRevision();
+  };
 
   async addSubscription(payload: AddSubscriptionPayload) {
     const nextSubscription: Subscription = {
@@ -580,7 +565,7 @@ export class SubscriptionsStore {
       interval: payload.interval,
     };
 
-    overlay.show(t("Adding..."));
+    overlay.show(t("adding subscription..."));
     try {
       await fetcher.post("/subscriptions", nextSubscription);
       this.data.unshift(nextSubscription);

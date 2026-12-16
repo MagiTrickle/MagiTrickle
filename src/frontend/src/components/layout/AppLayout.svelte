@@ -19,6 +19,17 @@
   let isRenderCompleteSubscriptions = $state(false);
   let isRenderComplete = $derived(isRenderCompleteGroups && isRenderCompleteSubscriptions);
 
+  const TAB_TITLES: Record<string, string> = {
+    groups: "Groups",
+    subscriptions: "Subscriptions",
+    journal: "Journal",
+  };
+
+  $effect(() => {
+    const label = TAB_TITLES[navigation.activeTab];
+    document.title = label ? `${t(label)} — MagiTrickle WebUI` : "MagiTrickle WebUI";
+  });
+
   const toggleMenu = () => (isMenuOpen = !isMenuOpen);
   const closeMenu = () => (isMenuOpen = false);
 

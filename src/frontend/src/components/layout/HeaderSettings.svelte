@@ -37,7 +37,7 @@
 
   <div class="info">
     <Tooltip value={t("About this app")}>
-      <Button small onclick={() => (infoIsOpen = true)}>
+      <Button type="button" small onclick={() => (infoIsOpen = true)}>
         <div class="info-content">
           <Info size={16} />
           {t("About")}
@@ -48,7 +48,7 @@
 
   <div class="locale">
     <Tooltip value={t("Change Locale")}>
-      <Button small onclick={rotateLocale}>
+      <Button type="button" small aria-label={t("Change Locale")} onclick={rotateLocale}>
         <div class="locale-content">
           <Locale size={16} />
           {flag(locale.current)}
@@ -60,7 +60,7 @@
   {#if authState.enabled}
     <div class="logout">
       <Tooltip value={t("Logout")}>
-        <Button small onclick={logout}>
+        <Button type="button" small aria-label={t("Logout")} onclick={logout}>
           <LogOut size={20} />
         </Button>
       </Tooltip>

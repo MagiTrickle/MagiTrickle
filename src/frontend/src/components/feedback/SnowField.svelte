@@ -348,20 +348,25 @@
     const motionMedia = window.matchMedia("(prefers-reduced-motion: reduce)");
     const updateMotion = () => {
       reducedMotion = motionMedia.matches;
-      motionFactor = reducedMotion ? 0.45 : 1;
-      resize();
+      motionFactor = reducedMotion ? 0 : 1;
+      if (reducedMotion) {
+        stop();
+        gl?.clear(gl.COLOR_BUFFER_BIT);
+      } else {
+        resize();
+        if (!document.hidden) start();
+      }
     };
-    updateMotion();
     motionMedia.addEventListener("change", updateMotion);
 
     const handleResize = () => {
       computeDeviceHints();
-      resize();
+      if (!reducedMotion) resize();
     };
     window.addEventListener("resize", handleResize);
 
     const handleVisibility = () => {
-      if (document.hidden) {
+      if (document.hidden || reducedMotion) {
         stop();
       } else {
         start();
@@ -369,8 +374,7 @@
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
-    resize();
-    start();
+    updateMotion();
 
     return () => {
       stop();

@@ -23,7 +23,7 @@
   :global {
     [data-scroll-area-root] {
       position: relative;
-      height: calc(100vh - 140px);
+      height: calc(100dvh - 140px);
       border-radius: 0.5rem;
     }
 
@@ -55,7 +55,7 @@
         border-radius: 0.5rem;
         width: 0.4rem;
         padding: 0.3rem;
-        transition: all 0.3 ease-in-out;
+        transition: opacity 0.3s ease-in-out;
       }
 
       &:hover {

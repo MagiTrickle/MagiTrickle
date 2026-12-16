@@ -321,7 +321,9 @@ app.get(`${API_BASE}/dns/journal`, (c) => {
         });
         last = entry.id;
       }
-      await new Promise<void>((resolve) => (wake = resolve));
+      const next = Promise.withResolvers<void>();
+      wake = next.resolve;
+      await next.promise;
     }
   });
 });

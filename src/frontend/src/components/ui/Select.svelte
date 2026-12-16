@@ -108,8 +108,9 @@
     background-color: var(--bg-dark);
     outline: 1px solid var(--bg-light-extra);
   }
-  :global([data-select-trigger]:focus) {
-    outline: none;
+  :global([data-select-trigger]:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
     background-color: var(--bg-light-extra);
   }
 

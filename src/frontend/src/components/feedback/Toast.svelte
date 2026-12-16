@@ -3,7 +3,9 @@
   import { flip } from "svelte/animate";
   import { cubicInOut } from "svelte/easing";
 
-  import { CircleCheck, CircleInfo, CircleX } from "../ui/icons";
+  import { t } from "../../data/locale.svelte";
+
+  import { CircleCheck, CircleInfo, CircleX, X } from "../ui/icons";
 
   type ToastType = "info" | "success" | "error" | "warning";
   type ToastItem = {
@@ -36,8 +38,20 @@
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
   }
 
+  function prefersReducedMotion() {
+    return (
+      typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
   function toastEnter(node: Element) {
     const opacity = Number(getComputedStyle(node).opacity);
+    if (prefersReducedMotion()) {
+      return {
+        duration: 120,
+        css: (t: number) => `opacity: ${Math.max(0, Math.min(1, t * opacity))};`,
+      };
+    }
     return {
       duration: 320,
       easing: backOut,
@@ -57,6 +71,12 @@
 
   function toastLeave(node: Element) {
     const opacity = Number(getComputedStyle(node).opacity);
+    if (prefersReducedMotion()) {
+      return {
+        duration: 120,
+        css: (t: number) => `opacity: ${Math.max(0, Math.min(1, t * opacity))};`,
+      };
+    }
     const isLast = (node as HTMLElement).dataset.last === "true";
     return {
       duration: isLast ? 420 : 220,
@@ -98,6 +118,10 @@
     timers.set(id, timer);
   }
 
+  function pauseToastRemoval(id: string) {
+    clearToastTimer(id);
+  }
+
   function onToastEvent(event: WindowEventMap["toast"]) {
     const nextToast: ToastItem = {
       id: createId(),
@@ -124,13 +148,21 @@
 
 <div class="stack" aria-live="polite">
   {#each toasts as toast, index (toast.id)}
-    <div class="toast-slot" animate:flip={{ duration: 240, easing: cubicInOut }}>
+    <div
+      class="toast-slot"
+      animate:flip={{ duration: prefersReducedMotion() ? 0 : 240, easing: cubicInOut }}
+    >
       <div
         class="toast"
+        role={toast.type === "error" ? "alert" : "status"}
         data-last={index === toasts.length - 1}
         style={`--toast-accent: ${toastAccent(toast.type)};`}
         in:toastEnter
         out:toastLeave
+        onpointerenter={() => pauseToastRemoval(toast.id)}
+        onpointerleave={() => scheduleToastRemoval(toast.id)}
+        onfocusin={() => pauseToastRemoval(toast.id)}
+        onfocusout={() => scheduleToastRemoval(toast.id)}
       >
         <div class="icon">
           {#if toast.type === "success"}
@@ -144,6 +176,14 @@
         <div class="content">
           {toast.content}
         </div>
+        <button
+          type="button"
+          class="close"
+          aria-label={t("Close")}
+          onclick={() => removeToast(toast.id)}
+        >
+          <X size={16} />
+        </button>
       </div>
     </div>
   {/each}
@@ -158,7 +198,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.6rem;
-    z-index: 15;
+    z-index: 20;
     align-items: center;
   }
 
@@ -181,7 +221,6 @@
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
     background: var(--bg-light);
     backdrop-filter: blur(6px);
-    will-change: transform, opacity, filter;
   }
 
   .content {
@@ -197,5 +236,31 @@
     position: relative;
     top: 2px;
     margin-right: 0.3rem;
+  }
+
+  .close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    margin-left: 0.5rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.35rem;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .close:hover {
+    color: var(--text);
+    background: var(--bg-light-extra);
+  }
+
+  .close:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>

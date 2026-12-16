@@ -21,6 +21,7 @@
   );
   let active = $derived(navigation.activeTab === "journal");
   let listRef = $state<HTMLElement>();
+  let topSentinel = $state<HTMLDivElement>();
   let addFor = $state<JournalEntry | null>(null);
 
   const filterOptions = $derived([
@@ -35,15 +36,23 @@
 
   // Hidden tabs keep their scroll position meaningless for this list.
   $effect(() => {
-    if (!active) store.setScrolledAway(false);
+    if (!active || !topSentinel) {
+      store.setScrolledAway(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        store.setScrolledAway(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+      },
+      { rootMargin: "40px 0px 0px 0px" },
+    );
+    observer.observe(topSentinel);
+    return () => observer.disconnect();
   });
 
   onDestroy(() => store.destroy());
-
-  function handleScroll() {
-    if (!active || !listRef) return;
-    store.setScrolledAway(listRef.getBoundingClientRect().top < -40);
-  }
 
   function showNew() {
     if (store.paused) {
@@ -68,25 +77,26 @@
   );
 </script>
 
-<svelte:window onscroll={handleScroll} />
 <svelte:document
   onvisibilitychange={() => (pageVisible = document.visibilityState === "visible")}
 />
 
 <div class="journal-page">
   <div class="controls">
-    <label class="search">
-      <Search size={20} />
-      <input
-        type="search"
-        data-page-search
-        placeholder={t("Domain, client, IP or group...")}
-        bind:value={store.search}
-        onkeydown={(event) => {
-          if (event.key === "Escape") store.search = "";
-        }}
-      />
-    </label>
+    <search class="search-landmark">
+      <label class="search">
+        <Search size={20} />
+        <input
+          type="search"
+          data-page-search
+          placeholder={t("Domain, client, IP or group...")}
+          bind:value={store.search}
+          onkeydown={(event) => {
+            if (event.key === "Escape") store.search = "";
+          }}
+        />
+      </label>
+    </search>
 
     <div class="filter">
       <Select
@@ -105,7 +115,12 @@
         </span>
       {/if}
       <Tooltip value={store.paused ? t("Resume") : t("Pause")}>
-        <Button onclick={() => store.togglePaused()} aria-pressed={store.paused}>
+        <Button
+          type="button"
+          onclick={() => store.togglePaused()}
+          aria-label={t("Pause")}
+          aria-pressed={store.paused}
+        >
           {#if store.paused}
             <Play size={22} />
           {:else}
@@ -114,7 +129,11 @@
         </Button>
       </Tooltip>
       <Tooltip value={t("Clear (only in this tab)")}>
-        <Button onclick={() => store.clear()}>
+        <Button
+          type="button"
+          onclick={() => store.clear()}
+          aria-label={t("Clear (only in this tab)")}
+        >
           <Clear size={22} />
         </Button>
       </Tooltip>
@@ -153,6 +172,7 @@
 
   {#if store.entries.length || store.pending.length}
     <div class="list" bind:this={listRef}>
+      <div class="top-sentinel" bind:this={topSentinel} aria-hidden="true"></div>
       {#if store.pending.length}
         <button type="button" class="pending" onclick={showNew}>
           {store.paused ? t("Resume") : t("Show new")} · +{store.pending.length}
@@ -189,6 +209,12 @@
     align-items: center;
     gap: 0.5rem;
     margin-bottom: 0.75rem;
+  }
+
+  .search-landmark {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
   }
 
   .search {
@@ -280,11 +306,21 @@
   }
 
   .list {
+    position: relative;
     border: 1px solid var(--bg-light-extra);
     border-radius: 0.5rem;
     background: var(--bg-dark);
     overflow: clip;
     scroll-margin-top: 1rem;
+  }
+
+  .top-sentinel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
   }
 
   .pending {
@@ -324,7 +360,7 @@
       flex-wrap: wrap;
     }
 
-    .search {
+    .search-landmark {
       flex-basis: 100%;
     }
 

@@ -6,11 +6,12 @@
 
   import { toast } from "../utils/events";
   import { fetcher } from "../utils/fetcher";
-  import { Info, Password, User } from "./ui/icons";
+  import { Eye, EyeOff, Info, Password, User } from "./ui/icons";
   import logoUrl from "../assets/logo.svg";
 
   let login = $state("");
   let password = $state("");
+  let showPassword = $state(false);
   let loading = $state(false);
   let error = $state(false);
   let infoIsOpen = $state(false);
@@ -63,7 +64,14 @@
             <span class="icon"><User size={18} /></span>
             <input
               id="login"
+              name="username"
               type="text"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
               bind:value={login}
               placeholder="..."
             />
@@ -75,10 +83,28 @@
             <span class="icon"><Password size={18} /></span>
             <input
               id="password"
-              type="password"
+              name="password"
+              type={showPassword ? "text" : "password"}
+              class="has-toggle"
+              autocomplete="current-password"
+              enterkeyhint="done"
+              required
               bind:value={password}
               placeholder="..."
             />
+            <button
+              type="button"
+              class="toggle-password"
+              aria-label={t("Show password")}
+              aria-pressed={showPassword}
+              onclick={() => (showPassword = !showPassword)}
+            >
+              {#if showPassword}
+                <EyeOff size={18} />
+              {:else}
+                <Eye size={18} />
+              {/if}
+            </button>
           </div>
         </div>
         <div class="actions">
@@ -87,8 +113,8 @@
           </div>
           <div class="button-container">
             <Button
+              type="submit"
               class={error ? "fail" : ""}
-              onclick={submit}
               {disabled}
               inactive={disabled}
               style="width: 100%"
@@ -101,7 +127,13 @@
     </div>
   </div>
 
-  <button class="info-btn" title="Info" aria-label="Info" onclick={() => (infoIsOpen = true)}>
+  <button
+    type="button"
+    class="info-btn"
+    title={t("Info")}
+    aria-label={t("Info")}
+    onclick={() => (infoIsOpen = true)}
+  >
     <Info size={24} />
   </button>
 </div>
@@ -114,8 +146,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 100vh;
-    width: 100vw;
+    min-height: 100dvh;
+    width: 100%;
     box-sizing: border-box;
     overflow: hidden;
     background: linear-gradient(155deg, #10131d 0%, #111827 52%, #0f1420 100%);
@@ -180,9 +212,9 @@
     background: var(--bg-light-extra);
   }
 
-  .info-btn:focus,
   .info-btn:focus-visible {
-    outline: none;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
     box-shadow: 0 0 10px 2px var(--bg-dark-extra);
   }
 
@@ -266,6 +298,35 @@
     transition: border-color 0.2s;
     width: 100%;
     box-sizing: border-box;
+  }
+
+  input.has-toggle {
+    padding-right: 2.5rem;
+  }
+
+  .toggle-password {
+    position: absolute;
+    right: 0.45rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2rem;
+    min-height: 2rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.35rem;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+
+  .toggle-password:hover {
+    color: var(--text);
+  }
+
+  .toggle-password:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   input::placeholder {

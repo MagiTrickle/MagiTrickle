@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "../../data/locale.svelte";
+
   import { Search } from "../ui/icons";
 
   type Props = {
@@ -32,7 +34,7 @@
   }
 </script>
 
-<div class={`page-search ${className}`}>
+<search class={`page-search ${className}`}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -50,13 +52,14 @@
         type="search"
         class="search-input"
         data-page-search
+        aria-label={placeholder || t("Search")}
         {placeholder}
         bind:value
         onkeydown={handleInputKeydown}
       />
     </div>
   </div>
-</div>
+</search>
 
 <style>
   .page-search {

@@ -1,21 +1,60 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { fly } from "svelte/transition";
+
+  import { t } from "../../data/locale.svelte";
 
   import { ToTop } from "../ui/icons";
 
-  let visible = $state(false);
+  let sentinelEl = $state<HTMLDivElement | null>(null);
+  let scrolled = $state(false);
+  let isDesktop = $state(false);
+  let visible = $derived(scrolled && isDesktop);
+
+  onMount(() => {
+    const media = window.matchMedia("(min-width: 669px)");
+    const updateMedia = () => (isDesktop = media.matches);
+    updateMedia();
+    media.addEventListener("change", updateMedia);
+
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[0];
+      if (entry) scrolled = !entry.isIntersecting;
+    });
+    if (sentinelEl) observer.observe(sentinelEl);
+
+    return () => {
+      media.removeEventListener("change", updateMedia);
+      observer.disconnect();
+    };
+  });
+
+  function scrollToTop() {
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+    window.scrollTo({ top: 0, behavior });
+  }
 </script>
 
-<!-- TODO: Move "is_desktop" to const -->
-<svelte:window onscroll={() => (visible = window.pageYOffset > 0 && window.innerWidth > 668)} />
+<div class="scroll-sentinel" bind:this={sentinelEl} aria-hidden="true"></div>
 
 {#if visible}
-  <button transition:fly onclick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>
+  <button type="button" aria-label={t("Scroll to top")} transition:fly onclick={scrollToTop}>
     <ToTop size={20} />
   </button>
 {/if}
 
 <style>
+  .scroll-sentinel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
+
   button {
     display: flex;
     align-items: center;

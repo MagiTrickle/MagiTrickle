@@ -1167,6 +1167,12 @@ export class GroupsStore {
 
   async #yieldToMain() {
     if (typeof window === "undefined") return;
+    const scheduler = (window as Window & { scheduler?: { yield?: () => Promise<void> } })
+      .scheduler;
+    if (typeof scheduler?.yield === "function") {
+      await scheduler.yield();
+      return;
+    }
     await new Promise<void>((resolve) => {
       window.setTimeout(resolve, 0);
     });

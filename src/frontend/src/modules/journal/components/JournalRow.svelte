@@ -3,7 +3,7 @@
 
   import Button from "../../../components/ui/Button.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
-  import { t } from "../../../data/locale.svelte";
+  import { locale, t } from "../../../data/locale.svelte";
   import { navigation } from "../../../data/navigation.svelte";
 
   import { Add, LayoutList, MoveDown, RSS } from "../../../components/ui/icons";
@@ -21,7 +21,7 @@
   let { entry, expanded, ontoggle, onadd }: Props = $props();
 
   let winner = $derived(entry.matches.at(-1));
-  let overridden = $derived(entry.matches.slice(0, -1).reverse());
+  let overridden = $derived(entry.matches.slice(0, -1).toReversed());
   let failed = $derived(entry.rcode !== "NOERROR");
 
   function colorOf(match: JournalMatch) {
@@ -71,22 +71,9 @@
 {/snippet}
 
 <div class="entry" class:expanded data-entry-id={entry.id}>
-  <div
-    class="row"
-    role="button"
-    tabindex="0"
-    aria-expanded={expanded}
-    onclick={ontoggle}
-    onkeydown={(event) => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        ontoggle();
-      }
-    }}
-  >
+  <div class="row">
     <span class="meta">
-      <span class="time">{formatTime(entry.time)}</span>
+      <span class="time">{formatTime(entry.time, locale.current)}</span>
       <span class="client" title={entry.client}>{clientHost(entry.client)}</span>
       <span class="type">{entry.type}</span>
     </span>
@@ -116,7 +103,15 @@
         </button>
       {/if}
     </span>
-    <span class="chevron" class:open={expanded} aria-hidden="true"><MoveDown size={16} /></span>
+    <button
+      type="button"
+      class="row-toggle"
+      aria-expanded={expanded}
+      aria-label={entry.name}
+      onclick={ontoggle}
+    >
+      <span class="chevron" class:open={expanded} aria-hidden="true"><MoveDown size={16} /></span>
+    </button>
   </div>
 
   {#if expanded}
@@ -155,7 +150,7 @@
             <span class="muted">{t("No group matched: the traffic goes the default route")}</span>
           {:else}
             <ul class="matches">
-              {#each [...entry.matches].reverse() as match, index}
+              {#each entry.matches.toReversed() as match, index}
                 <li class:overridden={index > 0}>
                   <span class="match-kind">
                     {#if match.kind === "group"}
@@ -198,6 +193,7 @@
   }
 
   .row {
+    position: relative;
     display: grid;
     grid-template-columns: 5.2rem 8.5rem 3.4rem minmax(0, 1fr) minmax(0, 12rem) 1.2rem;
     align-items: center;
@@ -205,12 +201,33 @@
     min-height: 2.4rem;
     padding: 0.15rem 0.6rem;
     cursor: pointer;
-    outline: none;
   }
 
-  .row:hover,
-  .row:focus-visible {
+  .row:hover {
     background: var(--bg-light);
+  }
+
+  .row-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    border-radius: 0.25rem;
+  }
+
+  .row-toggle::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  .row-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .time,
@@ -248,6 +265,8 @@
   }
 
   .result {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: flex-end;
@@ -427,7 +446,7 @@
     .result {
       grid-area: result;
     }
-    .chevron {
+    .row-toggle {
       grid-area: chevron;
     }
 

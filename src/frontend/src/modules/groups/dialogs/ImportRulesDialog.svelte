@@ -561,7 +561,7 @@
   @media (max-width: 600px) {
     :global([data-dialog-content]:has(.import-rules-body)) {
       max-width: calc(100vw - 2rem) !important;
-      max-height: calc(100vh - 2rem) !important;
+      max-height: calc(100dvh - 2rem) !important;
       padding: 0.75rem !important;
       margin: 0 !important;
       left: 50% !important;
@@ -570,7 +570,7 @@
     }
 
     .editor-container {
-      --editor-max-height: calc(100vh - 10rem);
+      --editor-max-height: calc(100dvh - 10rem);
     }
 
     textarea,
