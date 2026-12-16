@@ -206,7 +206,7 @@ func TestWebUIIsServed(t *testing.T) {
 }
 
 func TestUnixSocketAPI(t *testing.T) {
-	// The UNIX socket serves the same API; used by the Keenetic hook.
+	// The UNIX socket serves the same API.
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	out := rt.MustRun(t, `printf 'GET /api/v1/groups HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' | socat - UNIX-CONNECT:`+sockFile)
 	if !strings.HasPrefix(out, "HTTP/1.1 200") || !strings.Contains(out, `"groups"`) {

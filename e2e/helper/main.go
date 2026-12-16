@@ -1,15 +1,13 @@
 // Command helper runs on the router during E2E tests.
 //
 //	helper dns  <listen> <zone.json>   scripted upstream DNS server (zone is re-read on every query)
-//	helper http <listen> <dir> [dev]   static file server for subscription lists; with dev it is bound to
-//	                                   that interface and serves only clients bound to it as well
+//	helper http <listen> <dir>         static file server for subscription lists
 //	helper echo <dev>                  answers every UDP packet arriving on dev with "<dev><-<source address it sees>" (see peer.go)
 //	helper ask  <dev> <routerDev> <src> <dst>
 //	                                   sends a UDP packet to the router as host src behind dev and prints the answer
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,7 +15,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/miekg/dns"
 )
@@ -111,8 +108,8 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) < 4 || len(os.Args) > 5 {
-		fmt.Fprintln(os.Stderr, "usage: helper dns|http <listen> <zone.json|dir> [dev]")
+	if len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: helper dns|http <listen> <zone.json|dir>")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -135,23 +132,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "helper dns:", <-errc)
 		os.Exit(1)
 	case "http":
-		var lc net.ListenConfig
-		if len(os.Args) == 5 {
-			dev := os.Args[4]
-			lc.Control = func(_, _ string, c syscall.RawConn) error {
-				var err error
-				if cerr := c.Control(func(fd uintptr) {
-					err = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, dev)
-				}); cerr != nil {
-					return cerr
-				}
-				return err
-			}
-		}
-		ln, err := lc.Listen(context.Background(), "tcp", os.Args[2])
-		if err == nil {
-			err = http.Serve(ln, http.FileServer(http.Dir(os.Args[3])))
-		}
+		err := http.ListenAndServe(os.Args[2], http.FileServer(http.Dir(os.Args[3])))
 		fmt.Fprintln(os.Stderr, "helper http:", err)
 		os.Exit(1)
 	}

@@ -41,26 +41,26 @@ func TestLANClientDNSBypassesProxyWithoutRemap(t *testing.T) {
 	c := &dns.Client{Net: "udp", Timeout: 5 * time.Second}
 	m := new(dns.Msg)
 	m.SetQuestion("noremap.test.", dns.TypeA)
-	_, _, _ = c.Exchange(m, "127.0.0.1:8053") // answer comes from ndm (or times out); either way not from us
+	_, _, _ = c.Exchange(m, "127.0.0.1:8053") // answer comes from dnsmasq (or times out); either way not from us
 	time.Sleep(time.Second)
 	if d.CountLog(`requested record.*noremap\.test`) != 0 {
 		t.Error("the proxy saw a query although disableRemap53 is set")
 	}
 }
 
-// Stopping the daemon removes the redirect, so the LAN keeps resolving through ndm.
+// Stopping the daemon removes the redirect, so the LAN keeps resolving through dnsmasq.
 func TestLANClientDNSWorksAfterDaemonStops(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
 	WaitFor(t, 5*time.Second, "DNSOR", func() bool { return jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR") })
-	staticHost(t, "ndm-own.test", "203.0.113.122")
+	staticHost(t, "router-own.test", "203.0.113.122")
 	if err := d.Stop(15 * time.Second); err != nil {
 		t.Fatal(err)
 	}
-	r, err := exchange("tcp", "ndm-own.test", "A")
+	r, err := exchange("tcp", "router-own.test", "A")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(r.Answer) != 1 {
-		t.Errorf("ndm did not answer after the daemon stopped: %v", r.Answer)
+		t.Errorf("dnsmasq did not answer after the daemon stopped: %v", r.Answer)
 	}
 }

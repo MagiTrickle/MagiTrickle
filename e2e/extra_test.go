@@ -12,13 +12,9 @@ import (
 	"github.com/miekg/dns"
 )
 
-// The Entware passwd may carry any crypt(3) flavour; MagiTrickle verifies $1$, $5$ and $6$.
+// The system shadow file may carry any crypt(3) flavour; MagiTrickle verifies $1$, $5$ and $6$.
 func TestAuthWithShaCryptPasswords(t *testing.T) {
-	// The hashes are read from the shadow file where there is one (OpenWrt), otherwise from passwd.
-	passwd, entry := passwdFile, "%s:%s:1000:1000::/tmp:/bin/false"
-	if isOpenWrt {
-		passwd, entry = "/etc/shadow", "%s:%s:0:0:99999:7:::"
-	}
+	const passwd, entry = "/etc/shadow", "%s:%s:0:0:99999:7:::"
 	rt.MustRun(t, "cp "+passwd+" /opt/tmp/passwd.bak")
 	t.Cleanup(func() { rt.Run("cp /opt/tmp/passwd.bak " + passwd) })
 	// busybox cryptpw only does MD5, so the hashes are made on the host.

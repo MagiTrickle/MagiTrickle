@@ -53,7 +53,7 @@ cd src/backend
 go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g api/v1/router.go -d . -o ../../docs --outputTypes yaml
 ```
 
-**Every backend feature must come with E2E tests** in `e2e/` (Go, on the emulated Keenetic; see `e2e/README.md`), not only unit tests: they show the feature working on a real router (real kernel, iptables, ndm, the installed package). Add them in the same change and run them (`./emulator.sh start`, then `E2E_REUSE=1 go test -run <Name> -v .`) before calling the feature done. If a case cannot be reproduced on the emulator, say so in the test (`t.Skip` with the reason) and in `e2e/README.md`. Frontend changes get Playwright tests (`src/frontend/tests/e2e/`).
+**Every backend feature must come with E2E tests** in `e2e/` (Go, on an OpenWrt x86_64 VM; see `e2e/README.md`), not only unit tests: they show the feature working on a real router (real kernel, iptables, the installed package). Add them in the same change and run them (`./emulator-openwrt.sh start`, then `E2E_REUSE=1 go test -run <Name> -v .`) before calling the feature done. If a case cannot be reproduced on the emulator, say so in the test (`t.Skip` with the reason) and in `e2e/README.md`. Frontend changes get Playwright tests (`src/frontend/tests/e2e/`).
 
 ### Architecture
 
@@ -94,7 +94,7 @@ DNS answers are intercepted in one of two ways, chosen by `dnsProxy.mode` (`dns_
 
 - `nfqueue` — `utils/dnsNFQueue`: answers leaving port 53 (UDP and TCP) through any interface but `lo` (not only `link`: clients also sit in guest segments and behind VPN servers; `lo` carries the router's own lookups) are sent by `mangle POSTROUTING` (chain `MT_DNSQ`, appended at the end so ndm's own mangle rules still apply) to NFQUEUE `nfqueue.queueNum` (default 3553) with `--queue-bypass`, and the queue is fail-open, so DNS keeps working when the daemon is gone or slow. `dnsQueueHook` processes each answer before the client gets it; UDP answers can be rewritten (AAAA dropped; PTR passes as is, the fake PTR is for the proxy only), TCP answers are only observed. Covers the router's DNS server and external servers queried directly by clients
 - `proxy` — iptables `nat PREROUTING` redirects port 53 on the router's addresses → 3553 (`disableRemap53` turns it off), and `dnsMITMProxy` forwards queries to upstream (default `127.0.0.1:53`); `dnsRequestHook`/`dnsResponseHook` intercept them
-- `auto` (default) — `nfqueue` if the queue can be bound and the NFQUEUE target exists, otherwise `proxy`; always `proxy` with `disableRemap53`. On Keenetic, NFQUEUE is supported but may be disabled in the router's configuration (as in the default e2e emulator, which therefore runs on the proxy); `e2e/nfqueue_test.go` covers it where it is enabled (see `e2e/README.md`)
+- `auto` (default) — `nfqueue` if the queue can be bound and the NFQUEUE target exists, otherwise `proxy`; always `proxy` with `disableRemap53`. On Keenetic, NFQUEUE is supported but may be disabled in the router's configuration; `e2e/nfqueue_test.go` covers the mode on OpenWrt (see `e2e/README.md`)
 
 Then, in both modes:
 

@@ -12,7 +12,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Router is an SSH connection to the Entware shell (dropbear) of the emulated KN-1012.
+// Root account baked into the VM image by prepare-base-openwrt.sh.
+const (
+	sshUser = "root"
+	sshPass = "openwrt"
+)
+
+// Router is an SSH connection to the shell (dropbear) of the OpenWrt VM.
 type Router struct {
 	client *ssh.Client
 }

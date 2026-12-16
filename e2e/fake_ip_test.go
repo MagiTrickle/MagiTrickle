@@ -1,9 +1,7 @@
 package e2e
 
 import (
-	"fmt"
 	"net/netip"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,25 +27,7 @@ func isFake(addr string) bool {
 // only through a group) and behind the default path (mtdir, in the main routing table).
 func fakeIPNetwork(t *testing.T) {
 	t.Helper()
-	settleNDMAfter(t)
-	// ndm accepts everything that went through DNAT, which would hide missing rules of MagiTrickle. Its rule can only be
-	// deleted by number (the spec does not match).
-	const ndmAccept = "-A FORWARD -m conntrack --ctstate DNAT -j ACCEPT"
-	for _, bin := range []string{"iptables", "ip6tables"} {
-		find := bin + " -S FORWARD | grep -nx -- '" + ndmAccept + "' | cut -d: -f1"
-		out, _ := rt.Run(find)
-		line, err := strconv.Atoi(strings.TrimSpace(out))
-		if err != nil {
-			continue // not there
-		}
-		line-- // line 1 of -S is the policy
-		rt.MustRun(t, fmt.Sprintf("%s -D FORWARD %d", bin, line))
-		t.Cleanup(func() {
-			if out, _ := rt.Run(find); strings.TrimSpace(out) == "" {
-				rt.Run(fmt.Sprintf("%s -I FORWARD %d -m conntrack --ctstate DNAT -j ACCEPT", bin, line))
-			}
-		})
-	}
+	settleAfter(t)
 	t.Cleanup(func() {
 		rt.Run("iptables -D FORWARD -i mtlan0 -o mtdir0 -j ACCEPT; ip6tables -D FORWARD -i mtlan0 -o mtdir0 -j ACCEPT")
 		for _, dev := range []string{"mtlan0", "mtvpn0", "mtdir0"} {
@@ -66,7 +46,7 @@ func fakeIPNetwork(t *testing.T) {
 				" && for a in NET4.2 NET6:2 "+cdnAddr4+" "+cdnAddr6+"; do ip neigh replace $a lladdr $M dev DEV0 nud permanent; done"))
 	}
 	rt.MustRun(t, "ip route add "+cdnAddr4+"/32 dev mtdir0 && ip -6 route add "+cdnAddr6+"/128 dev mtdir0")
-	// ndm forwards only between its own interfaces. The VPN gets no such rule: letting it through is MagiTrickle's job.
+	// The VPN gets no such rule: letting it through is MagiTrickle's job.
 	rt.MustRun(t, "iptables -I FORWARD -i mtlan0 -o mtdir0 -j ACCEPT && ip6tables -I FORWARD -i mtlan0 -o mtdir0 -j ACCEPT")
 	for _, dev := range []string{"mtvpn1", "mtdir1"} {
 		p, err := rt.Spawn("helper-echo-"+dev, "/opt/tmp/helper echo "+dev)
@@ -90,8 +70,8 @@ func answerOf(server, addr string) string {
 }
 
 // askCDN sends packets of one connection from the client to addr and returns "<server><-<source it saw> <address the
-// answer came from>", one line per change. There are many packets because ndm's fastnat takes over a connection after
-// the first ones and leads the rest past iptables.
+// answer came from>", one line per change. There are many packets because the first ones of a connection may take another path
+// than the rest.
 func askCDN(addr string) string {
 	client := "198.18.1.2"
 	if strings.Contains(addr, ":") {
@@ -209,27 +189,6 @@ func TestFakeIPMaxAddresses(t *testing.T) {
 func fakeJumps(t *testing.T) int {
 	t.Helper()
 	return count(snapshot(t).nat4, "-d "+fakePool4+" -j MT_FAKEIP")
-}
-
-// ndm rewrites the nat table on its own; translations already given to clients must come back with it.
-func TestFakeIPSurvivesNDMRewrite(t *testing.T) {
-	requireKeenetic(t)
-	fakeIPNetwork(t)
-	SetZone(t, ZoneRecord{Name: "rewrite.test", Type: "A", Value: cdnAddr4})
-	d := StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
-	vpnGroup(t, "rewrite", "domain", "rewrite.test")
-	addr := one(t, "rewrite.test", "A")
-	expectPath(t, "before", addr, "mtvpn1")
-
-	rt.MustRun(t, "iptables -t nat -F PREROUTING && iptables -t nat -F MT_FAKEIP")
-	runHook(t, "iptables", "nat")
-	WaitFor(t, 10*time.Second, "translation", func() bool { return askCDN(addr) == answerOf("mtvpn1", addr) })
-
-	before := len(hookEvents(d))
-	setInterface(t, wanRCI, false)
-	setInterface(t, wanRCI, true)
-	WaitFor(t, 30*time.Second, "hook events", func() bool { return len(hookEvents(d)) > before })
-	WaitFor(t, 20*time.Second, "translation after ndm", func() bool { return fakeJumps(t) == 2 && askCDN(addr) == answerOf("mtvpn1", addr) })
 }
 
 func TestFakeIPCleanup(t *testing.T) {

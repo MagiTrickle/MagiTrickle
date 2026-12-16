@@ -37,7 +37,7 @@ func rawDo(t testing.TB, method, path, token string, body any) (int, []byte) {
 	return resp.StatusCode, data
 }
 
-// With auth enabled the API is protected by a bearer token obtained with the Entware system (root) credentials.
+// With auth enabled the API is protected by a bearer token obtained with the system (root) credentials.
 func TestHTTPAuth(t *testing.T) {
 	StartDaemonRaw(t, authedConfig())
 
@@ -83,7 +83,7 @@ func TestHTTPAuth(t *testing.T) {
 		t.Errorf("tampered token: %d", code)
 	}
 
-	// The UNIX socket used by the ndm hook is not subject to authentication.
+	// The UNIX socket is not subject to authentication.
 	out := rt.MustRun(t, `printf 'GET /api/v1/groups HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' | socat - UNIX-CONNECT:`+sockFile)
 	if !strings.HasPrefix(out, "HTTP/1.1 200") {
 		t.Errorf("unix socket with auth enabled: %q", out)

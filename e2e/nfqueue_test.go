@@ -9,7 +9,7 @@ import (
 	"github.com/miekg/dns"
 )
 
-// NFQUEUE interception on real KeeneticOS. These tests need an emulated router with NFQUEUE enabled; they are skipped
+// NFQUEUE interception. These tests need a kernel with NFQUEUE; they are skipped
 // otherwise (see README).
 //
 // In mode nfqueue there is no proxy and no upstream: the client's query is answered by whatever DNS server listens
@@ -22,32 +22,18 @@ func requireNFQueue(t *testing.T) {
 	}
 }
 
-// routerDNSFromZone makes the router's own port 53 answer from the test zone: ndm hands the port over to Entware
-// (opkg dns-override) and a helper DNS server reading the same zone file as the upstream helper takes it.
+// routerDNSFromZone makes the router's own port 53 answer from the test zone: dnsmasq is stopped and a helper DNS
+// server reading the same zone file as the upstream helper takes the port.
 func routerDNSFromZone(t *testing.T) {
 	t.Helper()
-	if isKeenetic {
-		rci.Batch(t, map[string]any{"parse": "opkg dns-override"})
-	} else {
-		rt.MustRun(t, "/etc/init.d/dnsmasq stop")
-	}
+	rt.MustRun(t, "/etc/init.d/dnsmasq stop")
 	var p *Process
 	t.Cleanup(func() {
 		if p != nil && !p.Exited() {
 			_ = p.Stop(5 * time.Second)
 		}
-		if !isKeenetic {
-			rt.Run("/etc/init.d/dnsmasq start")
-			return
-		}
-		rci.Batch(t, map[string]any{"parse": "no opkg dns-override"})
-		// ndm takes the port back; wait so the next test does not race it.
-		WaitFor(t, 15*time.Second, "ndm on port 53", func() bool {
-			out, _ := rt.Run("netstat -lnup | grep ':53 '")
-			return strings.Contains(out, "ndnproxy")
-		})
+		rt.Run("/etc/init.d/dnsmasq start")
 	})
-	// ndm releases the port asynchronously: retry until the helper has bound it.
 	WaitFor(t, 15*time.Second, "helper DNS on port 53", func() bool {
 		if p != nil && !p.Exited() {
 			return true
@@ -127,42 +113,18 @@ func TestNFQueueRewritesAnswers(t *testing.T) {
 	}
 }
 
-// The usual Keenetic setup: ndm's own DNS server answers, MagiTrickle only watches.
-func TestNFQueueSeesNDMOwnDNS(t *testing.T) {
+// The usual setup: the router's own DNS server answers, MagiTrickle only watches.
+func TestNFQueueSeesRouterOwnDNS(t *testing.T) {
 	requireNFQueue(t)
 	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "ndm", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-ndm.test", Enable: true}}})
-	staticHost(t, "nfq-ndm.test", "203.0.113.132")
+	g := api.CreateGroup(t, Group{Name: "own", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-own.test", Enable: true}}})
+	staticHost(t, "nfq-own.test", "203.0.113.132")
 
-	if got := query(t, "nfq-ndm.test", "A"); len(got) != 1 || got[0] != "203.0.113.132" {
-		t.Fatalf("ndm answer: %v", got)
+	if got := query(t, "nfq-own.test", "A"); len(got) != 1 || got[0] != "203.0.113.132" {
+		t.Fatalf("router answer: %v", got)
 	}
 	waitMembers(t, ipsetName(g.ID, false), "203.0.113.132")
-}
-
-// ndm rewrites the tables when an interface changes; the netfilter.d hook must bring the queue rules back, or
-// interception silently stops.
-func TestNFQueueRulesSurviveNDMRewrite(t *testing.T) {
-	requireKeenetic(t)
-	requireNFQueue(t)
-	routerDNSFromZone(t)
-	d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
-	g := api.CreateGroup(t, Group{Name: "rw", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-after.test", Enable: true}}})
-
-	settleNDMAfter(t)
-	setInterface(t, wanRCI, false)
-	setInterface(t, wanRCI, true)
-	WaitFor(t, 30*time.Second, "hook events", func() bool { return len(hookEvents(d)) > 0 })
-	WaitFor(t, 10*time.Second, "queue jump", func() bool { return jumpPresent(t, "iptables", "mangle", "POSTROUTING", "MT_DNSQ") })
-	if n := jumps(strings.Split(rt.MustRun(t, "iptables -t mangle -S"), "\n"), "POSTROUTING", "MT_DNSQ"); n != 1 {
-		t.Errorf("%d jumps to MT_DNSQ after the rewrite", n)
-	}
-
-	SetZone(t, ZoneRecord{Name: "nfq-after.test", Type: "A", Value: "203.0.113.133"})
-	query(t, "nfq-after.test", "A")
-	waitMembers(t, ipsetName(g.ID, false), "203.0.113.133")
 }
 
 // A daemon killed without cleanup leaves the queue rules behind; --queue-bypass keeps DNS working, and the next

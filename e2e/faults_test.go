@@ -79,7 +79,7 @@ func TestIPTablesFailureAtRuntimeIsReportedAndRecoverable(t *testing.T) {
 		t.Fatal("daemon died on an iptables error")
 	}
 
-	// The netfilter.d hook only logs: ndm must not see a failing script because of us.
+	// The hook endpoint only logs the failure.
 	if c := api.Status(t, "POST", "/system/hooks/netfilterd", map[string]string{"type": "iptables", "table": "nat"}); c != 200 {
 		t.Errorf("hook with broken iptables = %d", c)
 	}
@@ -228,7 +228,7 @@ func TestHTTPCanBeDisabledAndMoved(t *testing.T) {
 		rt.MustPut(t, configPath, []byte(cfg), 0o644)
 		d := spawnDaemonNoWait(t)
 		d.WaitLog(`HTTP WebUI disabled`, 10*time.Second)
-		// The UNIX socket (used by the ndm hook) stays up.
+		// The UNIX socket stays up.
 		WaitFor(t, 10*time.Second, "unix socket", func() bool { _, err := rt.Run("test -S " + sockFile); return err == nil })
 		if c, _, err := api.Do("GET", "/groups", nil); err == nil && c == 200 {
 			t.Error("HTTP API answers although httpWeb.enabled is false")
