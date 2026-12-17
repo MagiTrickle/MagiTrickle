@@ -75,6 +75,8 @@ test.describe("Import Rules Dialog", () => {
     // Dialog should close
     await expect(dialog).toBeHidden();
 
+    await page.locator("[data-collapsible-trigger]").first().click();
+
     // Check if rules are added to the group
     await expect(page.locator(".rule")).toHaveCount(3);
 
@@ -108,6 +110,7 @@ valid.com`);
 
     // Check rules - only valid one should be imported
     await expect(dialog).toBeHidden();
+    await page.locator("[data-collapsible-trigger]").first().click();
     await expect(page.locator(".rule")).toHaveCount(1);
     await expect(page.locator(".rule .pattern-input").first()).toHaveValue("valid.com");
   });
@@ -133,6 +136,7 @@ valid.com`);
 
     await dialog.getByRole("button", { name: "Import" }).click();
 
+    await page.locator("[data-collapsible-trigger]").first().click();
     await expect(page.locator(".rule")).toHaveCount(1);
     await expect(page.locator(".rule")).toContainText("Wildcard");
   });

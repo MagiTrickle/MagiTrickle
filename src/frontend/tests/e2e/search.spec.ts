@@ -132,6 +132,7 @@ test.describe("Groups Search", () => {
     });
 
     await groupsPage.goto();
+    await page.locator("[data-collapsible-trigger]").first().click();
 
     await expect(page.locator(".rule")).toHaveCount(2);
 
@@ -179,6 +180,7 @@ test.describe("Groups Search", () => {
     });
 
     await groupsPage.goto();
+    await page.locator("[data-collapsible-trigger]").first().click();
 
     // Search by pattern part
     await groupsPage.search("192");
@@ -225,6 +227,7 @@ test.describe("Groups Search", () => {
     });
 
     await groupsPage.goto();
+    await page.locator("[data-collapsible-trigger]").first().click();
 
     const group = page.locator(".group-wrapper").first();
     const groupNameOverlay = group.locator(".group-name-field .group-name-search-overlay");

@@ -325,7 +325,7 @@ export class SubscriptionsStore {
   }
 
   hasRule = (subscriptionId: string, ruleId: string) =>
-    this.data.some(
+    this.tracker.rawData.some(
       (subscription) =>
         subscription.id === subscriptionId && subscription.rules.some((rule) => rule.id === ruleId),
     );
@@ -405,7 +405,7 @@ export class SubscriptionsStore {
       return;
     }
 
-    const subscriptions = this.data;
+    const subscriptions = this.tracker.rawData;
     const nextVisible: VisibleSubscription[] = [];
 
     for (let i = 0; i < subscriptions.length; i++) {

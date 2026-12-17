@@ -146,6 +146,7 @@ test.describe("Subscriptions", () => {
       "https://new.example/list.txt",
     );
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+    await page.locator(".subscription-panel").first().locator("[data-collapsible-trigger]").click();
     await expect(page.locator(".subscription-rule")).toContainText("synced.example.com");
   });
 

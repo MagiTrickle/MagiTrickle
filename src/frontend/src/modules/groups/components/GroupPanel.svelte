@@ -86,6 +86,13 @@
     store.open_state[group.id] = !effectiveOpen;
   }
 
+  function slideParams() {
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return searchActive || reduced ? { duration: 0 } : {};
+  }
+
   function copyRulePatterns() {
     if (group) copyRulePatternsToClipboard(group.rules);
   }
@@ -120,7 +127,7 @@
   });
 
   let displayedRules = $derived.by(() => {
-    if (!group) return [];
+    if (!group || !effectiveOpen) return [];
     const filtered = searchActive && Array.isArray(visibleRuleIndices) ? visibleRuleIndices : null;
     const total = filtered ? filtered.length : group.rules.length;
     const startIndex = usePagination ? (currentPage - 1) * PAGE_SIZE : 0;
@@ -138,7 +145,7 @@
   let reportedFinished = false;
   $effect(() => {
     if (searchActive) return;
-    if (!reportedFinished && (totalRulesCount === 0 || displayedRules.length > 0)) {
+    if (!reportedFinished && group) {
       reportedFinished = true;
       store.handleGroupFinished();
     }
@@ -438,71 +445,75 @@
         </div>
       </div>
 
-      <Collapsible.Content>
-        <div transition:slide={searchActive ? { duration: 0 } : {}}>
-          {#if totalRulesCount > 0}
-            <div class="group-rules-header">
-              <div class="group-rules-header-column total">
-                #{totalRulesCount}
-              </div>
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div class="group-rules-header-column clickable" onclick={() => handleSort("name")}>
-                {t("Name")}
-                <div class="sort-icon">
-                  {#if sortField === "name" && sortDirection === "desc"}
-                    <SortAsc size={16} />
-                  {:else if sortField === "name"}
-                    <SortDesc size={16} />
-                  {:else}
-                    <SortNeutral size={16} />
-                  {/if}
+      <Collapsible.Content forceMount>
+        {#snippet child({ props, open })}
+          {#if open}
+            <div {...props} transition:slide={slideParams()}>
+              {#if totalRulesCount > 0}
+                <div class="group-rules-header">
+                  <div class="group-rules-header-column total">
+                    #{totalRulesCount}
+                  </div>
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div class="group-rules-header-column clickable" onclick={() => handleSort("name")}>
+                    {t("Name")}
+                    <div class="sort-icon">
+                      {#if sortField === "name" && sortDirection === "desc"}
+                        <SortAsc size={16} />
+                      {:else if sortField === "name"}
+                        <SortDesc size={16} />
+                      {:else}
+                        <SortNeutral size={16} />
+                      {/if}
+                    </div>
+                  </div>
+                  <div class="group-rules-header-column">{t("Type")}</div>
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div
+                    class="group-rules-header-column clickable"
+                    onclick={() => handleSort("pattern")}
+                  >
+                    {t("Pattern")}
+                    <div class="sort-icon">
+                      {#if sortField === "pattern" && sortDirection === "desc"}
+                        <SortAsc size={16} />
+                      {:else if sortField === "pattern"}
+                        <SortDesc size={16} />
+                      {:else}
+                        <SortNeutral size={16} />
+                      {/if}
+                    </div>
+                  </div>
+                  <div class="group-rules-header-column">{t("Enabled")}</div>
                 </div>
+              {/if}
+              <div class="group-rules">
+                {#if totalRulesCount > 0}
+                  {#each displayedRules as { rule, originalIndex }, i (rule.id)}
+                    <RuleRow
+                      key={rule.id}
+                      bind:rule={group.rules[originalIndex]}
+                      rule_index={originalIndex}
+                      {group_index}
+                      rule_id={rule.id}
+                      group_id={group.id}
+                      isDuplicate={store.isRuleDuplicate(rule.id)}
+                      isHighlighted={store.isRuleHighlighted(rule.id)}
+                      style={i % 2 ? "" : "background-color: var(--bg-light)"}
+                    />
+                  {/each}
+                {/if}
               </div>
-              <div class="group-rules-header-column">{t("Type")}</div>
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div
-                class="group-rules-header-column clickable"
-                onclick={() => handleSort("pattern")}
-              >
-                {t("Pattern")}
-                <div class="sort-icon">
-                  {#if sortField === "pattern" && sortDirection === "desc"}
-                    <SortAsc size={16} />
-                  {:else if sortField === "pattern"}
-                    <SortDesc size={16} />
-                  {:else}
-                    <SortNeutral size={16} />
-                  {/if}
-                </div>
-              </div>
-              <div class="group-rules-header-column">{t("Enabled")}</div>
+              {#if usePagination}
+                <Pagination totalItems={totalRulesCount} pageSize={PAGE_SIZE} bind:currentPage />
+              {/if}
             </div>
           {/if}
-          <div class="group-rules">
-            {#if totalRulesCount > 0}
-              {#each displayedRules as { rule, originalIndex }, i (rule.id)}
-                <RuleRow
-                  key={rule.id}
-                  bind:rule={group.rules[originalIndex]}
-                  rule_index={originalIndex}
-                  {group_index}
-                  rule_id={rule.id}
-                  group_id={group.id}
-                  isDuplicate={store.isRuleDuplicate(rule.id)}
-                  isHighlighted={store.isRuleHighlighted(rule.id)}
-                  style={i % 2 ? "" : "background-color: var(--bg-light)"}
-                />
-              {/each}
-            {/if}
-          </div>
-          {#if usePagination}
-            <Pagination totalItems={totalRulesCount} pageSize={PAGE_SIZE} bind:currentPage />
-          {/if}
-        </div>
+        {/snippet}
       </Collapsible.Content>
     </Collapsible.Root>
   </div>

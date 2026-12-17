@@ -384,15 +384,15 @@ test.describe("Groups Management", () => {
 
     await groupsPage.goto(); // Reload to get new mock
 
-    // Check total count header
-    await expect(page.locator(".group-rules-header-column.total")).toHaveText("#60");
-
     // Ensure group is expanded (fetched groups are closed by default)
     const groupRules = page.locator(".group-rules");
     if (!(await groupRules.isVisible())) {
       await page.locator("[data-collapsible-trigger]").first().click();
     }
     await expect(groupRules).toBeVisible();
+
+    // Check total count header
+    await expect(page.locator(".group-rules-header-column.total")).toHaveText("#60");
 
     // Check visible rules (first page 50)
     await expect(page.locator(".rule")).toHaveCount(50);
