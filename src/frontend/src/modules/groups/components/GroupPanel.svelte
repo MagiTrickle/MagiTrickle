@@ -33,6 +33,7 @@
   import { copyRulePatternsToClipboard } from "../../../utils/copy-rule-patterns";
   import { defaultRule } from "../../../utils/defaults";
   import { type SortDirection, type SortField } from "../../../utils/rule-sorter";
+  import { isValidRule } from "../../../utils/rule-validators";
 
   type Props = {
     group_index: number;
@@ -73,6 +74,10 @@
   let visibleRuleIndices = $derived(store.visibilityMap.get(group_index));
   let effectiveOpen = $derived(group ? (store.open_state[group.id] ?? false) : false);
   let duplicateConflicts = $derived(group ? store.getDuplicateConflictsForGroup(group.id) : []);
+  let hasInvalidRules = $derived.by(() => {
+    store.dataRevision;
+    return group ? group.rules.some((rule) => !isValidRule(rule)) : false;
+  });
 
   function toggleOpen() {
     if (!group) return;
@@ -266,6 +271,7 @@
     <Collapsible.Root open={effectiveOpen} onOpenChange={toggleOpen}>
       <div
         class="group-header"
+        class:has-invalid={hasInvalidRules}
         data-group-index={group_index}
         use:droppable={{
           data: { rule_id: "", rule_index: 0, group_id: group.id, group_index },
@@ -515,6 +521,16 @@
       border-radius: 0.5rem;
       background-color: var(--bg-light);
       position: relative;
+      transition:
+        background-color 0.12s ease,
+        box-shadow 0.12s ease;
+    }
+
+    &.has-invalid {
+      background-color: color-mix(in oklab, var(--red) 8%, var(--bg-light));
+      box-shadow:
+        0 0 0 1px var(--red),
+        0 0 0 2px color-mix(in oklab, var(--red) 40%, transparent);
     }
   }
 
