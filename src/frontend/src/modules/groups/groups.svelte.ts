@@ -1,4 +1,4 @@
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 
 import { t } from "../../data/locale.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
@@ -103,7 +103,8 @@ export class GroupsStore {
   dataRevision = $state(0);
   get valid_rules() {
     this.dataRevision;
-    return this.data.every((group) => group.rules.every(isValidRule));
+    const raw = this.tracker.rawData;
+    return untrack(() => raw.every((group) => group.rules.every(isValidRule)));
   }
 
   open_state = $state<Record<string, boolean>>({});

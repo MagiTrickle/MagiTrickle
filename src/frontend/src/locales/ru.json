@@ -5,6 +5,7 @@
   "Import Config": "Импортировать конфиг",
   "Add Group": "Добавить группу",
   "Delete this group?": "Удалить эту группу?",
+  "Delete this subscription?": "Удалить эту подписку?",
   "Invalid config file": "Некорректный файл конфигурации",
   "Please select a CONFIG file to load.": "Пожалуйста, выберите файл CONFIG для загрузки.",
   "Config imported": "Конфиг импортирован",

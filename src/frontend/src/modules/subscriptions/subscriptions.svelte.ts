@@ -1,3 +1,5 @@
+import { untrack } from "svelte";
+
 import { interfaces } from "../../data/interfaces.svelte";
 import { t } from "../../data/locale.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
@@ -79,9 +81,21 @@ export class SubscriptionsStore {
   tracker = $state(new ChangeTracker<Subscription[]>([]));
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
+  #rulesValidCache = new WeakMap<SubscriptionRule[], boolean>();
+
   get valid_rules() {
     this.dataRevision;
-    return this.data.every((subscription) => subscription.rules.every(isValidRule));
+    const raw = this.tracker.rawData;
+    return untrack(() =>
+      raw.every((subscription) => {
+        let valid = this.#rulesValidCache.get(subscription.rules);
+        if (valid === undefined) {
+          valid = subscription.rules.every(isValidRule);
+          this.#rulesValidCache.set(subscription.rules, valid);
+        }
+        return valid;
+      }),
+    );
   }
   subscriptionUrlErrors = $derived.by(() => {
     const errors = new Map<string, string>();
@@ -446,6 +460,12 @@ export class SubscriptionsStore {
     this.dataRevision += 1;
   };
 
+  invalidateRulesValidity(index: number) {
+    const subscription = this.tracker.rawData[index];
+    if (subscription) this.#rulesValidCache.delete(subscription.rules);
+    this.markDataRevision();
+  }
+
   toConfigPayload() {
     return $state
       .snapshot(this.data)
@@ -567,7 +587,8 @@ export class SubscriptionsStore {
     }
   }
 
-  deleteSubscription = (index: number) => {
+  deleteSubscription = (index: number, confirmed = false) => {
+    if (!confirmed && !confirm(t("Delete this subscription?"))) return;
     const removed = this.data[index];
     if (!removed) return;
 

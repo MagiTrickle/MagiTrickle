@@ -58,7 +58,7 @@
     const ids = selectedItems.map((item) => item.id);
     for (const id of ids) {
       const index = store.data.findIndex((item) => item.id === id);
-      if (index >= 0) store.deleteSubscription(index);
+      if (index >= 0) store.deleteSubscription(index, true);
     }
     selectedIds = selectedIds.filter((id) => store.data.some((item) => item.id === id));
   }

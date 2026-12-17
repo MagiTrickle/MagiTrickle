@@ -29,7 +29,7 @@
 
   function handleTypeChange(value: string) {
     rule.type = value;
-    store.markDataRevision();
+    store.invalidateRulesValidity(subscription_index);
   }
 </script>
 

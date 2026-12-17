@@ -403,4 +403,21 @@ describe("SubscriptionsStore config import/export", () => {
       assert.strictEqual(store.renderSubscriptionsLimit, 1);
     });
   });
+
+  it("caches valid_rules per subscription and updates on invalidateRulesValidity or delete", () => {
+    const store = new SubscriptionsStore();
+    store.tracker.reset([
+      makeSubscription("a1b2c3d4", "https://one.example/list.txt"),
+      makeSubscription("b2c3d4e5", "https://two.example/list.txt"),
+    ]);
+
+    assert.strictEqual(store.valid_rules, true);
+
+    store.data[0].rules[0].type = "subnet";
+    store.invalidateRulesValidity(0);
+    assert.strictEqual(store.valid_rules, false);
+
+    store.deleteSubscription(0, true);
+    assert.strictEqual(store.valid_rules, true);
+  });
 });

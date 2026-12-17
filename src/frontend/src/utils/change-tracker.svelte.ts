@@ -237,6 +237,11 @@ export class ChangeTracker<T extends object> {
     return this.proxy;
   }
 
+  /** Underlying state without ChangeTracker proxy overhead, for read-only scans. */
+  get rawData() {
+    return this.state;
+  }
+
   get isDirty() {
     const _ = this.version;
     return this.dirtyObjectProps.size > 0 || this.dirtyArrays.size > 0;
