@@ -37,6 +37,7 @@
   "Delete Rule": "Удалить правило",
   "Duplicate rule": "Дублирующееся правило",
   "Contains duplicate rules": "Содержит дублирующиеся правила",
+  "Contains invalid rules": "Содержит некорректные правила",
   "Collapse Group": "Свернуть группу",
   "Expand Group": "Развернуть группу",
   "Groups": "Группы",
