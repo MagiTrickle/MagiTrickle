@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strings"
 	"sync"
 
 	"magitrickle/utils/intID"
@@ -66,10 +67,10 @@ func (d *Rule) Compile() error {
 func (d *Rule) IsMatch(domainName string) bool {
 	switch d.Type {
 	case RuleTypeDomain:
-		return domainName == d.Rule
+		return strings.EqualFold(domainName, d.Rule)
 
 	case RuleTypeNamespace:
-		if domainName == d.Rule {
+		if strings.EqualFold(domainName, d.Rule) {
 			return true
 		}
 
@@ -78,7 +79,7 @@ func (d *Rule) IsMatch(domainName string) bool {
 		if domainLen < ruleLen+1 {
 			return false
 		}
-		return domainName[domainLen-ruleLen-1] == '.' && domainName[domainLen-ruleLen:] == d.Rule
+		return domainName[domainLen-ruleLen-1] == '.' && strings.EqualFold(domainName[domainLen-ruleLen:], d.Rule)
 
 	case RuleTypeWildcard:
 		return matchWildcard(d.Rule, domainName)
@@ -107,7 +108,7 @@ func matchWildcard(pattern, name string) bool {
 		case p < len(pattern) && pattern[p] == '*':
 			star, retry = p, n
 			p++
-		case p < len(pattern) && (pattern[p] == '?' || pattern[p] == name[n]):
+		case p < len(pattern) && (pattern[p] == '?' || asciiLower(pattern[p]) == asciiLower(name[n])):
 			p++
 			n++
 		case star >= 0:
@@ -122,4 +123,11 @@ func matchWildcard(pattern, name string) bool {
 		p++
 	}
 	return p == len(pattern)
+}
+
+func asciiLower(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"magitrickle/routing"
@@ -23,11 +24,8 @@ func formatID(id uint16) string {
 	})
 }
 
-func trimFQDN(name string) string {
-	if len(name) > 0 && name[len(name)-1] == '.' {
-		return name[:len(name)-1]
-	}
-	return name
+func normalizeDomain(name string) string {
+	return strings.ToLower(strings.TrimSuffix(name, "."))
 }
 
 func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
@@ -188,7 +186,7 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) {
 }
 
 func (a *App) processARecord(aRecord dns.A, idStr, clientAddrStr, network string) {
-	domainName := trimFQDN(aRecord.Hdr.Name)
+	domainName := normalizeDomain(aRecord.Hdr.Name)
 	addrStr := aRecord.A.String()
 
 	if len(aRecord.A) != 4 {
@@ -222,7 +220,7 @@ func (a *App) processARecord(aRecord dns.A, idStr, clientAddrStr, network string
 }
 
 func (a *App) processAAAARecord(aaaaRecord dns.AAAA, idStr, clientAddrStr, network string) {
-	domainName := trimFQDN(aaaaRecord.Hdr.Name)
+	domainName := normalizeDomain(aaaaRecord.Hdr.Name)
 	addrStr := aaaaRecord.AAAA.String()
 
 	if len(aaaaRecord.AAAA) != 16 {
@@ -256,8 +254,8 @@ func (a *App) processAAAARecord(aaaaRecord dns.AAAA, idStr, clientAddrStr, netwo
 }
 
 func (a *App) processCNameRecord(cNameRecord dns.CNAME, idStr, clientAddrStr, network string) {
-	domainName := trimFQDN(cNameRecord.Hdr.Name)
-	targetName := trimFQDN(cNameRecord.Target)
+	domainName := normalizeDomain(cNameRecord.Hdr.Name)
+	targetName := normalizeDomain(cNameRecord.Target)
 
 	log.Debug().
 		Str("id", idStr).

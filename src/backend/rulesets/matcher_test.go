@@ -12,22 +12,24 @@ import (
 func TestMatcherAgreesWithRule(t *testing.T) {
 	rules := []struct{ ruleType, rule string }{
 		{models.RuleTypeDomain, "exact.com"},
+		{models.RuleTypeDomain, "Ya.Ru"},
 		{models.RuleTypeNamespace, "example.com"},
-		{models.RuleTypeNamespace, "com.ua"},
+		{models.RuleTypeNamespace, "Com.UA"},
 		{models.RuleTypeWildcard, "*.cdn.net"},
-		{models.RuleTypeWildcard, "*video.org"},
+		{models.RuleTypeWildcard, "*Video.Org"},
 		{models.RuleTypeWildcard, "api?.service.io"},
 		{models.RuleTypeRegEx, `^ads\d+\.tracker\.com$`},
 	}
 	names := []string{
-		"exact.com", "www.exact.com", "exact.com.evil",
-		"example.com", "a.b.example.com", "notexample.com", "example.com.ru",
-		"com.ua", "shop.com.ua", "ua",
-		"a.cdn.net", "x.y.cdn.net", "cdn.net",
-		"video.org", "myvideo.org", "a.video.org", "video.org.uk", "videoxorg",
+		"exact.com", "EXACT.com", "www.exact.com", "exact.com.evil",
+		"ya.ru", "Ya.ru", "yA.Ru",
+		"example.com", "a.b.EXAMPLE.com", "notexample.com", "example.com.ru",
+		"com.ua", "Shop.COM.ua", "ua",
+		"a.cdn.net", "X.Y.CDN.NET", "cdn.net",
+		"video.org", "myVideo.org", "a.video.org", "video.org.uk", "videoxorg",
 		"xcdnxnet", "evil-cdn.net",
-		"api1.service.io", "api.service.io",
-		"ads42.tracker.com", "ads.tracker.com",
+		"api1.service.io", "API1.Service.IO", "api.service.io",
+		"ads42.tracker.com", "ADS42.Tracker.COM", "ads.tracker.com",
 		"", "unrelated.net",
 	}
 
@@ -87,8 +89,8 @@ func TestMatcherFindReportsMostSpecificRule(t *testing.T) {
 func TestMatcherEqualIgnoresRuleIDs(t *testing.T) {
 	var a, b Matcher
 	a.add(intID.ID{1}, models.RuleTypeDomain, "example.com")
-	b.add(intID.ID{2}, models.RuleTypeDomain, "example.com")
+	b.add(intID.ID{2}, models.RuleTypeDomain, "Example.COM")
 	if !a.Equal(&b) {
-		t.Fatal("rule IDs must not make matchers different")
+		t.Fatal("rule IDs and domain case must not make matchers different")
 	}
 }

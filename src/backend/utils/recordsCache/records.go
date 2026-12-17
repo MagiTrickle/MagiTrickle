@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +33,8 @@ type Records struct {
 }
 
 func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
+	domainName = strings.ToLower(domainName)
+	alias = strings.ToLower(alias)
 	if domainName == alias {
 		return
 	}
@@ -76,6 +79,7 @@ func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
 
 // AddFakeAddress добавляет адрес addr, выданный клиенту вместо real.
 func (r *Records) AddFakeAddress(domainName string, addr, real net.IP, ttl uint32) {
+	domainName = strings.ToLower(domainName)
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
@@ -99,6 +103,7 @@ func (r *Records) AddFakeAddress(domainName string, addr, real net.IP, ttl uint3
 
 // GetAliases возвращает все домены, которые ссылаются на данный (прямо или транзитивно)
 func (r *Records) GetAliases(domainName string) []string {
+	domainName = strings.ToLower(domainName)
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
@@ -127,6 +132,7 @@ func (r *Records) GetAliases(domainName string) []string {
 // GetAddresses возвращает непросроченные адреса домена, следуя по CNAME.
 // Результат — копии, его можно читать без блокировки.
 func (r *Records) GetAddresses(domainName string) []*Address {
+	domainName = strings.ToLower(domainName)
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
@@ -168,6 +174,7 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 // GetTargets возвращает имена, на которые по CNAME указывает домен, если адреса записаны за ним самим, а не за
 // последним именем цепочки. Так их записывает fake IP: правило на цель CNAME должно находить и такие адреса.
 func (r *Records) GetTargets(domainName string) []string {
+	domainName = strings.ToLower(domainName)
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 

@@ -90,3 +90,42 @@ func TestJournalMarksDroppedAAAA(t *testing.T) {
 		t.Fatalf("entries = %+v", entries)
 	}
 }
+
+func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
+	a := newRunningApp(t, &fakeRouter{})
+	a.recordsCache = recordsCache.New()
+	a.dnsJournal = dnsJournal.New(10, 0)
+	defaults := *a.cfg()
+	a.config.Store(&defaults)
+
+	if err := a.ReplaceGroups([]*models.Group{{
+		ID: intID.ID{1}, Name: "Yandex", Interface: "wg0", Enable: true,
+		Rules: []*models.Rule{{ID: intID.ID{2}, Type: models.RuleTypeDomain, Rule: "ya.ru", Enable: true}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var resp dns.Msg
+	resp.SetQuestion("Ya.Ru.", dns.TypeA)
+	resp.Response = true
+	resp.Answer = []dns.RR{
+		&dns.CNAME{Hdr: dns.RR_Header{Name: "Ya.Ru.", Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 30}, Target: "Edge.CDN.Net."},
+		&dns.A{Hdr: dns.RR_Header{Name: "edge.cdn.net.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("203.0.113.9").To4()},
+	}
+
+	reply, err := a.dnsResponseHook(nil, dns.Msg{}, resp, "udp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ответ клиенту должен сохранить исходный регистр (совместимость с DNS 0x20).
+	if reply != nil && reply.Question[0].Name != "Ya.Ru." {
+		t.Fatalf("reply question case mutated: got %q, want %q", reply.Question[0].Name, "Ya.Ru.")
+	}
+	if got := a.recordsCache.GetAddresses("ya.ru"); len(got) != 1 {
+		t.Fatalf("recordsCache.GetAddresses(ya.ru) = %v, want 1 address", got)
+	}
+	entries := a.dnsJournal.Since(0)
+	if len(entries) != 1 || entries[0].Name != "ya.ru" || len(entries[0].Matches) != 1 || entries[0].Matches[0].Rule != "ya.ru" {
+		t.Fatalf("unexpected journal entries: %+v", entries)
+	}
+}

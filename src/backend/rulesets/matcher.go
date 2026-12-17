@@ -44,6 +44,7 @@ func (m *Matcher) Find(name string) (MatchedRule, bool) {
 	if m == nil {
 		return MatchedRule{}, false
 	}
+	name = strings.ToLower(name)
 	if id, ok := m.domains[name]; ok {
 		return MatchedRule{ID: id, Type: models.RuleTypeDomain, Rule: name}, true
 	}
@@ -105,14 +106,14 @@ func (m *Matcher) empty() bool {
 func (m *Matcher) add(id intID.ID, ruleType, rule string) {
 	switch ruleType {
 	case models.RuleTypeDomain:
-		put(&m.domains, rule, id)
+		put(&m.domains, strings.ToLower(rule), id)
 		return
 	case models.RuleTypeNamespace:
-		put(&m.namespaces, rule, id)
+		put(&m.namespaces, strings.ToLower(rule), id)
 		return
 	case models.RuleTypeWildcard:
 		if suffix, ok := strings.CutPrefix(rule, "*"); ok && !strings.ContainsAny(suffix, "*?") {
-			put(&m.suffixes, suffix, id)
+			put(&m.suffixes, strings.ToLower(suffix), id)
 			return
 		}
 	}
