@@ -137,8 +137,8 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === "Enter") {
-      e.preventDefault();
       if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
       if (step === 1) {
         if (isValidUrl && !isLoading) handleNext();
       } else {
@@ -280,6 +280,7 @@
     <div class="button-container">
       {#if step === 1}
         <Button
+          type="button"
           class={fetchError ? "fail" : ""}
           onclick={handleNext}
           disabled={!isValidUrl || isLoading}
@@ -293,7 +294,7 @@
           </div>
         </Button>
       {:else}
-        <Button onclick={handleAdd} disabled={rules.length === 0} style="width: 100%">
+        <Button type="button" onclick={handleAdd} disabled={rules.length === 0} style="width: 100%">
           {t("Add")}</Button
         >
       {/if}

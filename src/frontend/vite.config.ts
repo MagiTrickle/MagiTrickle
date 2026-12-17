@@ -1,6 +1,11 @@
-import { defineConfig } from "vite";
+import { readFileSync } from "node:fs";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { ViteMinifyPlugin  } from "vite-plugin-minify";
+import { defineConfig } from "vite";
+import { ViteMinifyPlugin } from "vite-plugin-minify";
+
+const { name: APP_TITLE } = JSON.parse(
+  readFileSync(new URL("./static/manifest.json", import.meta.url), "utf8"),
+) as { name: string };
 
 export default defineConfig(() => ({
   plugins: [
@@ -13,6 +18,10 @@ export default defineConfig(() => ({
         defaultHandler(warning);
       },
     }),
+    {
+      name: "app-title",
+      transformIndexHtml: (html) => html.replace(/%APP_TITLE%/g, APP_TITLE),
+    },
     ViteMinifyPlugin(),
   ],
   build: {

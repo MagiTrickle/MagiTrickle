@@ -18,7 +18,7 @@
     media.addEventListener("change", updateMedia);
 
     const observer = new IntersectionObserver((entries) => {
-      const entry = entries[0];
+      const entry = entries.at(-1);
       if (entry) scrolled = !entry.isIntersecting;
     });
     if (sentinelEl) observer.observe(sentinelEl);
@@ -29,18 +29,26 @@
     };
   });
 
+  function prefersReducedMotion() {
+    return (
+      typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
   function scrollToTop() {
-    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? "auto"
-      : "smooth";
-    window.scrollTo({ top: 0, behavior });
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }
 </script>
 
 <div class="scroll-sentinel" bind:this={sentinelEl} aria-hidden="true"></div>
 
 {#if visible}
-  <button type="button" aria-label={t("Scroll to top")} transition:fly onclick={scrollToTop}>
+  <button
+    type="button"
+    aria-label={t("Scroll to top")}
+    transition:fly={{ duration: prefersReducedMotion() ? 0 : 400 }}
+    onclick={scrollToTop}
+  >
     <ToTop size={20} />
   </button>
 {/if}
@@ -74,5 +82,10 @@
 
   button:hover {
     background: var(--bg-light-extra);
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>

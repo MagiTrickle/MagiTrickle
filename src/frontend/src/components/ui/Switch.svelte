@@ -38,11 +38,6 @@
         inset: -3px 0;
       }
 
-      &:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-      }
-
       &:disabled {
         cursor: not-allowed;
         opacity: 0.5;
@@ -50,6 +45,11 @@
 
       &:hover {
         outline: 1px solid var(--bg-light-extra);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
 
       &[data-state="checked"] {

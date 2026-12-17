@@ -179,6 +179,7 @@ test.describe("Subscriptions", () => {
 
     await page.locator(".subscription-controls-actions button").last().click();
     const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("#sub-url")).toBeFocused();
     await dialog.locator("#sub-url").fill("https://blocked.example/list.txt");
     await dialog.locator("#sub-fetch-interface [data-select-trigger]").click();
     await page.getByRole("option", { name: "wlan0" }).click();
@@ -216,9 +217,13 @@ test.describe("Subscriptions", () => {
       await route.fallback();
     });
 
-    await page.locator(".action.delete button").first().click();
+    const deleteButton = page.locator(".action.delete button").last();
+    await deleteButton.hover();
+    await expect(page.locator("#global-tooltip")).toBeVisible();
+    await deleteButton.click();
 
     await expect(page.locator(".subscription-panel")).toHaveCount(1);
+    await expect(page.locator("#global-tooltip")).toHaveCount(0);
     expect(dialogCount).toBe(0);
     expect(deleteRequests).toBe(0);
 
@@ -228,6 +233,6 @@ test.describe("Subscriptions", () => {
 
     await expect(page.getByText("Saved")).toBeVisible();
     await expect(saveButton).toHaveClass(/inactive/);
-    expect(state.savedBody?.subscriptions.map((item) => item.id)).toEqual(["b1c2d3e4"]);
+    expect(state.savedBody?.subscriptions.map((item) => item.id)).toEqual(["a1b2c3d4"]);
   });
 });

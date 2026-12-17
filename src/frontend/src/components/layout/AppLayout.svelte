@@ -12,6 +12,7 @@
   import SnowField from "../feedback/SnowField.svelte";
   import HeaderSettings from "./HeaderSettings.svelte";
 
+  import { name as APP_TITLE } from "../../../static/manifest.json";
   import { Journal, LayoutList, Menu, RSS } from "../ui/icons";
 
   let isMenuOpen = $state(false);
@@ -27,7 +28,10 @@
 
   $effect(() => {
     const label = TAB_TITLES[navigation.activeTab];
-    document.title = label ? `${t(label)} — MagiTrickle WebUI` : "MagiTrickle WebUI";
+    document.title = label ? `${t(label)} — ${APP_TITLE}` : APP_TITLE;
+    return () => {
+      document.title = APP_TITLE;
+    };
   });
 
   const toggleMenu = () => (isMenuOpen = !isMenuOpen);

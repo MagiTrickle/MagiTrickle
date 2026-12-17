@@ -409,10 +409,4 @@
     z-index: var(--snow-z, 10);
     transition: opacity 2s ease-in-out;
   }
-
-  @media (prefers-reduced-motion: reduce) {
-    .snow-field {
-      opacity: calc(var(--snow-opacity, 0.85) * 0.7) !important;
-    }
-  }
 </style>

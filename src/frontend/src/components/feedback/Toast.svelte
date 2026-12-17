@@ -144,7 +144,7 @@
   });
 </script>
 
-<div class="stack" aria-live="polite">
+<div class="stack">
   {#each toasts as toast, index (toast.id)}
     <div
       class="toast-slot"
@@ -157,10 +157,12 @@
         style={`--toast-accent: ${toastAccent(toast.type)};`}
         in:toastEnter
         out:toastLeave
-        onpointerenter={() => pauseToastRemoval(toast.id)}
-        onpointerleave={() => scheduleToastRemoval(toast.id)}
-        onfocusin={() => pauseToastRemoval(toast.id)}
-        onfocusout={() => scheduleToastRemoval(toast.id)}
+        onpointerenter={(event) => {
+          if (event.pointerType === "mouse") pauseToastRemoval(toast.id);
+        }}
+        onpointerleave={(event) => {
+          if (event.pointerType === "mouse") scheduleToastRemoval(toast.id);
+        }}
       >
         <div class="icon">
           {#if toast.type === "success"}

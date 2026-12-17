@@ -9,6 +9,8 @@ export const tooltip = $state({
 });
 
 let describedTarget: HTMLElement | null = null;
+let activeAnchor: HTMLElement | null = null;
+let showSeq = 0;
 
 function clearDescribedBy() {
   if (describedTarget?.getAttribute("aria-describedby") === "global-tooltip") {
@@ -18,6 +20,8 @@ function clearDescribedBy() {
 }
 
 export async function show(anchor: HTMLElement, text: string) {
+  const seq = ++showSeq;
+  activeAnchor = anchor;
   clearDescribedBy();
   tooltip.text = text;
   tooltip.visible = true;
@@ -34,6 +38,8 @@ export async function show(anchor: HTMLElement, text: string) {
   }
 
   await tick();
+
+  if (seq !== showSeq || !tooltip.visible || !anchor.isConnected) return;
 
   const tRect = anchor.getBoundingClientRect();
   const tooltipEl = document.getElementById("global-tooltip");
@@ -53,12 +59,15 @@ export async function show(anchor: HTMLElement, text: string) {
   tooltip.opacity = 1;
 }
 
-export function hide() {
+export function hide(anchor?: HTMLElement) {
+  if (anchor && activeAnchor !== anchor) return;
+  showSeq += 1;
+  activeAnchor = null;
   clearDescribedBy();
   tooltip.visible = false;
 }
 
-globalThis.addEventListener("scroll", hide, { passive: true });
+globalThis.addEventListener("scroll", () => hide(), { passive: true });
 globalThis.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && tooltip.visible) hide();
 });

@@ -39,9 +39,15 @@ export async function copyRulePatternsToClipboard(rules: readonly { rule: string
     }
     toast.success(t("Copied to clipboard"));
   } catch (e) {
-    if (navigator.clipboard && legacyCopy(text)) {
-      toast.success(t("Copied to clipboard"));
-      return;
+    if (navigator.clipboard) {
+      try {
+        if (legacyCopy(text)) {
+          toast.success(t("Copied to clipboard"));
+          return;
+        }
+      } catch (fallbackError) {
+        console.error("Fallback copy to clipboard failed:", fallbackError);
+      }
     }
     console.error("Failed to copy to clipboard:", e);
     toast.error(t("Failed to copy"));

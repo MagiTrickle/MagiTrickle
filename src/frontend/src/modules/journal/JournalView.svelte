@@ -42,7 +42,7 @@
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        const entry = entries[0];
+        const entry = entries.at(-1);
         if (!entry) return;
         store.setScrolledAway(!entry.isIntersecting && entry.boundingClientRect.top < 0);
       },
@@ -89,6 +89,7 @@
         <input
           type="search"
           data-page-search
+          aria-label={t("Search")}
           placeholder={t("Domain, client, IP or group...")}
           bind:value={store.search}
           onkeydown={(event) => {

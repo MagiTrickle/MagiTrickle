@@ -21,7 +21,7 @@
   let { entry, expanded, ontoggle, onadd }: Props = $props();
 
   let winner = $derived(entry.matches.at(-1));
-  let overridden = $derived(entry.matches.slice(0, -1).toReversed());
+  let overridden = $derived(entry.matches.slice(0, -1).reverse());
   let failed = $derived(entry.rcode !== "NOERROR");
 
   function colorOf(match: JournalMatch) {
@@ -71,7 +71,16 @@
 {/snippet}
 
 <div class="entry" class:expanded data-entry-id={entry.id}>
-  <div class="row">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="row"
+    onclick={(event) => {
+      if ((event.target as Element).closest("button, a")) return;
+      if (window.getSelection()?.toString()) return;
+      ontoggle();
+    }}
+  >
     <span class="meta">
       <span class="time">{formatTime(entry.time, locale.current)}</span>
       <span class="client" title={entry.client}>{clientHost(entry.client)}</span>
@@ -201,7 +210,6 @@
   }
 
   .row {
-    position: relative;
     display: grid;
     grid-template-columns: 5.2rem 8.5rem 3.4rem minmax(0, 1fr) minmax(0, 12rem) 1.2rem;
     align-items: center;
@@ -211,7 +219,8 @@
     cursor: pointer;
   }
 
-  .row:hover {
+  .row:hover,
+  .row:has(.row-toggle:focus-visible) {
     background: var(--bg-light);
   }
 
@@ -225,12 +234,6 @@
     color: var(--text-2);
     cursor: pointer;
     border-radius: 0.25rem;
-  }
-
-  .row-toggle::after {
-    content: "";
-    position: absolute;
-    inset: 0;
   }
 
   .row-toggle:focus-visible {
@@ -273,8 +276,6 @@
   }
 
   .result {
-    position: relative;
-    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: flex-end;
