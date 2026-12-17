@@ -68,6 +68,7 @@ jobs:
   build:
     name: Build packages (${{ matrix.name }})
     needs: prepare
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
