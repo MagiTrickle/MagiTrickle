@@ -518,10 +518,14 @@ export class SubscriptionsStore {
         rules: SubscriptionRule[];
         lastUpdate: number;
         url?: string;
-      }>(`/subscriptions/${subscription.id}/sync`, {
-        url: normalizedUrl,
-        fetchInterface: subscription.fetchInterface ?? "",
-      });
+      }>(
+        `/subscriptions/${subscription.id}/sync`,
+        {
+          url: normalizedUrl,
+          fetchInterface: subscription.fetchInterface ?? "",
+        },
+        { silent: true },
+      );
 
       this.tracker.acknowledgeUpdate(subscription, {
         url: updated.url ?? normalizedUrl,
@@ -536,6 +540,8 @@ export class SubscriptionsStore {
       if (error instanceof HttpError && error.status === 409) {
         // Подписку изменили, пока сервер её скачивал; результат отброшен.
         toast.error(t("Subscription was changed during sync, try again"));
+      } else if (!(error instanceof Error && error.message === "Unauthorized")) {
+        toast.error(t("Failed to sync"));
       }
     } finally {
       overlay.hide();
@@ -567,7 +573,7 @@ export class SubscriptionsStore {
 
     overlay.show(t("adding subscription..."));
     try {
-      await fetcher.post("/subscriptions", nextSubscription);
+      await fetcher.post("/subscriptions", nextSubscription, { silent: true });
       this.data.unshift(nextSubscription);
       this.tracker.acknowledgeNewItem(this.data, nextSubscription, "start");
       this.open_state[nextSubscription.id] = true;
@@ -578,7 +584,9 @@ export class SubscriptionsStore {
       toast.success(t("Added"));
     } catch (error) {
       console.error(error);
-      toast.error(t("Failed to add subscription"));
+      if (!(error instanceof Error && error.message === "Unauthorized")) {
+        toast.error(t("Failed to add subscription"));
+      }
     } finally {
       overlay.hide();
     }

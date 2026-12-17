@@ -595,6 +595,65 @@ test.describe("DNS journal", () => {
     await expect(page.getByText("Too many open journals")).toBeVisible();
   });
 
+  test("stays in connecting state until the first stream succeeds", async ({ page }) => {
+    await setup(page, { status: 503 });
+    await expect(page.locator(".journal-page .status")).toHaveText("Connecting...");
+    await expect(page.locator(".journal-page .status")).toHaveAttribute(
+      "data-status",
+      "connecting",
+    );
+    await expect(page.getByText("No DNS queries yet")).toHaveCount(0);
+  });
+
+  test("aligns top controls with groups and subscriptions tabs", async ({ page }) => {
+    await setup(page, { tab: "groups" });
+
+    const measure = async (searchSel: string, buttonSel: string) => {
+      await expect(page.locator(searchSel)).toBeVisible();
+      return page.evaluate(
+        ([s, b]) => {
+          const sr = document.querySelector(s)!.getBoundingClientRect();
+          const br = document.querySelector(b)!.getBoundingClientRect();
+          return {
+            searchTop: Math.round(sr.top),
+            searchHeight: Math.round(sr.height),
+            searchWidth: Math.round(sr.width),
+            buttonTop: Math.round(br.top),
+            buttonHeight: Math.round(br.height),
+          };
+        },
+        [searchSel, buttonSel],
+      );
+    };
+
+    const groupsRect = await measure(
+      ".group-controls .search-container",
+      ".group-controls-actions button",
+    );
+
+    await openTab(page, "subscriptions");
+    const subsRect = await measure(
+      ".subscription-controls .search-container",
+      ".subscription-controls-actions button",
+    );
+
+    await openTab(page, "journal");
+    const journalConnectingRect = await measure(
+      ".journal-page .search-container",
+      ".journal-page .actions button",
+    );
+    expect(journalConnectingRect).toEqual(groupsRect);
+    expect(journalConnectingRect).toEqual(subsRect);
+
+    // Search width stays stable when status text changes (e.g. Reconnecting... -> Paused).
+    await page.locator(".controls .actions button[aria-pressed]").click();
+    const journalPausedRect = await measure(
+      ".journal-page .search-container",
+      ".journal-page .actions button",
+    );
+    expect(journalPausedRect).toEqual(groupsRect);
+  });
+
   test("works on a phone screen", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await setup(page, {
@@ -604,9 +663,38 @@ test.describe("DNS journal", () => {
       ],
     });
     await expect(rows(page)).toHaveCount(2);
-    const overflow = await page.evaluate(
+    await expect(page.locator(".journal-page .status")).toBeVisible();
+    await expect(page.locator(".journal-page .input-wrapper")).toHaveCSS("width", "0px");
+    const stacked = await page.evaluate(() => {
+      const status = document.querySelector(".journal-page .status")!.getBoundingClientRect();
+      const filter = document
+        .querySelector(".journal-page .filter [data-select-trigger]")!
+        .getBoundingClientRect();
+      return { above: status.bottom <= filter.top + 2, filterLeft: Math.round(filter.left) };
+    });
+    expect(stacked.above).toBe(true);
+
+    await page.locator(".controls .actions button[aria-pressed]").click();
+    const filterLeftAfterPause = await page.evaluate(() =>
+      Math.round(
+        document
+          .querySelector(".journal-page .filter [data-select-trigger]")!
+          .getBoundingClientRect().left,
+      ),
+    );
+    expect(filterLeftAfterPause).toBe(stacked.filterLeft);
+
+    const overflowCollapsed = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
     );
-    expect(overflow).toBe(false);
+    expect(overflowCollapsed).toBe(false);
+
+    await page.locator(".journal-page .search-container").click();
+    await expect(page.locator(".journal-page .search-input")).toBeFocused();
+    await expect(page.locator(".journal-page .search-input")).toHaveCSS("opacity", "1");
+    const overflowExpanded = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    expect(overflowExpanded).toBe(false);
   });
 });

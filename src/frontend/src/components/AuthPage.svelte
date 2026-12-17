@@ -23,10 +23,14 @@
     loading = true;
     error = false;
     try {
-      const res = await fetcher.post<{ token?: string; error?: string }>("/auth", {
-        login,
-        password,
-      });
+      const res = await fetcher.post<{ token?: string; error?: string }>(
+        "/auth",
+        {
+          login,
+          password,
+        },
+        { silent: true },
+      );
       if (res.token) {
         token.current = res.token;
       }
