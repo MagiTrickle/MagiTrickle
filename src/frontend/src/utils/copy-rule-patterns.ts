@@ -2,7 +2,26 @@ import { t } from "../data/locale.svelte";
 
 import { toast } from "./events";
 
-export function copyRulePatternsToClipboard(rules: readonly { rule: string }[]) {
+// Fallback for plain-HTTP router WebUI origins where navigator.clipboard is unavailable.
+function legacyCopy(text: string): boolean {
+  const previousFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+
+  try {
+    document.body.append(textarea);
+    textarea.select();
+    return document.execCommand("copy");
+  } finally {
+    textarea.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
+}
+
+export async function copyRulePatternsToClipboard(rules: readonly { rule: string }[]) {
   const patterns = rules.map((rule) => rule.rule.trim()).filter(Boolean);
 
   if (patterns.length === 0) {
@@ -10,25 +29,27 @@ export function copyRulePatternsToClipboard(rules: readonly { rule: string }[]) 
     return;
   }
 
-  const textarea = document.createElement("textarea");
+  const text = patterns.join("\n");
 
   try {
-    textarea.value = patterns.join("\n");
-    textarea.style.position = "fixed";
-    textarea.style.left = "-9999px";
-
-    document.body.appendChild(textarea);
-    textarea.select();
-
-    if (!document.execCommand("copy")) {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+    } else if (!legacyCopy(text)) {
       throw new Error("Copy command failed");
     }
-
     toast.success(t("Copied to clipboard"));
   } catch (e) {
+    if (navigator.clipboard) {
+      try {
+        if (legacyCopy(text)) {
+          toast.success(t("Copied to clipboard"));
+          return;
+        }
+      } catch (fallbackError) {
+        console.error("Fallback copy to clipboard failed:", fallbackError);
+      }
+    }
     console.error("Failed to copy to clipboard:", e);
     toast.error(t("Failed to copy"));
-  } finally {
-    textarea.remove();
   }
 }

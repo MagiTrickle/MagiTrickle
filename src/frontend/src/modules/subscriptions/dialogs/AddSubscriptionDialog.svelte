@@ -46,6 +46,7 @@
   let isLoading = $state(false);
   let error = $state<string | null>(null);
   let fetchError = $state(false);
+  let urlTouched = $state(false);
 
   let typeBreakdown = $derived.by(() => {
     const counts: Record<string, number> = {};
@@ -69,6 +70,7 @@
     isLoading = false;
     error = null;
     fetchError = false;
+    urlTouched = false;
   }
 
   function handleClose() {
@@ -86,6 +88,7 @@
   );
   let isErrorVisible = $derived(isDuplicate || fetchError);
   async function handleNext() {
+    urlTouched = true;
     if (!normalizedUrl || !isValidUrl) {
       error = t("Invalid URL");
       fetchError = true;
@@ -134,6 +137,7 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === "Enter") {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       if (step === 1) {
         if (isValidUrl && !isLoading) handleNext();
@@ -161,11 +165,19 @@
           <!-- svelte-ignore a11y_autofocus -->
           <input
             id="sub-url"
-            type="text"
+            type="url"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="next"
             bind:value={url}
             placeholder="https://example.com/list.txt"
-            class:invalid={url !== "" && !isValidUrl}
+            class:invalid={(urlTouched || isDuplicate) && url !== "" && !isValidUrl}
+            aria-invalid={(urlTouched || isDuplicate) && url !== "" && !isValidUrl}
             onkeydown={handleKeydown}
+            onblur={() => {
+              if (url !== "") urlTouched = true;
+            }}
             oninput={() => {
               error = null;
               fetchError = false;
@@ -233,6 +245,7 @@
                   handleIntervalChange(value, (next) => {
                     selectedInterval = next;
                   })}
+                ariaLabel={t("Update every")}
                 class="interval-select"
               />
             </div>
@@ -250,6 +263,7 @@
                   description: item.name,
                 }))}
                 bind:selected={selectedInterface}
+                ariaLabel={t("Interface")}
                 class="interface-select"
               />
             </div>
@@ -266,6 +280,7 @@
     <div class="button-container">
       {#if step === 1}
         <Button
+          type="button"
           class={fetchError ? "fail" : ""}
           onclick={handleNext}
           disabled={!isValidUrl || isLoading}
@@ -279,7 +294,7 @@
           </div>
         </Button>
       {:else}
-        <Button onclick={handleAdd} disabled={rules.length === 0} style="width: 100%">
+        <Button type="button" onclick={handleAdd} disabled={rules.length === 0} style="width: 100%">
           {t("Add")}</Button
         >
       {/if}
@@ -384,7 +399,11 @@
     border-color: var(--red) !important;
   }
 
-  /* Hack for autofill color */
+  /* Autofill styling */
+  input:autofill,
+  input:autofill:hover,
+  input:autofill:focus,
+  input:autofill:active,
   input:-webkit-autofill,
   input:-webkit-autofill:hover,
   input:-webkit-autofill:focus,
@@ -454,8 +473,10 @@
     font-style: italic;
   }
 
-  :global(.spin) {
-    animation: spin 1s linear infinite;
+  @media (prefers-reduced-motion: no-preference) {
+    :global(.spin) {
+      animation: spin 1s linear infinite;
+    }
   }
 
   @keyframes spin {

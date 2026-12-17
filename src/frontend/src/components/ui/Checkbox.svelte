@@ -62,9 +62,9 @@
 
   input {
     position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
+    inset: -2px;
+    width: calc(100% + 4px);
+    height: calc(100% + 4px);
     opacity: 0;
     margin: 0;
     cursor: inherit;

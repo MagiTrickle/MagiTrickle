@@ -16,25 +16,22 @@ export class HttpError extends Error {
   }
 }
 
-export async function fetcher<T>(...args: any[]): Promise<T> {
-  const url = args.shift();
-  const options = args[0] || {};
+export type FetcherOptions = RequestInit & {
+  silent?: boolean;
+};
+
+export async function fetcher<T>(url: string, options: FetcherOptions = {}): Promise<T> {
+  const { silent = false, ...fetchOptions } = options;
 
   if (token.current) {
-    options.headers = {
-      ...options.headers,
+    fetchOptions.headers = {
+      ...fetchOptions.headers,
       Authorization: `Bearer ${token.current}`,
     };
   }
 
-  if (args.length > 0) {
-    args[0] = options;
-  } else {
-    args.push(options);
-  }
-
   try {
-    const res = await fetch(`${API_BASE}${url}`, ...args);
+    const res = await fetch(`${API_BASE}${url}`, fetchOptions);
 
     if (res.status === 401 || res.status === 403) {
       token.reset();
@@ -48,7 +45,7 @@ export async function fetcher<T>(...args: any[]): Promise<T> {
   } catch (e) {
     console.error("Fetch error:", e);
 
-    if ((e as Error).message !== "Unauthorized") {
+    if (!silent && (e as Error).message !== "Unauthorized") {
       let errorMessage = t("Request failed");
       try {
         const resBody = JSON.parse((e as Error).message);
@@ -62,33 +59,38 @@ export async function fetcher<T>(...args: any[]): Promise<T> {
   }
 }
 
-fetcher.get = <T>(url: string) =>
+fetcher.get = <T>(url: string, options?: FetcherOptions) =>
   fetcher<T>(url, {
+    ...options,
     method: "GET",
   });
 
-fetcher.post = <T>(url: string, body: any) =>
+fetcher.post = <T>(url: string, body: any, options?: FetcherOptions) =>
   fetcher<T>(url, {
+    ...options,
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...options?.headers },
     body: JSON.stringify(body),
   });
 
-fetcher.put = <T>(url: string, body: any) =>
+fetcher.put = <T>(url: string, body: any, options?: FetcherOptions) =>
   fetcher<T>(url, {
+    ...options,
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...options?.headers },
     body: JSON.stringify(body),
   });
 
-fetcher.patch = <T>(url: string, body: any) =>
+fetcher.patch = <T>(url: string, body: any, options?: FetcherOptions) =>
   fetcher<T>(url, {
+    ...options,
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...options?.headers },
     body: JSON.stringify(body),
   });
 
-fetcher.delete = <T>(url: string) =>
+fetcher.delete = <T>(url: string, options?: FetcherOptions) =>
   fetcher<T>(url, {
+    ...options,
     method: "DELETE",
   });

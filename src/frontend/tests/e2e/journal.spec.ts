@@ -119,6 +119,19 @@ type JournalServer = {
   subscriptionFetches: number;
 };
 
+const TAB_NAMES: Record<string, string> = {
+  groups: "Groups",
+  subscriptions: "Subscriptions",
+  journal: "Journal",
+};
+
+async function openTab(page: Page, tab: string) {
+  if (tab === "groups") return;
+  const menuButton = page.locator(".mobile-dropdown-btn");
+  if (await menuButton.isVisible()) await menuButton.click();
+  await page.getByRole("tab", { name: TAB_NAMES[tab] ?? tab }).click();
+}
+
 /**
  * Mocks the API and the journal stream. Every connection gets hello plus the queued entries, then the stream
  * ends; the page reconnects with Last-Event-ID, which is how the queued entries reach it "live".
@@ -153,12 +166,11 @@ async function setup(
   };
 
   await page.addInitScript(
-    ({ tab, auth, locale }) => {
-      localStorage.setItem("active_tab", JSON.stringify({ value: tab }));
+    ({ auth, locale }) => {
       if (auth) localStorage.setItem("auth", JSON.stringify({ value: "test-token" }));
       if (locale) localStorage.setItem("locale", JSON.stringify({ value: locale }));
     },
-    { tab: options.tab ?? "journal", auth: options.auth ?? false, locale: options.locale },
+    { auth: options.auth ?? false, locale: options.locale },
   );
   await page.route("**/auth", (route) =>
     route.fulfill({ json: { enabled: options.auth ?? false } }),
@@ -197,6 +209,7 @@ async function setup(
   });
 
   await page.goto("/");
+  await openTab(page, options.tab ?? "journal");
   return server;
 }
 
@@ -258,7 +271,19 @@ test.describe("DNS journal", () => {
     });
 
     const routed = row(page, "notagoogle.com");
-    await routed.locator(".row").click();
+    await expect
+      .poll(() =>
+        routed.locator(".name").evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          return hit === el || el.contains(hit);
+        }),
+      )
+      .toBe(true);
+    await routed.locator(".result .more").click();
     const details = routed.locator(".details");
     await expect(details.locator(".answers li")).toHaveCount(2);
     await expect(details.locator(".answers")).toContainText("edge.example.net");
@@ -358,10 +383,10 @@ test.describe("DNS journal", () => {
   });
 
   test("warns when a subscription rule left the list", async ({ page }) => {
-    const server = await setup(page, {
+    await setup(page, {
+      subscriptions: [{ ...subscriptions[0], rules: [] }],
       initial: [entry("www.cdn.example.net", [subscriptionMatch("www.cdn.example.net")])],
     });
-    server.setSubscriptions([{ ...subscriptions[0], rules: [] }]);
     await row(page, "www.cdn.example.net").locator(".result .match").click();
     await expect(page.getByText("The rule is no longer there")).toBeVisible();
     await expect(page.getByRole("tab", { name: "Journal" })).toHaveAttribute(
@@ -432,12 +457,14 @@ test.describe("DNS journal", () => {
       { ...groupMatch(0, "p2p-fra1.discovery.steamserver.net"), rule: "steamserver.net" },
     ]);
     await page.reload();
+    await openTab(page, "journal");
     await expect(steam().locator(".result .match")).toHaveText("Broad");
     await expect(steam().locator("button.add")).toHaveCount(0);
 
     // And back: the rule is deleted, the history follows after the next reload.
     server.rematch("p2p-fra1.discovery.steamserver.net", []);
     await page.reload();
+    await openTab(page, "journal");
     await expect(steam().locator("button.add")).toBeVisible();
     await expect(steam().locator(".result .match")).toHaveCount(0);
   });
@@ -568,6 +595,65 @@ test.describe("DNS journal", () => {
     await expect(page.getByText("Too many open journals")).toBeVisible();
   });
 
+  test("stays in connecting state until the first stream succeeds", async ({ page }) => {
+    await setup(page, { status: 503 });
+    await expect(page.locator(".journal-page .status")).toHaveText("Connecting...");
+    await expect(page.locator(".journal-page .status")).toHaveAttribute(
+      "data-status",
+      "connecting",
+    );
+    await expect(page.getByText("No DNS queries yet")).toHaveCount(0);
+  });
+
+  test("aligns top controls with groups and subscriptions tabs", async ({ page }) => {
+    await setup(page, { tab: "groups" });
+
+    const measure = async (searchSel: string, buttonSel: string) => {
+      await expect(page.locator(searchSel)).toBeVisible();
+      return page.evaluate(
+        ([s, b]) => {
+          const sr = document.querySelector(s)!.getBoundingClientRect();
+          const br = document.querySelector(b)!.getBoundingClientRect();
+          return {
+            searchTop: Math.round(sr.top),
+            searchHeight: Math.round(sr.height),
+            searchWidth: Math.round(sr.width),
+            buttonTop: Math.round(br.top),
+            buttonHeight: Math.round(br.height),
+          };
+        },
+        [searchSel, buttonSel],
+      );
+    };
+
+    const groupsRect = await measure(
+      ".group-controls .search-container",
+      ".group-controls-actions button",
+    );
+
+    await openTab(page, "subscriptions");
+    const subsRect = await measure(
+      ".subscription-controls .search-container",
+      ".subscription-controls-actions button",
+    );
+
+    await openTab(page, "journal");
+    const journalConnectingRect = await measure(
+      ".journal-page .search-container",
+      ".journal-page .actions button",
+    );
+    expect(journalConnectingRect).toEqual(groupsRect);
+    expect(journalConnectingRect).toEqual(subsRect);
+
+    // Search width stays stable when status text changes (e.g. Reconnecting... -> Paused).
+    await page.locator(".controls .actions button[aria-pressed]").click();
+    const journalPausedRect = await measure(
+      ".journal-page .search-container",
+      ".journal-page .actions button",
+    );
+    expect(journalPausedRect).toEqual(groupsRect);
+  });
+
   test("works on a phone screen", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await setup(page, {
@@ -577,9 +663,38 @@ test.describe("DNS journal", () => {
       ],
     });
     await expect(rows(page)).toHaveCount(2);
-    const overflow = await page.evaluate(
+    await expect(page.locator(".journal-page .status")).toBeVisible();
+    await expect(page.locator(".journal-page .input-wrapper")).toHaveCSS("width", "0px");
+    const stacked = await page.evaluate(() => {
+      const status = document.querySelector(".journal-page .status")!.getBoundingClientRect();
+      const filter = document
+        .querySelector(".journal-page .filter [data-select-trigger]")!
+        .getBoundingClientRect();
+      return { above: status.bottom <= filter.top + 2, filterLeft: Math.round(filter.left) };
+    });
+    expect(stacked.above).toBe(true);
+
+    await page.locator(".controls .actions button[aria-pressed]").click();
+    const filterLeftAfterPause = await page.evaluate(() =>
+      Math.round(
+        document
+          .querySelector(".journal-page .filter [data-select-trigger]")!
+          .getBoundingClientRect().left,
+      ),
+    );
+    expect(filterLeftAfterPause).toBe(stacked.filterLeft);
+
+    const overflowCollapsed = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
     );
-    expect(overflow).toBe(false);
+    expect(overflowCollapsed).toBe(false);
+
+    await page.locator(".journal-page .search-container").click();
+    await expect(page.locator(".journal-page .search-input")).toBeFocused();
+    await expect(page.locator(".journal-page .search-input")).toHaveCSS("opacity", "1");
+    const overflowExpanded = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    expect(overflowExpanded).toBe(false);
   });
 });

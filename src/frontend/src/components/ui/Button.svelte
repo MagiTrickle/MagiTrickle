@@ -54,6 +54,11 @@
       border: 1px solid var(--bg-light-extra);
     }
 
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
     :global(&.fail) {
       color: var(--red);
       box-shadow: 0 0 5px var(--red);
@@ -119,7 +124,7 @@
       padding: 0.6rem;
       border: 1px solid transparent !important;
       background: transparent !important;
-      color: color-mix(in srgb, var(--accent), transparent 20%);
+      color: color-mix(in oklab, var(--accent), transparent 20%);
       clip-path: inset(0 round 0.5rem);
       transition:
         color 0.3s ease,
@@ -136,8 +141,10 @@
       z-index: -2;
       background-color: var(--bg-light-extra);
       background-image: conic-gradient(transparent 180deg, var(--accent) 360deg);
-      animation: border-spin 3s linear infinite;
-      animation-play-state: paused;
+      @media (prefers-reduced-motion: no-preference) {
+        animation: border-spin 3s linear infinite;
+        animation-play-state: paused;
+      }
       transition:
         background-color 0.3s ease,
         opacity 0.3s ease;
@@ -164,7 +171,7 @@
   button.inactive {
     & {
       cursor: default;
-      opacity: 0.3;
+      opacity: 0.45;
     }
     &:hover {
       background-color: transparent;

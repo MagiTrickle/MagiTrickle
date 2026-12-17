@@ -2,6 +2,8 @@
   import { Dialog } from "bits-ui";
   import { createEventDispatcher } from "svelte";
 
+  import { t } from "../../data/locale.svelte";
+
   import { Add } from "./icons";
 
   export let open = false;
@@ -11,6 +13,7 @@
   export let maxWidth = 300;
 
   let textArea: HTMLTextAreaElement;
+  let modalEl: HTMLDivElement | null = null;
 
   export let triedSubmit = false;
 
@@ -19,6 +22,17 @@
   function handleOpenChange(v: boolean) {
     if (!v) dispatch("close");
   }
+
+  function handleOpenAutoFocus(e: Event) {
+    const target =
+      modalEl?.querySelector<HTMLElement>("[autofocus]:not([disabled])") ??
+      modalEl?.querySelector<HTMLElement>(
+        "form input:not([type='hidden']):not([disabled]), form textarea:not([disabled]), form select:not([disabled]), form [data-select-trigger]:not([disabled])",
+      );
+    if (!target) return;
+    e.preventDefault();
+    target.focus();
+  }
 </script>
 
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
@@ -26,16 +40,13 @@
   <Dialog.Content
     class="dialog"
     escapeKeydownBehavior="close"
-    onOpenAutoFocus={(e) => {
-      e.preventDefault();
-      // textArea?.focus();
-    }}
+    onOpenAutoFocus={handleOpenAutoFocus}
     style={`--generic-dialog-max-width: ${maxWidth}px`}
   >
     {#snippet child({ props })}
-      <div {...props} class="modal">
+      <div {...props} bind:this={modalEl} class="modal">
         <Dialog.Title class="title">{title}</Dialog.Title>
-        <Dialog.Close class="close">
+        <Dialog.Close class="close" aria-label={t("Close")}>
           <Add size={22} style="transform:rotate(45deg)" />
         </Dialog.Close>
         <form on:submit|preventDefault={() => dispatch("submit")}>
@@ -46,8 +57,7 @@
                 bind:value={textareaValue}
                 placeholder={textareaPlaceholder}
                 class:invalid={triedSubmit && !textareaValue.trim()}
-                on:input={(e) =>
-                  dispatch("textareaInput", (e.target as HTMLTextAreaElement).value)}
+                on:input={(e) => dispatch("textareaInput", (e.target as HTMLTextAreaElement).value)}
               ></textarea>
             </slot>
           </div>
@@ -86,7 +96,7 @@
     box-shadow: 0 0 0 2px var(--accent-light, #aaf2ff33);
   }
   textarea.invalid {
-    border-color: var(--danger) !important;
+    border-color: var(--red) !important;
   }
 
   .actions {
@@ -103,10 +113,7 @@
 
   :global([data-dialog-overlay]) {
     position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
-    height: 100vh;
+    inset: 0;
     display: flex;
     justify-content: center;
     align-items: center;
@@ -209,6 +216,10 @@
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
     background: var(--bg-light-extra);
     opacity: 1;
+  }
+  :global(button[data-dialog-close].close:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   :global(button[data-dialog-close].submit) {

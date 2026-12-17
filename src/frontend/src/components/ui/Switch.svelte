@@ -17,6 +17,7 @@
   :global {
     [data-switch-root] {
       & {
+        position: relative;
         height: 18px;
         min-height: 18px;
         width: 32px;
@@ -30,8 +31,11 @@
         border: none;
       }
 
-      &:focus-visible {
-        outline: none;
+      /* Expand vertical hit target to 24px (WCAG 2.5.8) without altering visual height. */
+      &::after {
+        content: "";
+        position: absolute;
+        inset: -3px 0;
       }
 
       &:disabled {
@@ -41,6 +45,11 @@
 
       &:hover {
         outline: 1px solid var(--bg-light-extra);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
 
       &[data-state="checked"] {

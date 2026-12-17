@@ -518,10 +518,14 @@ export class SubscriptionsStore {
         rules: SubscriptionRule[];
         lastUpdate: number;
         url?: string;
-      }>(`/subscriptions/${subscription.id}/sync`, {
-        url: normalizedUrl,
-        fetchInterface: subscription.fetchInterface ?? "",
-      });
+      }>(
+        `/subscriptions/${subscription.id}/sync`,
+        {
+          url: normalizedUrl,
+          fetchInterface: subscription.fetchInterface ?? "",
+        },
+        { silent: true },
+      );
 
       this.tracker.acknowledgeUpdate(subscription, {
         url: updated.url ?? normalizedUrl,
@@ -536,36 +540,23 @@ export class SubscriptionsStore {
       if (error instanceof HttpError && error.status === 409) {
         // Подписку изменили, пока сервер её скачивал; результат отброшен.
         toast.error(t("Subscription was changed during sync, try again"));
+      } else if (!(error instanceof Error && error.message === "Unauthorized")) {
+        toast.error(t("Failed to sync"));
       }
     } finally {
       overlay.hide();
     }
   }
 
-  async deleteSubscription(index: number, confirmed = false) {
-    if (!confirmed && !confirm(t("Delete this subscription?"))) return;
-
+  deleteSubscription = (index: number) => {
     const removed = this.data[index];
     if (!removed) return;
 
-    overlay.show(t("deleting subscription..."));
-    try {
-      await fetcher.delete(`/subscriptions/${removed.id}`);
-      const currentIndex = this.data.findIndex((item) => item.id === removed.id);
-      if (currentIndex >= 0) {
-        this.data.splice(currentIndex, 1);
-      }
-      this.tracker.acknowledgeDelete(this.data, removed.id);
-      delete this.open_state[removed.id];
-      this.removeForcedGroup(removed.id);
-      this.markDataRevision();
-      toast.success(t("Deleted"));
-    } catch (error) {
-      console.error(error);
-    } finally {
-      overlay.hide();
-    }
-  }
+    this.data.splice(index, 1);
+    delete this.open_state[removed.id];
+    this.removeForcedGroup(removed.id);
+    this.markDataRevision();
+  };
 
   async addSubscription(payload: AddSubscriptionPayload) {
     const nextSubscription: Subscription = {
@@ -580,9 +571,9 @@ export class SubscriptionsStore {
       interval: payload.interval,
     };
 
-    overlay.show(t("Adding..."));
+    overlay.show(t("adding subscription..."));
     try {
-      await fetcher.post("/subscriptions", nextSubscription);
+      await fetcher.post("/subscriptions", nextSubscription, { silent: true });
       this.data.unshift(nextSubscription);
       this.tracker.acknowledgeNewItem(this.data, nextSubscription, "start");
       this.open_state[nextSubscription.id] = true;
@@ -593,7 +584,9 @@ export class SubscriptionsStore {
       toast.success(t("Added"));
     } catch (error) {
       console.error(error);
-      toast.error(t("Failed to add subscription"));
+      if (!(error instanceof Error && error.message === "Unauthorized")) {
+        toast.error(t("Failed to add subscription"));
+      }
     } finally {
       overlay.hide();
     }

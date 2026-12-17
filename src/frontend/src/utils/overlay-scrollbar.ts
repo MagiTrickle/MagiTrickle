@@ -200,8 +200,26 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
   resizeObserver.observe(document.documentElement);
 
   if (options.targetSelector) {
-    const mutationObserver = new MutationObserver(scheduleSync);
-    mutationObserver.observe(document.body, { childList: true, subtree: true });
+    const targetSelector = options.targetSelector;
+    // Resync on tab activation and target visibility changes without observing childList churn.
+    const mutationObserver = new MutationObserver((records) => {
+      if (
+        records.some((record) => {
+          const el = record.target;
+          return (
+            el instanceof Element &&
+            (el.hasAttribute("data-tabs-content") || el.matches(targetSelector))
+          );
+        })
+      ) {
+        scheduleSync();
+      }
+    });
+    mutationObserver.observe(document.getElementById("app") ?? document.body, {
+      attributes: true,
+      attributeFilter: ["data-state", "style", "hidden"],
+      subtree: true,
+    });
   }
 
   thumb.addEventListener("pointerdown", (event) => {
@@ -222,7 +240,10 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
 
     state.scrollRatio = maxThumbTop > 0 && scrollable > 0 ? scrollable / maxThumbTop : 1;
 
-    state.scrollStart = Math.min(Math.max(state.scrollStart - offsetTop, 0), Math.max(scrollable, 0));
+    state.scrollStart = Math.min(
+      Math.max(state.scrollStart - offsetTop, 0),
+      Math.max(scrollable, 0),
+    );
 
     thumb.setPointerCapture(event.pointerId);
     setVisible(track, state);

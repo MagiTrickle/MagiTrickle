@@ -57,3 +57,5 @@ export { default as Scan } from "lucide-svelte/icons/scan";
 export { default as Journal } from "lucide-svelte/icons/scroll-text";
 export { default as Pause } from "lucide-svelte/icons/pause";
 export { default as Play } from "lucide-svelte/icons/play";
+export { default as Eye } from "lucide-svelte/icons/eye";
+export { default as EyeOff } from "lucide-svelte/icons/eye-off";

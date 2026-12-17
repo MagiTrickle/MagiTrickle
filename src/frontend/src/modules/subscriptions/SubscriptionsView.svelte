@@ -51,12 +51,12 @@
     for (const item of selectedItems) Object.assign(item, update);
     store.markDataRevision();
   }
-  async function deleteSelected() {
+  function deleteSelected() {
     if (!confirm(`${t("Delete selected items?")} (${selectedItems.length})`)) return;
     const ids = selectedItems.map((item) => item.id);
     for (const id of ids) {
       const index = store.data.findIndex((item) => item.id === id);
-      if (index >= 0) await store.deleteSubscription(index, true);
+      if (index >= 0) store.deleteSubscription(index);
     }
     selectedIds = selectedIds.filter((id) => store.data.some((item) => item.id === id));
   }

@@ -179,6 +179,7 @@ test.describe("Subscriptions", () => {
 
     await page.locator(".subscription-controls-actions button").last().click();
     const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("#sub-url")).toBeFocused();
     await dialog.locator("#sub-url").fill("https://blocked.example/list.txt");
     await dialog.locator("#sub-fetch-interface [data-select-trigger]").click();
     await page.getByRole("option", { name: "wlan0" }).click();
@@ -191,5 +192,47 @@ test.describe("Subscriptions", () => {
 
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
     await expect.poll(() => state.addedBody?.fetchInterface).toBe("wlan0");
+  });
+
+  test("deletes a subscription immediately without confirm and persists on save", async ({
+    page,
+  }) => {
+    const state = await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://one.example/list.txt", "One"),
+      makeSubscription("b1c2d3e4", "https://two.example/list.txt", "Two"),
+    ]);
+
+    let dialogCount = 0;
+    let deleteRequests = 0;
+    page.on("dialog", async (dialog) => {
+      dialogCount += 1;
+      await dialog.dismiss();
+    });
+    await page.route("**/subscriptions/*", async (route) => {
+      if (route.request().method() === "DELETE") {
+        deleteRequests += 1;
+        await route.fulfill({ json: { status: "ok" } });
+        return;
+      }
+      await route.fallback();
+    });
+
+    const deleteButton = page.locator(".action.delete button").last();
+    await deleteButton.hover();
+    await expect(page.locator("#global-tooltip")).toBeVisible();
+    await deleteButton.click();
+
+    await expect(page.locator(".subscription-panel")).toHaveCount(1);
+    await expect(page.locator("#global-tooltip")).toHaveCount(0);
+    expect(dialogCount).toBe(0);
+    expect(deleteRequests).toBe(0);
+
+    const saveButton = page.locator("#save-subscriptions");
+    await expect(saveButton).not.toHaveClass(/inactive/);
+    await saveButton.click();
+
+    await expect(page.getByText("Saved")).toBeVisible();
+    await expect(saveButton).toHaveClass(/inactive/);
+    expect(state.savedBody?.subscriptions.map((item) => item.id)).toEqual(["a1b2c3d4"]);
   });
 });

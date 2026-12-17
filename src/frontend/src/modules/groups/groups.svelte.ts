@@ -3,22 +3,23 @@ import { tick } from "svelte";
 import { t } from "../../data/locale.svelte";
 import { navigation } from "../../data/navigation.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
+
+import { type Group, type Rule } from "../../types";
 import { defaultGroup, defaultRule } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
 import { fetcher } from "../../utils/fetcher";
-import { type Group, type Rule } from "../../types";
-import { isValidRule } from "../../utils/rule-validators";
 import { type SortDirection, type SortField } from "../../utils/rule-sorter";
-import { captureRuleMove } from "./rule-motion";
+import { isValidRule } from "../../utils/rule-validators";
 import {
-  cloneGroupWithNewIds as cloneGroupWithNewIdsData,
   cloneGroupsWithNewIds as cloneGroupsWithNewIdsData,
+  cloneGroupWithNewIds as cloneGroupWithNewIdsData,
   prependGroups as prependGroupsData,
   prependRules as prependRulesData,
   restoreGroupRulesOrder as restoreGroupRulesOrderData,
   sortGroupRules as sortGroupRulesData,
   toConfigPayload as toConfigPayloadData,
 } from "./groups-data";
+import { captureRuleMove } from "./rule-motion";
 
 export const GROUPS_STORE_CONTEXT = Symbol("groups-store");
 
@@ -404,7 +405,10 @@ export class GroupsStore {
     this.searchRuleMatchMaskById = new Map();
   }
 
-  #splitSearchHighlightSegments(value: string, query: string): SearchHighlightSegment[] | undefined {
+  #splitSearchHighlightSegments(
+    value: string,
+    query: string,
+  ): SearchHighlightSegment[] | undefined {
     if (!value || !query) return undefined;
 
     const source = `${value}`;
@@ -798,10 +802,8 @@ export class GroupsStore {
 
   isRuleDuplicate = (ruleId: string) => this.duplicateRuleIds.has(ruleId);
   getRuleSearchMatchMask = (ruleId: string) => this.searchRuleMatchMaskById.get(ruleId) ?? 0;
-  getSearchHighlightParts = (
-    value: string,
-    query: string,
-  ): SearchHighlightSegment[] | undefined => this.#splitSearchHighlightSegments(value, query);
+  getSearchHighlightParts = (value: string, query: string): SearchHighlightSegment[] | undefined =>
+    this.#splitSearchHighlightSegments(value, query);
 
   pinDuplicateByRuleId = (ruleId: string) => {
     const key = this.#resolveDuplicateKey(ruleId);
@@ -966,7 +968,9 @@ export class GroupsStore {
     }
     if (!focus) return;
     await tick();
-    const el = document.querySelector(`.rule[data-group-uuid="${group.id}"][data-uuid="${rule.id}"]`);
+    const el = document.querySelector(
+      `.rule[data-group-uuid="${group.id}"][data-uuid="${rule.id}"]`,
+    );
     if (el) {
       el.querySelector<HTMLInputElement>("div.name input")?.focus();
     }
@@ -1037,11 +1041,7 @@ export class GroupsStore {
     void animateMove();
   }
 
-  changeGroupIndex(
-    from_index: number,
-    to_index: number,
-    insert: "before" | "after" = "before",
-  ) {
+  changeGroupIndex(from_index: number, to_index: number, insert: "before" | "after" = "before") {
     if (from_index === to_index && insert !== "after") return;
 
     if (from_index < 0 || from_index >= this.data.length) return;
@@ -1167,6 +1167,12 @@ export class GroupsStore {
 
   async #yieldToMain() {
     if (typeof window === "undefined") return;
+    const scheduler = (window as Window & { scheduler?: { yield?: () => Promise<void> } })
+      .scheduler;
+    if (typeof scheduler?.yield === "function") {
+      await scheduler.yield();
+      return;
+    }
     await new Promise<void>((resolve) => {
       window.setTimeout(resolve, 0);
     });

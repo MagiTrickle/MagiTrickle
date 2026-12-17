@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "../../data/locale.svelte";
+
   import { Search } from "../ui/icons";
 
   type Props = {
@@ -32,7 +34,7 @@
   }
 </script>
 
-<div class={`page-search ${className}`}>
+<search class={`page-search ${className}`}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -50,13 +52,14 @@
         type="search"
         class="search-input"
         data-page-search
+        aria-label={placeholder || t("Search")}
         {placeholder}
         bind:value
         onkeydown={handleInputKeydown}
       />
     </div>
   </div>
-</div>
+</search>
 
 <style>
   .page-search {
@@ -65,6 +68,7 @@
     flex: 0 1 auto;
     transition: flex-grow 0.3s ease;
     min-width: 0;
+    max-width: 100%;
   }
 
   .search-container {
@@ -82,6 +86,7 @@
     box-sizing: border-box;
     white-space: nowrap;
     width: auto;
+    max-width: 100%;
     transition:
       background-color 0.1s ease-in-out,
       border-color 0.1s ease-in-out,
@@ -116,7 +121,8 @@
   }
 
   .input-wrapper {
-    width: min(700px, 50vw);
+    width: min(600px, 55vw);
+    min-width: 0;
     margin-left: 0.3rem;
     overflow: hidden;
     transition:
@@ -127,7 +133,7 @@
   .search-container:focus-within .input-wrapper,
   .search-container:has(.search-input:not(:placeholder-shown)) .input-wrapper {
     margin-left: 0.3rem;
-    width: min(700px, 50vw);
+    width: min(600px, 55vw);
   }
 
   .search-input {
@@ -186,6 +192,11 @@
     .search-container:focus-within .input-wrapper,
     .search-container:has(.search-input:not(:placeholder-shown)) .input-wrapper {
       width: 100%;
+    }
+
+    .search-container:focus-within .search-input,
+    .search-container:has(.search-input:not(:placeholder-shown)) .search-input {
+      opacity: 1;
     }
   }
 </style>

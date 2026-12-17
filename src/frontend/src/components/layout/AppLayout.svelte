@@ -12,12 +12,27 @@
   import SnowField from "../feedback/SnowField.svelte";
   import HeaderSettings from "./HeaderSettings.svelte";
 
+  import { name as APP_TITLE } from "../../../static/manifest.json";
   import { Journal, LayoutList, Menu, RSS } from "../ui/icons";
 
   let isMenuOpen = $state(false);
   let isRenderCompleteGroups = $state(false);
   let isRenderCompleteSubscriptions = $state(false);
   let isRenderComplete = $derived(isRenderCompleteGroups && isRenderCompleteSubscriptions);
+
+  const TAB_TITLES: Record<string, string> = {
+    groups: "Groups",
+    subscriptions: "Subscriptions",
+    journal: "Journal",
+  };
+
+  $effect(() => {
+    const label = TAB_TITLES[navigation.activeTab];
+    document.title = label ? `${t(label)} — ${APP_TITLE}` : APP_TITLE;
+    return () => {
+      document.title = APP_TITLE;
+    };
+  });
 
   const toggleMenu = () => (isMenuOpen = !isMenuOpen);
   const closeMenu = () => (isMenuOpen = false);

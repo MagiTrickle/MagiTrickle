@@ -27,6 +27,7 @@
     SortAsc,
     SortDesc,
     SortNeutral,
+    TriangleAlert,
   } from "../../../components/ui/icons";
   import { createDragPreview, draggable, droppable } from "../../../lib/dnd";
   import { type Rule } from "../../../types";
@@ -78,6 +79,7 @@
     store.dataRevision;
     return group ? group.rules.some((rule) => !isValidRule(rule)) : false;
   });
+  let hasWarnings = $derived(duplicateConflicts.length > 0 || hasInvalidRules);
 
   function toggleOpen() {
     if (!group) return;
@@ -271,7 +273,6 @@
     <Collapsible.Root open={effectiveOpen} onOpenChange={toggleOpen}>
       <div
         class="group-header"
-        class:has-invalid={hasInvalidRules}
         data-group-index={group_index}
         use:droppable={{
           data: { rule_id: "", rule_index: 0, group_id: group.id, group_index },
@@ -309,13 +310,13 @@
                 placeholder={t("group name...")}
                 class="group-name"
                 class:search-text-hidden={hasGroupNameSearchHighlight}
-                class:has-warning={duplicateConflicts.length > 0}
+                class:has-warning={hasWarnings}
                 bind:value={group.name}
               />
               {#if hasGroupNameSearchHighlight && groupNameHighlightParts}
                 <div
                   class="search-highlight-overlay group-name-search-overlay"
-                  class:has-warning={duplicateConflicts.length > 0}
+                  class:has-warning={hasWarnings}
                   aria-hidden="true"
                 >
                   {#each groupNameHighlightParts as part}
@@ -334,6 +335,14 @@
                 isRuleHighlighted={store.isRuleHighlighted}
                 onConflictClick={handleDuplicateConflictClick}
               />
+            {:else if hasInvalidRules}
+              <div class="group-invalid-indicator">
+                <Tooltip value={t("Contains invalid rules")}>
+                  <span class="group-invalid-icon">
+                    <TriangleAlert size={18} />
+                  </span>
+                </Tooltip>
+              </div>
             {/if}
           </div>
         </div>
@@ -521,16 +530,6 @@
       border-radius: 0.5rem;
       background-color: var(--bg-light);
       position: relative;
-      transition:
-        background-color 0.12s ease,
-        box-shadow 0.12s ease;
-    }
-
-    &.has-invalid {
-      background-color: color-mix(in oklab, var(--red) 8%, var(--bg-light));
-      box-shadow:
-        0 0 0 1px var(--red),
-        0 0 0 2px color-mix(in oklab, var(--red) 40%, transparent);
     }
   }
 
@@ -618,7 +617,8 @@
     flex: 1 1 auto;
   }
 
-  .group-name-wrap :global([data-dropdown-menu-trigger]) {
+  .group-name-wrap :global([data-dropdown-menu-trigger]),
+  .group-invalid-indicator {
     position: absolute;
     right: 0;
     top: 0;
@@ -626,6 +626,18 @@
     display: flex;
     align-items: center;
     z-index: 2;
+  }
+
+  .group-invalid-indicator {
+    padding: 0.4rem;
+    border: 1px solid transparent;
+  }
+
+  .group-invalid-icon {
+    color: var(--yellow);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .group-name-field {

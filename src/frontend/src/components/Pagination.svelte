@@ -39,7 +39,15 @@
       {t("of")} <span class="highlight">{totalItems}</span>
     </div>
     <div class="controls">
-      <Button small onclick={goPrev} inactive={currentPage === 1} title={t("Previous Page")}>
+      <Button
+        type="button"
+        small
+        onclick={goPrev}
+        disabled={currentPage === 1}
+        inactive={currentPage === 1}
+        title={t("Previous Page")}
+        aria-label={t("Previous Page")}
+      >
         <ChevronLeft size={20} />
       </Button>
 
@@ -47,7 +55,15 @@
         {currentPage} / {totalPages}
       </span>
 
-      <Button small onclick={goNext} inactive={currentPage === totalPages} title={t("Next Page")}>
+      <Button
+        type="button"
+        small
+        onclick={goNext}
+        disabled={currentPage === totalPages}
+        inactive={currentPage === totalPages}
+        title={t("Next Page")}
+        aria-label={t("Next Page")}
+      >
         <ChevronRight size={20} />
       </Button>
     </div>

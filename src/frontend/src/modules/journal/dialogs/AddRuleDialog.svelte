@@ -151,6 +151,7 @@
           id="journal-rule-pattern"
           class="pattern"
           class:invalid={triedSubmit && !patternValid}
+          aria-invalid={triedSubmit && !patternValid}
           bind:value={pattern}
           autocomplete="off"
           spellcheck="false"

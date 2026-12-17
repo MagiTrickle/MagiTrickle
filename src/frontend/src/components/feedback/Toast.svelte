@@ -36,8 +36,20 @@
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
   }
 
+  function prefersReducedMotion() {
+    return (
+      typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
   function toastEnter(node: Element) {
     const opacity = Number(getComputedStyle(node).opacity);
+    if (prefersReducedMotion()) {
+      return {
+        duration: 120,
+        css: (t: number) => `opacity: ${Math.max(0, Math.min(1, t * opacity))};`,
+      };
+    }
     return {
       duration: 320,
       easing: backOut,
@@ -57,6 +69,12 @@
 
   function toastLeave(node: Element) {
     const opacity = Number(getComputedStyle(node).opacity);
+    if (prefersReducedMotion()) {
+      return {
+        duration: 120,
+        css: (t: number) => `opacity: ${Math.max(0, Math.min(1, t * opacity))};`,
+      };
+    }
     const isLast = (node as HTMLElement).dataset.last === "true";
     return {
       duration: isLast ? 420 : 220,
@@ -98,6 +116,10 @@
     timers.set(id, timer);
   }
 
+  function pauseToastRemoval(id: string) {
+    clearToastTimer(id);
+  }
+
   function onToastEvent(event: WindowEventMap["toast"]) {
     const nextToast: ToastItem = {
       id: createId(),
@@ -122,15 +144,25 @@
   });
 </script>
 
-<div class="stack" aria-live="polite">
+<div class="stack">
   {#each toasts as toast, index (toast.id)}
-    <div class="toast-slot" animate:flip={{ duration: 240, easing: cubicInOut }}>
+    <div
+      class="toast-slot"
+      animate:flip={{ duration: prefersReducedMotion() ? 0 : 240, easing: cubicInOut }}
+    >
       <div
         class="toast"
+        role={toast.type === "error" ? "alert" : "status"}
         data-last={index === toasts.length - 1}
         style={`--toast-accent: ${toastAccent(toast.type)};`}
         in:toastEnter
         out:toastLeave
+        onpointerenter={(event) => {
+          if (event.pointerType === "mouse") pauseToastRemoval(toast.id);
+        }}
+        onpointerleave={(event) => {
+          if (event.pointerType === "mouse") scheduleToastRemoval(toast.id);
+        }}
       >
         <div class="icon">
           {#if toast.type === "success"}
@@ -158,7 +190,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.6rem;
-    z-index: 15;
+    z-index: 20;
     align-items: center;
   }
 
@@ -181,7 +213,6 @@
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
     background: var(--bg-light);
     backdrop-filter: blur(6px);
-    will-change: transform, opacity, filter;
   }
 
   .content {

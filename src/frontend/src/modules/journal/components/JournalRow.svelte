@@ -3,7 +3,7 @@
 
   import Button from "../../../components/ui/Button.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
-  import { t } from "../../../data/locale.svelte";
+  import { locale, t } from "../../../data/locale.svelte";
   import { navigation } from "../../../data/navigation.svelte";
 
   import { Add, LayoutList, MoveDown, RSS } from "../../../components/ui/icons";
@@ -71,22 +71,18 @@
 {/snippet}
 
 <div class="entry" class:expanded data-entry-id={entry.id}>
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="row"
-    role="button"
-    tabindex="0"
-    aria-expanded={expanded}
-    onclick={ontoggle}
-    onkeydown={(event) => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        ontoggle();
-      }
+    onclick={(event) => {
+      if ((event.target as Element).closest("button, a")) return;
+      if (window.getSelection()?.toString()) return;
+      ontoggle();
     }}
   >
     <span class="meta">
-      <span class="time">{formatTime(entry.time)}</span>
+      <span class="time">{formatTime(entry.time, locale.current)}</span>
       <span class="client" title={entry.client}>{clientHost(entry.client)}</span>
       <span class="type">{entry.type}</span>
     </span>
@@ -116,7 +112,15 @@
         </button>
       {/if}
     </span>
-    <span class="chevron" class:open={expanded} aria-hidden="true"><MoveDown size={16} /></span>
+    <button
+      type="button"
+      class="row-toggle"
+      aria-expanded={expanded}
+      aria-label={entry.name}
+      onclick={ontoggle}
+    >
+      <span class="chevron" class:open={expanded} aria-hidden="true"><MoveDown size={16} /></span>
+    </button>
   </div>
 
   {#if expanded}
@@ -155,7 +159,7 @@
             <span class="muted">{t("No group matched: the traffic goes the default route")}</span>
           {:else}
             <ul class="matches">
-              {#each [...entry.matches].reverse() as match, index}
+              {#each entry.matches.toReversed() as match, index}
                 <li class:overridden={index > 0}>
                   <span class="match-kind">
                     {#if match.kind === "group"}
@@ -191,6 +195,14 @@
 <style>
   .entry {
     border-bottom: 1px solid var(--border-light);
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 2.7rem;
+  }
+
+  @supports not (content-visibility: auto) {
+    .entry {
+      contain: layout style paint;
+    }
   }
 
   .entry.expanded {
@@ -205,12 +217,28 @@
     min-height: 2.4rem;
     padding: 0.15rem 0.6rem;
     cursor: pointer;
-    outline: none;
   }
 
   .row:hover,
-  .row:focus-visible {
+  .row:has(.row-toggle:focus-visible) {
     background: var(--bg-light);
+  }
+
+  .row-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    border-radius: 0.25rem;
+  }
+
+  .row-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .time,
@@ -427,7 +455,7 @@
     .result {
       grid-area: result;
     }
-    .chevron {
+    .row-toggle {
       grid-area: chevron;
     }
 

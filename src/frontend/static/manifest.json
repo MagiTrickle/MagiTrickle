@@ -3,6 +3,8 @@
     "short_name": "MagiTrickle",
     "start_url": "/",
     "display": "standalone",
+    "theme_color": "#14151e",
+    "background_color": "#14151e",
     "icons": [
         {
             "src": "/static/favicon.png",

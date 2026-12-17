@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
 
+  import PageSearch from "../../components/layout/PageSearch.svelte";
+  import PageToolbar from "../../components/layout/PageToolbar.svelte";
   import Button from "../../components/ui/Button.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import Select from "../../components/ui/Select.svelte";
@@ -11,7 +13,7 @@
   import AddRuleDialog from "./dialogs/AddRuleDialog.svelte";
   import { JournalStore, type MatchFilter } from "./journal.svelte";
 
-  import { Clear, Pause, Play, Save, Search } from "../../components/ui/icons";
+  import { Clear, Pause, Play, Save } from "../../components/ui/icons";
   import type { JournalEntry } from "./types";
 
   const store = new JournalStore();
@@ -21,6 +23,7 @@
   );
   let active = $derived(navigation.activeTab === "journal");
   let listRef = $state<HTMLElement>();
+  let topSentinel = $state<HTMLDivElement>();
   let addFor = $state<JournalEntry | null>(null);
 
   const filterOptions = $derived([
@@ -35,15 +38,23 @@
 
   // Hidden tabs keep their scroll position meaningless for this list.
   $effect(() => {
-    if (!active) store.setScrolledAway(false);
+    if (!active || !topSentinel) {
+      store.setScrolledAway(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries.at(-1);
+        if (!entry) return;
+        store.setScrolledAway(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+      },
+      { rootMargin: "40px 0px 0px 0px" },
+    );
+    observer.observe(topSentinel);
+    return () => observer.disconnect();
   });
 
   onDestroy(() => store.destroy());
-
-  function handleScroll() {
-    if (!active || !listRef) return;
-    store.setScrolledAway(listRef.getBoundingClientRect().top < -40);
-  }
 
   function showNew() {
     if (store.paused) {
@@ -68,58 +79,65 @@
   );
 </script>
 
-<svelte:window onscroll={handleScroll} />
 <svelte:document
   onvisibilitychange={() => (pageVisible = document.visibilityState === "visible")}
 />
 
 <div class="journal-page">
-  <div class="controls">
-    <label class="search">
-      <Search size={20} />
-      <input
-        type="search"
-        data-page-search
+  <PageToolbar class="controls" actionsClass="journal-toolbar-actions" sticky={false}>
+    {#snippet search()}
+      <PageSearch
+        class="journal-controls-search"
         placeholder={t("Domain, client, IP or group...")}
         bind:value={store.search}
-        onkeydown={(event) => {
-          if (event.key === "Escape") store.search = "";
-        }}
       />
-    </label>
+    {/snippet}
 
-    <div class="filter">
-      <Select
-        options={filterOptions}
-        selected={store.matchFilter}
-        onValueChange={(value) => (store.matchFilter = value as MatchFilter)}
-        ariaLabel={t("Filter")}
-      />
-    </div>
+    {#snippet actions()}
+      <div class="status-filter">
+        {#if statusLabel}
+          <span class="status" data-status={store.paused ? "paused" : store.status}>
+            <span class="status-dot"></span>
+            {statusLabel}
+          </span>
+        {/if}
+        <div class="filter">
+          <Select
+            options={filterOptions}
+            selected={store.matchFilter}
+            onValueChange={(value) => (store.matchFilter = value as MatchFilter)}
+            ariaLabel={t("Filter")}
+          />
+        </div>
+      </div>
 
-    <div class="actions">
-      {#if statusLabel}
-        <span class="status" data-status={store.paused ? "paused" : store.status}>
-          <span class="status-dot"></span>
-          {statusLabel}
-        </span>
-      {/if}
-      <Tooltip value={store.paused ? t("Resume") : t("Pause")}>
-        <Button onclick={() => store.togglePaused()} aria-pressed={store.paused}>
-          {#if store.paused}
-            <Play size={22} />
-          {:else}
-            <Pause size={22} />
-          {/if}
-        </Button>
-      </Tooltip>
-      <Tooltip value={t("Clear (only in this tab)")}>
-        <Button onclick={() => store.clear()}>
-          <Clear size={22} />
-        </Button>
-      </Tooltip>
-    </div>
-  </div>
+      <div class="actions">
+        <Tooltip value={store.paused ? t("Resume") : t("Pause")}>
+          <Button
+            type="button"
+            onclick={() => store.togglePaused()}
+            aria-label={t("Pause")}
+            aria-pressed={store.paused}
+          >
+            {#if store.paused}
+              <Play size={22} />
+            {:else}
+              <Pause size={22} />
+            {/if}
+          </Button>
+        </Tooltip>
+        <Tooltip value={t("Clear (only in this tab)")}>
+          <Button
+            type="button"
+            onclick={() => store.clear()}
+            aria-label={t("Clear (only in this tab)")}
+          >
+            <Clear size={22} />
+          </Button>
+        </Tooltip>
+      </div>
+    {/snippet}
+  </PageToolbar>
 
   {#if groupsUnsaved}
     <div class="unsaved">
@@ -129,6 +147,12 @@
         <span>{t("Save")}</span>
       </Button>
     </div>
+  {/if}
+
+  {#if store.pending.length}
+    <button type="button" class="pending" onclick={showNew}>
+      {store.paused ? t("Resume") : t("Show new")} · +{store.pending.length}
+    </button>
   {/if}
 
   {#if store.status === "disabled"}
@@ -145,24 +169,19 @@
     </Placeholder>
   {:else if !store.entries.length && !store.pending.length && (store.status === "connecting" || store.status === "idle")}
     <Placeholder variant="loading" minHeight="auto">{t("Connecting...")}</Placeholder>
+  {:else if !store.entries.length && !store.pending.length && store.status === "reconnecting"}
+    <Placeholder variant="loading" minHeight="auto">{t("Reconnecting...")}</Placeholder>
   {:else if !store.entries.length && !store.pending.length}
     <Placeholder variant="neutral" minHeight="auto" subtitle={t("New queries will appear here")}>
       {t("No DNS queries yet")}
     </Placeholder>
+  {:else if store.entries.length && !store.filtered.length}
+    <Placeholder variant="empty" minHeight="auto">{t("No matches found")}</Placeholder>
   {/if}
 
-  {#if store.entries.length || store.pending.length}
+  {#if store.filtered.length}
     <div class="list" bind:this={listRef}>
-      {#if store.pending.length}
-        <button type="button" class="pending" onclick={showNew}>
-          {store.paused ? t("Resume") : t("Show new")} · +{store.pending.length}
-        </button>
-      {/if}
-
-      {#if store.entries.length && !store.filtered.length}
-        <Placeholder variant="empty" minHeight="auto">{t("No matches found")}</Placeholder>
-      {/if}
-
+      <div class="top-sentinel" bind:this={topSentinel} aria-hidden="true"></div>
       {#each store.visible as entry (entry.id)}
         <JournalRow
           {entry}
@@ -184,52 +203,41 @@
 <AddRuleDialog entry={addFor} onclose={() => (addFor = null)} />
 
 <style>
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin-bottom: 0.75rem;
-  }
-
-  .search {
-    flex: 1 1 auto;
+  :global(.journal-toolbar-actions) {
+    gap: 0.6rem;
     min-width: 0;
+  }
+
+  .status-filter {
     display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.55rem 0.7rem;
-    border-radius: 0.5rem;
-    border: 1px solid var(--bg-light-extra);
-    background: var(--bg-light);
-    color: var(--text-2);
-    cursor: text;
-  }
-
-  .search:focus-within {
-    border-color: var(--accent);
-    color: var(--text);
-  }
-
-  .search input {
-    flex: 1;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 0.1rem;
     min-width: 0;
-    border: 0;
-    outline: 0;
-    padding: 0;
-    background: transparent;
-    color: var(--text);
-    font: 1rem var(--font);
   }
 
   .filter {
-    flex: 0 0 13rem;
+    flex: 0 1 auto;
     min-width: 0;
+  }
+
+  .filter :global(.select-wrap),
+  .filter :global([data-select-root]),
+  .filter :global([data-select-trigger]) {
+    max-width: 100%;
+  }
+
+  .filter :global([data-select-trigger]) {
+    padding: 0.1rem 0.25rem;
+    font-size: 0.9rem;
   }
 
   .actions {
     display: flex;
     align-items: center;
-    gap: 0.25rem;
+    flex-shrink: 0;
+    gap: 0.5rem;
   }
 
   .status {
@@ -237,14 +245,15 @@
     align-items: center;
     justify-content: flex-end;
     gap: 0.35rem;
-    min-width: 5rem;
-    margin-right: 0.35rem;
-    font-size: 0.85rem;
+    padding-right: 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.1;
     color: var(--text-2);
     white-space: nowrap;
   }
 
   .status-dot {
+    flex-shrink: 0;
     width: 0.5rem;
     height: 0.5rem;
     border-radius: 50%;
@@ -280,11 +289,21 @@
   }
 
   .list {
+    position: relative;
     border: 1px solid var(--bg-light-extra);
     border-radius: 0.5rem;
     background: var(--bg-dark);
     overflow: clip;
     scroll-margin-top: 1rem;
+  }
+
+  .top-sentinel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
   }
 
   .pending {
@@ -319,21 +338,13 @@
     background: var(--bg-light);
   }
 
-  @media (max-width: 700px) {
-    .controls {
-      flex-wrap: wrap;
+  @media (max-width: 570px) {
+    :global(.journal-toolbar-actions) {
+      gap: 0.45rem;
     }
 
-    .search {
-      flex-basis: 100%;
-    }
-
-    .filter {
-      flex: 1 1 auto;
-    }
-
-    .status {
-      display: none;
+    .actions {
+      gap: 0.4rem;
     }
   }
 </style>

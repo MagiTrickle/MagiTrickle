@@ -106,17 +106,21 @@
 
   .content {
     font-size: 2rem;
-    background: linear-gradient(90deg, var(--text) 0 50%, var(--text-2) 0 100%);
-    background-size: 200% 100%;
-    animation: textAnimation 3s ease-in-out infinite;
-    color: transparent;
-    background-clip: text;
-    -webkit-background-clip: text;
+    color: var(--text);
     transform: translateY(0) scale(1);
     opacity: 1;
     transition:
       opacity 120ms ease,
       transform 120ms ease;
+
+    @media (prefers-reduced-motion: no-preference) {
+      background: linear-gradient(90deg, var(--text) 0 50%, var(--text-2) 0 100%);
+      background-size: 200% 100%;
+      animation: textAnimation 3s ease-in-out infinite;
+      color: transparent;
+      background-clip: text;
+      -webkit-background-clip: text;
+    }
   }
 
   @keyframes textAnimation {

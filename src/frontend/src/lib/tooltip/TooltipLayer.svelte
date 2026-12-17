@@ -5,6 +5,7 @@
 {#if tooltip.visible}
   <div
     id="global-tooltip"
+    role="tooltip"
     class="tooltip-content"
     style:left="{tooltip.x}px"
     style:top="{tooltip.y}px"

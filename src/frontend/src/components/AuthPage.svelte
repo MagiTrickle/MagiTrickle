@@ -1,16 +1,17 @@
 <script lang="ts">
   import { token } from "../data/auth.svelte";
   import { t } from "../data/locale.svelte";
-  import Button from "./ui/Button.svelte";
   import InfoDialog from "./InfoDialog.svelte";
+  import Button from "./ui/Button.svelte";
 
+  import logoUrl from "../assets/logo.svg";
   import { toast } from "../utils/events";
   import { fetcher } from "../utils/fetcher";
-  import { Info, Password, User } from "./ui/icons";
-  import logoUrl from "../assets/logo.svg";
+  import { Eye, EyeOff, Info, Password, User } from "./ui/icons";
 
   let login = $state("");
   let password = $state("");
+  let showPassword = $state(false);
   let loading = $state(false);
   let error = $state(false);
   let infoIsOpen = $state(false);
@@ -22,10 +23,14 @@
     loading = true;
     error = false;
     try {
-      const res = await fetcher.post<{ token?: string; error?: string }>("/auth", {
-        login,
-        password,
-      });
+      const res = await fetcher.post<{ token?: string; error?: string }>(
+        "/auth",
+        {
+          login,
+          password,
+        },
+        { silent: true },
+      );
       if (res.token) {
         token.current = res.token;
       }
@@ -40,7 +45,6 @@
       loading = false;
     }
   }
-
 </script>
 
 <div class="auth-page">
@@ -63,9 +67,15 @@
             <span class="icon"><User size={18} /></span>
             <input
               id="login"
+              name="username"
               type="text"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
               bind:value={login}
-              placeholder="..."
             />
           </div>
         </div>
@@ -75,10 +85,27 @@
             <span class="icon"><Password size={18} /></span>
             <input
               id="password"
-              type="password"
+              name="password"
+              type={showPassword ? "text" : "password"}
+              class="has-toggle"
+              autocomplete="current-password"
+              enterkeyhint="done"
+              required
               bind:value={password}
-              placeholder="..."
             />
+            <button
+              type="button"
+              class="toggle-password"
+              aria-label={t("Show password")}
+              aria-pressed={showPassword}
+              onclick={() => (showPassword = !showPassword)}
+            >
+              {#if showPassword}
+                <EyeOff size={18} />
+              {:else}
+                <Eye size={18} />
+              {/if}
+            </button>
           </div>
         </div>
         <div class="actions">
@@ -87,8 +114,8 @@
           </div>
           <div class="button-container">
             <Button
+              type="submit"
               class={error ? "fail" : ""}
-              onclick={submit}
               {disabled}
               inactive={disabled}
               style="width: 100%"
@@ -101,7 +128,13 @@
     </div>
   </div>
 
-  <button class="info-btn" title="Info" aria-label="Info" onclick={() => (infoIsOpen = true)}>
+  <button
+    type="button"
+    class="info-btn"
+    title={t("Info")}
+    aria-label={t("Info")}
+    onclick={() => (infoIsOpen = true)}
+  >
     <Info size={24} />
   </button>
 </div>
@@ -114,8 +147,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 100vh;
-    width: 100vw;
+    min-height: 100dvh;
+    width: 100%;
     box-sizing: border-box;
     overflow: hidden;
     background: linear-gradient(155deg, #10131d 0%, #111827 52%, #0f1420 100%);
@@ -128,8 +161,18 @@
     pointer-events: none;
     z-index: 0;
     background:
-      radial-gradient(78rem 52rem at 8% 20%, rgba(66, 189, 249, 0.08) 0%, rgba(66, 189, 249, 0.03) 38%, transparent 74%),
-      radial-gradient(72rem 56rem at 92% 82%, rgba(85, 158, 255, 0.07) 0%, rgba(85, 158, 255, 0.025) 40%, transparent 76%),
+      radial-gradient(
+        78rem 52rem at 8% 20%,
+        rgba(66, 189, 249, 0.08) 0%,
+        rgba(66, 189, 249, 0.03) 38%,
+        transparent 74%
+      ),
+      radial-gradient(
+        72rem 56rem at 92% 82%,
+        rgba(85, 158, 255, 0.07) 0%,
+        rgba(85, 158, 255, 0.025) 40%,
+        transparent 76%
+      ),
       radial-gradient(54rem 40rem at 52% 58%, rgba(11, 17, 30, 0.42) 0%, transparent 72%);
     filter: blur(16px);
     opacity: 0.72;
@@ -180,9 +223,9 @@
     background: var(--bg-light-extra);
   }
 
-  .info-btn:focus,
   .info-btn:focus-visible {
-    outline: none;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
     box-shadow: 0 0 10px 2px var(--bg-dark-extra);
   }
 
@@ -268,10 +311,33 @@
     box-sizing: border-box;
   }
 
-  input::placeholder {
-    font-family: var(--font);
+  input.has-toggle {
+    padding-right: 2.5rem;
+  }
+
+  .toggle-password {
+    position: absolute;
+    right: 0.45rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2rem;
+    min-height: 2rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.35rem;
+    background: transparent;
     color: var(--text-2);
-    opacity: 0.5;
+    cursor: pointer;
+  }
+
+  .toggle-password:hover {
+    color: var(--text);
+  }
+
+  .toggle-password:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   input:focus {
@@ -296,7 +362,9 @@
     gap: 0.35rem;
     opacity: 0;
     transform: translateY(0.15rem);
-    transition: opacity 0.45s ease, transform 0.45s ease;
+    transition:
+      opacity 0.45s ease,
+      transform 0.45s ease;
   }
 
   .helper-text.visible {

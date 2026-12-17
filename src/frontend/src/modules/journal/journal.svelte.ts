@@ -63,6 +63,7 @@ export class JournalStore {
   visible = $derived(this.filtered.slice(0, this.renderLimit));
 
   #wanted = false;
+  #connectedOnce = false;
   #abort: AbortController | null = null;
   #lastEventId = "";
   #retryDelay = RECONNECT_MIN_MS;
@@ -136,7 +137,9 @@ export class JournalStore {
   #scheduleReconnect() {
     if (!this.#wanted || this.#retryTimer !== null) return;
     // "disabled" and "busy" stay on screen while retrying: the server's answer is not going to change soon.
-    if (this.status === "live" || this.status === "connecting") this.status = "reconnecting";
+    if (this.status === "live" || (this.status === "connecting" && this.#connectedOnce)) {
+      this.status = "reconnecting";
+    }
     const delay = this.#retryDelay;
     this.#retryDelay = Math.min(this.#retryDelay * 2, RECONNECT_MAX_MS);
     this.#retryTimer = window.setTimeout(() => {
@@ -199,6 +202,7 @@ export class JournalStore {
         this.pending = [];
         this.expanded = {};
       }
+      if (hello.size > 0) this.#connectedOnce = true;
       this.status = hello.size > 0 ? "live" : "disabled";
       this.#retryDelay = RECONNECT_MIN_MS;
       return;

@@ -1,24 +1,13 @@
 import type { GroupsStore } from "../modules/groups/groups.svelte";
 import type { SubscriptionsStore } from "../modules/subscriptions/subscriptions.svelte";
-import { persistedState } from "../utils/persisted-state.svelte";
 
 export type AppTab = "groups" | "subscriptions" | "journal";
 
-const lastActiveTab = persistedState<string>("active_tab", "groups");
-
 /** App-wide navigation: lets one tab send the user to a rule on another one. */
 class Navigation {
-  activeTab = $state<string>(lastActiveTab.current);
+  activeTab = $state<string>("groups");
   groups = $state.raw<GroupsStore | null>(null);
   subscriptions = $state.raw<SubscriptionsStore | null>(null);
-
-  constructor() {
-    $effect.root(() => {
-      $effect(() => {
-        lastActiveTab.current = this.activeTab;
-      });
-    });
-  }
 
   /** Switches to the groups tab and highlights the rule; false if it is not there (anymore). */
   focusGroupRule(groupId: string, ruleId: string) {
