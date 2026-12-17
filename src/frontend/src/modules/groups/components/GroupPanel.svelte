@@ -337,7 +337,7 @@
               />
             {:else if hasInvalidRules}
               <div class="group-invalid-indicator">
-                <Tooltip value={t("Contains invalid rules")}>
+                <Tooltip value={t("Invalid rules")}>
                   <span class="group-invalid-icon">
                     <TriangleAlert size={18} />
                   </span>

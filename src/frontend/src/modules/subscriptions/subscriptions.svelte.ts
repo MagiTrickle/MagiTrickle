@@ -1,6 +1,5 @@
 import { interfaces } from "../../data/interfaces.svelte";
 import { t } from "../../data/locale.svelte";
-import { navigation } from "../../data/navigation.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
 
 import { type Subscription, type SubscriptionRule } from "../../types";
@@ -111,10 +110,6 @@ export class SubscriptionsStore {
     return errors;
   });
   valid_subscription_urls = $derived(this.subscriptionUrlErrors.size === 0);
-  isSaving = $state(false);
-  canSave = $derived(
-    this.tracker.isDirty && this.valid_rules && this.valid_subscription_urls && !this.isSaving,
-  );
 
   open_state = $state<Record<string, boolean>>({});
 
@@ -179,17 +174,6 @@ export class SubscriptionsStore {
 
   #setupEffects() {
     this.#dispose = $effect.root(() => {
-      $effect(() => {
-        if (typeof window === "undefined" || !this.canSave) return;
-
-        const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-          event.preventDefault();
-        };
-
-        window.addEventListener("beforeunload", handleBeforeUnload);
-        return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-      });
-
       $effect(() => {
         const query = this.normalizedSearch;
         this.dataRevision;
@@ -262,10 +246,6 @@ export class SubscriptionsStore {
   }
 
   destroy() {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("keydown", this.handleSaveShortcut);
-    }
-
     if (this.#dispose) {
       this.#dispose();
       this.#dispose = null;
@@ -287,10 +267,6 @@ export class SubscriptionsStore {
     } finally {
       this.dataLoaded = true;
     }
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("keydown", this.handleSaveShortcut);
-    }
   };
 
   /**
@@ -306,16 +282,6 @@ export class SubscriptionsStore {
     this.tracker = new ChangeTracker(fetched);
     this.dataRevision += 1;
     return true;
-  };
-
-  handleSaveShortcut = (event: KeyboardEvent) => {
-    if (navigation.activeTab !== "subscriptions") return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-      event.preventDefault();
-      if (this.canSave) {
-        this.saveChanges();
-      }
-    }
   };
 
   #resetForcedVisibility(searchKey: string) {
@@ -462,32 +428,85 @@ export class SubscriptionsStore {
     this.searchPending = false;
   }
 
-  saveChanges() {
-    if (!this.canSave || this.isSaving) return;
-    this.isSaving = true;
-    overlay.show(t("saving changes..."));
-
+  async persistChanges() {
     const rawData = $state.snapshot(this.data).map((subscription) => ({
       ...subscription,
       url: normalizeSubscriptionUrl(subscription.url),
     }));
-
-    fetcher
-      .put("/subscriptions", { subscriptions: rawData })
-      .then(() => {
-        this.tracker.reset(rawData);
-        toast.success(t("Saved"));
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.isSaving = false;
-        overlay.hide();
-      });
+    try {
+      await fetcher.put("/subscriptions", { subscriptions: rawData });
+      this.tracker.reset(rawData);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   markDataRevision = () => {
     this.dataRevision += 1;
   };
+
+  toConfigPayload() {
+    return $state
+      .snapshot(this.data)
+      .map(({ rules: _rules, lastUpdate: _lastUpdate, ...subscription }) => ({
+        ...subscription,
+        url: normalizeSubscriptionUrl(subscription.url),
+      }));
+  }
+
+  async importSubscriptions(subscriptions: Subscription[], replace: boolean) {
+    if (!subscriptions.length) return 0;
+
+    let failed = 0;
+    const imported = await Promise.all(
+      subscriptions.map(async (subscription): Promise<Subscription> => {
+        const url = normalizeSubscriptionUrl(subscription.url);
+        let rules: SubscriptionRule[] = [];
+        let lastUpdate = 0;
+
+        if (!validateSubscriptionUrl(url)) {
+          failed += 1;
+        } else {
+          try {
+            const query = new URLSearchParams({ url });
+            if (subscription.fetchInterface) {
+              query.set("fetchInterface", subscription.fetchInterface);
+            }
+            const res = await fetcher.get<{ rules?: SubscriptionRule[] }>(
+              `/subscriptions/rules?${query}`,
+              { silent: true },
+            );
+            rules = (res?.rules ?? []).map((rule) => ({ ...rule, id: randomId() }));
+            lastUpdate = Math.floor(Date.now() / 1000);
+          } catch (error) {
+            if (error instanceof Error && error.message === "Unauthorized") throw error;
+            console.error("Failed to fetch subscription rules during import:", url, error);
+            failed += 1;
+          }
+        }
+
+        return { ...subscription, id: randomId(), url, rules, lastUpdate };
+      }),
+    );
+
+    if (replace) {
+      this.finishedSubscriptionsCount = 0;
+      this.renderSubscriptionsLimit = 1;
+      this.data.splice(0, this.data.length);
+      this.open_state = {};
+    }
+
+    this.data.unshift(...imported);
+    this.fetchError = false;
+    if (this.searchActive) {
+      for (const subscription of imported) {
+        this.forceVisibleGroup(subscription.id);
+      }
+    }
+    this.markDataRevision();
+    return failed;
+  }
 
   normalizeSubscriptionUrl(index: number) {
     const subscription = this.data[index];

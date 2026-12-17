@@ -6,59 +6,69 @@
   import { t } from "../../../data/locale.svelte";
 
   import { Check, Scan } from "../../../components/ui/icons";
-  import type { Group } from "../../../types";
+  import type { Group, Subscription } from "../../../types";
 
   let {
     open = false,
     groups = [],
+    subscriptions = [],
     fileName = "",
     onclose,
     onimport,
   }: {
     open?: boolean;
     groups?: Group[];
+    subscriptions?: Subscription[];
     fileName?: string;
     onclose?: () => void;
-    onimport?: (data: { groups: Group[]; replace: boolean }) => void;
+    onimport?: (data: { groups: Group[]; subscriptions: Subscription[]; replace: boolean }) => void;
   } = $props();
 
   let triedSubmit = $state(false);
-  let selection = $state(new Set<number>());
+  let selection = $state(new Set<string>());
   let replaceMode = $state(false);
+
+  const allKeys = () => [
+    ...groups.map((_, index) => `g:${index}`),
+    ...subscriptions.map((_, index) => `s:${index}`),
+  ];
 
   $effect(() => {
     if (open) {
-      selection = new Set(groups.map((_, index) => index));
+      selection = new Set(allKeys());
       triedSubmit = false;
       replaceMode = false;
     }
   });
 
+  let totalCount = $derived(groups.length + subscriptions.length);
   let selectedCount = $derived(selection.size);
 
-  function toggleGroup(index: number, checked: boolean) {
+  function toggleItem(key: string, checked: boolean) {
     const next = new Set(selection);
-    if (checked) {
-      next.add(index);
-    } else {
-      next.delete(index);
-    }
+    if (checked) next.add(key);
+    else next.delete(key);
     selection = next;
   }
 
   function selectAll(value: boolean) {
-    selection = value ? new Set(groups.map((_, index) => index)) : new Set();
+    selection = value ? new Set(allKeys()) : new Set();
   }
 
   function submit() {
-    const selectedGroups = groups.filter((_, index) => selection.has(index));
+    const selectedGroups = groups.filter((_, index) => selection.has(`g:${index}`));
+    const selectedSubscriptions = subscriptions.filter((_, index) => selection.has(`s:${index}`));
 
-    if (!selectedGroups.length) {
+    if (!selectedGroups.length && !selectedSubscriptions.length) {
       triedSubmit = true;
       return;
     }
 
-    onimport?.({ groups: selectedGroups, replace: replaceMode });
+    onimport?.({
+      groups: selectedGroups,
+      subscriptions: selectedSubscriptions,
+      replace: replaceMode,
+    });
     close();
   }
 
@@ -78,11 +88,14 @@
   on:submit={submit}
 >
   <div slot="body" class="import-config">
+    {@const promptText = subscriptions.length
+      ? t("Select items to import")
+      : t("Select groups to import")}
     <p class="file-name">
       {#if fileName}
-        {t("Select groups to import")} - <i>{fileName}</i>
+        {promptText} - <i>{fileName}</i>
       {:else}
-        {t("Select groups to import")}
+        {promptText}
       {/if}
     </p>
     <div class="controls-row">
@@ -98,25 +111,51 @@
       </div>
 
       <div class="selected-count">
-        {selectedCount} / {groups.length}
+        {selectedCount} / {totalCount}
       </div>
     </div>
     <div class="group-list">
-      {#each groups as group, index (index)}
-        <label class="group-option">
-          <Checkbox
-            checked={selection.has(index)}
-            on:change={(event) => toggleGroup(index, event.detail.checked)}
-          />
-          <div class="group-info">
-            <span class="group-name">{group.name || `${t("Group")} ${index + 1}`}</span>
-            <span class="group-meta">#{group.rules.length}</span>
-          </div>
-        </label>
-      {/each}
+      {#if groups.length}
+        {#if subscriptions.length}
+          <div class="section-title">{t("Groups")}</div>
+        {/if}
+        {#each groups as group, index (index)}
+          <label class="group-option">
+            <Checkbox
+              checked={selection.has(`g:${index}`)}
+              on:change={(event) => toggleItem(`g:${index}`, event.detail.checked)}
+            />
+            <div class="group-info">
+              <span class="group-name">{group.name || `${t("Group")} ${index + 1}`}</span>
+              <span class="group-meta">#{group.rules.length}</span>
+            </div>
+          </label>
+        {/each}
+      {/if}
+      {#if subscriptions.length}
+        <div class="section-title">{t("Subscriptions")}</div>
+        {#each subscriptions as subscription, index (index)}
+          <label class="group-option">
+            <Checkbox
+              checked={selection.has(`s:${index}`)}
+              on:change={(event) => toggleItem(`s:${index}`, event.detail.checked)}
+            />
+            <div class="subscription-info">
+              <span class="group-name">
+                {subscription.name || subscription.url || `#${index + 1}`}
+              </span>
+              {#if subscription.name && subscription.url}
+                <span class="subscription-url" title={subscription.url}>{subscription.url}</span>
+              {/if}
+            </div>
+          </label>
+        {/each}
+      {/if}
     </div>
     {#if triedSubmit && !selectedCount}
-      <div class="validation">{t("Select at least one group")}</div>
+      <div class="validation">
+        {subscriptions.length ? t("Select at least one item") : t("Select at least one group")}
+      </div>
     {/if}
   </div>
   <div slot="actions" class="dialog-actions">
@@ -192,6 +231,18 @@
     scrollbar-gutter: stable;
   }
 
+  .section-title {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-2);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .section-title:not(:first-child) {
+    margin-top: 0.25rem;
+  }
+
   .group-option {
     display: flex;
     gap: 0.75rem;
@@ -209,6 +260,23 @@
     justify-content: space-between;
     gap: 0.75rem;
     width: 100%;
+    min-width: 0;
+  }
+
+  .subscription-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .subscription-url {
+    font-size: 0.8rem;
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .group-name {

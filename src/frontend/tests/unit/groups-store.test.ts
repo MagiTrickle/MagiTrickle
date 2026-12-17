@@ -1,10 +1,12 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 
-import { installSvelteRunesMocks } from "../mocks/setup-svelte-runes";
 import type { Group, Rule } from "../../src/types";
+import { installSvelteRunesMocks } from "../mocks/setup-svelte-runes";
 
 installSvelteRunesMocks();
+
+const { parseConfig } = await import("../../src/types");
 
 const {
   cloneGroupsWithNewIds,
@@ -32,19 +34,26 @@ const makeGroup = (id: string, rules: Rule[] = []): Group => ({
   rules,
 });
 
-describe("Groups data API", () => {
-  it("prepends groups in source order and updates open state", async () => {
-    const target: Group[] = [];
-    const openState: Record<string, boolean> = {};
+const makeExportedSubscription = (id: string, url = `https://${id}.example.com/list.txt`) => ({
+  id,
+  name: `sub-${id}`,
+  interface: "wg0",
+  fetchInterface: "wan0",
+  enable: true,
+  url,
+  interval: 86400,
+});
 
-    await prependGroups(target, openState, [makeGroup("g1"), makeGroup("g2")]);
+describe("Groups data API", () => {
+  it("prepends groups in source order", async () => {
+    const target: Group[] = [];
+
+    await prependGroups(target, [makeGroup("g1"), makeGroup("g2")]);
 
     assert.deepStrictEqual(
       target.map((group) => group.id),
       ["g1", "g2"],
     );
-    assert.strictEqual(openState.g1, true);
-    assert.strictEqual(openState.g2, true);
   });
 
   it("prepends rules with stable order", async () => {
@@ -112,5 +121,38 @@ describe("Groups data API", () => {
     payload.groups[0].name = "mutated";
 
     assert.strictEqual(groups[0].name, "group-g1");
+  });
+
+  it("parses configs with and without subscriptions", () => {
+    const legacy = parseConfig(
+      JSON.stringify({
+        groups: [makeGroup("a1b2c3d4", [makeRule("11223344")])],
+      }),
+    );
+    assert.strictEqual(legacy.groups.length, 1);
+    assert.deepStrictEqual(legacy.subscriptions, []);
+
+    const full = parseConfig(
+      JSON.stringify({
+        groups: [makeGroup("a1b2c3d4")],
+        subscriptions: [makeExportedSubscription("b2c3d4e5")],
+      }),
+    );
+    assert.strictEqual(full.groups.length, 1);
+    assert.strictEqual(full.subscriptions.length, 1);
+    assert.strictEqual(full.subscriptions[0].url, "https://b2c3d4e5.example.com/list.txt");
+    assert.strictEqual(full.subscriptions[0].fetchInterface, "wan0");
+    assert.deepStrictEqual(full.subscriptions[0].rules, []);
+    assert.strictEqual(full.subscriptions[0].lastUpdate, 0);
+
+    const subsOnly = parseConfig(
+      JSON.stringify({
+        subscriptions: [makeExportedSubscription("b2c3d4e5")],
+      }),
+    );
+    assert.deepStrictEqual(subsOnly.groups, []);
+    assert.strictEqual(subsOnly.subscriptions.length, 1);
+
+    assert.throws(() => parseConfig(JSON.stringify({ groups: [], subscriptions: "invalid" })));
   });
 });

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { Tabs } from "bits-ui";
+  import { tick } from "svelte";
 
   import { t } from "../../data/locale.svelte";
   import { navigation } from "../../data/navigation.svelte";
+  import ImportConfigDialog from "../../modules/groups/dialogs/ImportConfigDialog.svelte";
   import GroupsView from "../../modules/groups/GroupsView.svelte";
   import JournalView from "../../modules/journal/JournalView.svelte";
   import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
@@ -13,12 +15,22 @@
   import HeaderSettings from "./HeaderSettings.svelte";
 
   import { name as APP_TITLE } from "../../../static/manifest.json";
+  import { parseConfig, type Group, type Subscription } from "../../types";
+  import { overlay, toast } from "../../utils/events";
   import { Journal, LayoutList, Menu, RSS } from "../ui/icons";
 
   let isMenuOpen = $state(false);
   let isRenderCompleteGroups = $state(false);
   let isRenderCompleteSubscriptions = $state(false);
   let isRenderComplete = $derived(isRenderCompleteGroups && isRenderCompleteSubscriptions);
+
+  let importConfigModal = $state<{ open: boolean; fileName: string }>({
+    open: false,
+    fileName: "",
+  });
+  let importedGroups = $state<Group[]>([]);
+  let importedSubscriptions = $state<Subscription[]>([]);
+  let isImportingConfig = $state(false);
 
   const TAB_TITLES: Record<string, string> = {
     groups: "Groups",
@@ -34,21 +46,151 @@
     };
   });
 
+  $effect(() => {
+    if (typeof window === "undefined" || !navigation.hasUnsavedChanges) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  });
+
   const toggleMenu = () => (isMenuOpen = !isMenuOpen);
   const closeMenu = () => (isMenuOpen = false);
 
-  function handleSearchShortcut(event: KeyboardEvent) {
-    if (
-      event.isComposing ||
-      event.altKey ||
-      event.shiftKey ||
-      !(event.ctrlKey || event.metaKey) ||
-      event.code !== "KeyF"
-    ) {
+  function resetImportConfigModal() {
+    importConfigModal = { open: false, fileName: "" };
+    importedGroups = [];
+    importedSubscriptions = [];
+  }
+
+  function exportConfig() {
+    const payload = {
+      ...(navigation.groups?.toConfigPayload() ?? { groups: [] }),
+      subscriptions: navigation.subscriptions?.toConfigPayload() ?? [],
+    };
+    if (!payload.groups.length && !payload.subscriptions.length) {
+      toast.warning(t("Empty config exported"));
+    }
+    const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "config.mtrickle";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  function importConfig(event: Event) {
+    const input = event?.currentTarget as HTMLInputElement;
+    const file = input?.files?.[0];
+    if (!file) {
+      alert(t("Please select a CONFIG file to load."));
       return;
     }
 
+    const reader = new FileReader();
+    reader.onload = (loadEvent) => {
+      try {
+        const { groups, subscriptions } = parseConfig(loadEvent.target?.result as string);
+        if (!groups.length && !subscriptions.length) {
+          toast.error(t("Invalid config file"));
+          return;
+        }
+        importedGroups = groups;
+        importedSubscriptions = subscriptions;
+        importConfigModal = { open: true, fileName: file.name };
+      } catch (error) {
+        console.error("Error parsing CONFIG:", error);
+        toast.error(t("Invalid config file"));
+      }
+    };
+    reader.onerror = (loadEvent) => {
+      console.error("Error reading file:", loadEvent.target?.error);
+      toast.error(t("Invalid config file"));
+    };
+
+    reader.readAsText(file);
+    input.value = "";
+  }
+
+  async function handleImportConfig(payload: {
+    groups: Group[];
+    subscriptions: Subscription[];
+    replace: boolean;
+  }) {
+    if (!payload.groups.length && !payload.subscriptions.length) return;
+
+    if (payload.groups.length) {
+      isImportingConfig = true;
+      await tick();
+    }
+    try {
+      if (payload.groups.length) {
+        const groupsStore = navigation.groups;
+        if (!groupsStore) throw new Error("Groups store is not ready");
+        const cloned = await groupsStore.cloneGroupsWithNewIds(payload.groups);
+        if (payload.replace) {
+          await groupsStore.overwriteGroups(cloned);
+        } else {
+          await groupsStore.addGroups(cloned);
+        }
+      }
+
+      if (payload.subscriptions.length) {
+        const subscriptionsStore = navigation.subscriptions;
+        if (!subscriptionsStore) throw new Error("Subscriptions store is not ready");
+        overlay.show(t("fetching subscriptions..."));
+        try {
+          const failed = await subscriptionsStore.importSubscriptions(
+            payload.subscriptions,
+            payload.replace,
+          );
+          if (failed > 0) {
+            toast.warning(`${t("Failed to fetch some subscriptions")}: ${failed}`);
+          }
+        } finally {
+          overlay.hide();
+        }
+      }
+
+      toast.success(
+        `${t("Config imported")}: ${payload.groups.length + payload.subscriptions.length}`,
+      );
+      if (!payload.groups.length && payload.subscriptions.length) {
+        navigation.activeTab = "subscriptions";
+      } else if (payload.groups.length && !payload.subscriptions.length) {
+        navigation.activeTab = "groups";
+      }
+    } catch (error) {
+      console.error("Failed to import config:", error);
+      if (!(error instanceof Error && error.message === "Unauthorized")) {
+        toast.error(t("Failed to import config"));
+      }
+    } finally {
+      isImportingConfig = false;
+      resetImportConfigModal();
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) {
+      return;
+    }
     if (document.querySelector('[data-dialog-content][data-state="open"]')) return;
+
+    if (
+      event.code === "KeyS" &&
+      (navigation.activeTab === "groups" || navigation.activeTab === "subscriptions")
+    ) {
+      event.preventDefault();
+      if (navigation.canSave) void navigation.saveAll();
+      return;
+    }
+
+    if (event.code !== "KeyF") return;
 
     const searchInput = document.querySelector<HTMLInputElement>(
       '[data-tabs-content][data-state="active"] [data-page-search]',
@@ -61,7 +203,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleSearchShortcut} />
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <Overlay />
 <ScrollToTop />
@@ -118,10 +260,19 @@
 
     <article>
       <Tabs.Content value="groups">
-        <GroupsView onRenderComplete={() => (isRenderCompleteGroups = true)} />
+        <GroupsView
+          {isImportingConfig}
+          onExport={exportConfig}
+          onImport={importConfig}
+          onRenderComplete={() => (isRenderCompleteGroups = true)}
+        />
       </Tabs.Content>
       <Tabs.Content value="subscriptions">
-        <SubscriptionsView onRenderComplete={() => (isRenderCompleteSubscriptions = true)} />
+        <SubscriptionsView
+          onExport={exportConfig}
+          onImport={importConfig}
+          onRenderComplete={() => (isRenderCompleteSubscriptions = true)}
+        />
       </Tabs.Content>
       <Tabs.Content value="journal">
         <JournalView />
@@ -130,6 +281,15 @@
     </article>
   </Tabs.Root>
 </main>
+
+<ImportConfigDialog
+  open={importConfigModal.open}
+  groups={importedGroups}
+  subscriptions={importedSubscriptions}
+  fileName={importConfigModal.fileName}
+  onclose={resetImportConfigModal}
+  onimport={handleImportConfig}
+/>
 
 <style>
   main {

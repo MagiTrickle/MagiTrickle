@@ -28,7 +28,7 @@
 {#if conflicts.length > 0}
   <DropdownMenu>
     {#snippet trigger()}
-      <Tooltip value={t("Contains duplicate rules")}>
+      <Tooltip value={t("Duplicate rules")}>
         <span
           aria-label={t("Show duplicate conflicts")}
           class="group-duplicate-indicator group-duplicate-menu-trigger"

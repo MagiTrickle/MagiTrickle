@@ -65,7 +65,7 @@
     }
   }
 
-  let groupsUnsaved = $derived(navigation.groups?.canSave ?? false);
+  let groupsUnsaved = $derived(navigation.groupsDirty && navigation.canSave);
   let statusLabel = $derived(
     store.paused
       ? t("Paused")
@@ -142,7 +142,7 @@
   {#if groupsUnsaved}
     <div class="unsaved">
       <span>{t("Groups have unsaved changes")}</span>
-      <Button small onclick={() => navigation.groups?.saveChanges()}>
+      <Button small onclick={() => navigation.saveAll()}>
         <Save size={16} />
         <span>{t("Save")}</span>
       </Button>
