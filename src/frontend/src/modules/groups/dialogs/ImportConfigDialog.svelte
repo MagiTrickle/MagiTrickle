@@ -77,16 +77,7 @@
   }
 </script>
 
-<GenericDialog
-  {open}
-  title={t("Import Config")}
-  textareaValue=""
-  textareaPlaceholder=""
-  {triedSubmit}
-  maxWidth={420}
-  on:close={close}
-  on:submit={submit}
->
+<GenericDialog {open} title={t("Import Config")} maxWidth={420} on:close={close} on:submit={submit}>
   <div slot="body" class="import-config">
     {@const promptText = subscriptions.length
       ? t("Select items to import")

@@ -16,7 +16,6 @@ let CURRENT: { node: HTMLElement | null; scope: string | null } = { node: null, 
 
 export function droppable<T>(node: HTMLElement, options: DroppableOptions<T>) {
   node.setAttribute("data-droppable", options.scope);
-  const dbg = (...a: any[]) => options?.debug && console.debug("[dnd:droppable]", ...a);
 
   let enterCount = 0;
 

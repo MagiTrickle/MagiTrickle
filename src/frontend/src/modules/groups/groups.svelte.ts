@@ -69,8 +69,6 @@ export type DuplicateRuleFocusRequest = {
 
 type DuplicateComputationResult = {
   duplicateRules: Set<string>;
-  duplicateGroups: Set<string>;
-  duplicateRuleKeys: Map<string, string>;
   duplicateConflictsByGroup: Map<string, GroupDuplicateConflict[]>;
 };
 
@@ -148,11 +146,7 @@ export class GroupsStore {
       this.data.length === 0,
   );
   duplicateRuleIds = $state<Set<string>>(new Set());
-  duplicateGroupIds = $state<Set<string>>(new Set());
-  duplicateRuleKeys = $state<Map<string, string>>(new Map());
   duplicateConflictsByGroup = $state<Map<string, GroupDuplicateConflict[]>>(new Map());
-  activeDuplicateKey = $state<string | null>(null);
-  duplicateHighlightPinned = $state(false);
   highlightedRuleId = $state<string | null>(null);
   /** Rule highlighted after a jump from another tab; unlike highlightedRuleId it needs no duplicate. */
   focusedRuleId = $state<string | null>(null);
@@ -619,8 +613,6 @@ export class GroupsStore {
 
   #computeDuplicates(): DuplicateComputationResult {
     const duplicateRules = new Set<string>();
-    const duplicateGroups = new Set<string>();
-    const duplicateRuleKeys = new Map<string, string>();
     const rulesByKey = new Map<
       string,
       { rule: Rule; groupId: string; groupName: string; groupColor: string }[]
@@ -632,7 +624,6 @@ export class GroupsStore {
         if (!normalizedPattern) continue;
 
         const key = `${rule.type}:${rule.rule}`;
-        duplicateRuleKeys.set(rule.id, key);
         let rules = rulesByKey.get(key);
         if (!rules) {
           rules = [];
@@ -655,7 +646,6 @@ export class GroupsStore {
 
       for (const entry of rules) {
         duplicateRules.add(entry.rule.id);
-        duplicateGroups.add(entry.groupId);
         let keys = duplicateKeysByGroup.get(entry.groupId);
         if (!keys) {
           keys = new Set<string>();
@@ -699,40 +689,15 @@ export class GroupsStore {
       duplicateConflictsByGroup.set(groupId, conflicts);
     }
 
-    return { duplicateRules, duplicateGroups, duplicateRuleKeys, duplicateConflictsByGroup };
+    return { duplicateRules, duplicateConflictsByGroup };
   }
 
   #applyDuplicateComputation(result: DuplicateComputationResult) {
     this.duplicateRuleIds = result.duplicateRules;
-    this.duplicateGroupIds = result.duplicateGroups;
-    this.duplicateRuleKeys = result.duplicateRuleKeys;
     this.duplicateConflictsByGroup = result.duplicateConflictsByGroup;
-    this.#syncActiveDuplicateKey();
-  }
-
-  #syncActiveDuplicateKey() {
     if (this.highlightedRuleId && !this.duplicateRuleIds.has(this.highlightedRuleId)) {
       this.highlightedRuleId = null;
     }
-
-    if (!this.activeDuplicateKey) return;
-
-    for (const ruleId of this.duplicateRuleIds) {
-      if (this.duplicateRuleKeys.get(ruleId) === this.activeDuplicateKey) {
-        return;
-      }
-    }
-
-    this.activeDuplicateKey = null;
-    this.duplicateHighlightPinned = false;
-  }
-
-  #resolveDuplicateKey(ruleId: string) {
-    const key = this.duplicateRuleKeys.get(ruleId);
-    if (!key || !this.duplicateRuleIds.has(ruleId)) {
-      return null;
-    }
-    return key;
   }
 
   refreshDuplicateRuleIds = () => {
@@ -760,60 +725,8 @@ export class GroupsStore {
   };
 
   isRuleDuplicate = (ruleId: string) => this.duplicateRuleIds.has(ruleId);
-  getRuleSearchMatchMask = (ruleId: string) => this.searchRuleMatchMaskById.get(ruleId) ?? 0;
   getSearchHighlightParts = (value: string, query: string): SearchHighlightSegment[] | undefined =>
     this.#splitSearchHighlightSegments(value, query);
-
-  pinDuplicateByRuleId = (ruleId: string) => {
-    const key = this.#resolveDuplicateKey(ruleId);
-    if (!key) {
-      this.activeDuplicateKey = null;
-      this.duplicateHighlightPinned = false;
-      return false;
-    }
-    this.activeDuplicateKey = key;
-    this.duplicateHighlightPinned = true;
-    return true;
-  };
-
-  setActiveDuplicateByRuleId = (ruleId: string) => {
-    if (this.duplicateHighlightPinned) return;
-    const key = this.#resolveDuplicateKey(ruleId);
-    if (!key) {
-      this.activeDuplicateKey = null;
-      return;
-    }
-    this.activeDuplicateKey = key;
-  };
-
-  clearActiveDuplicateByRuleId = (ruleId: string) => {
-    if (this.duplicateHighlightPinned || !this.activeDuplicateKey) return;
-    const key = this.#resolveDuplicateKey(ruleId);
-    if (!key || key === this.activeDuplicateKey) {
-      this.activeDuplicateKey = null;
-    }
-  };
-
-  togglePinnedDuplicateByRuleId = (ruleId: string) => {
-    const key = this.#resolveDuplicateKey(ruleId);
-    if (!key) {
-      this.activeDuplicateKey = null;
-      this.duplicateHighlightPinned = false;
-      return;
-    }
-    if (this.duplicateHighlightPinned && this.activeDuplicateKey === key) {
-      this.activeDuplicateKey = null;
-      this.duplicateHighlightPinned = false;
-      return;
-    }
-    this.pinDuplicateByRuleId(ruleId);
-  };
-
-  clearPinnedDuplicateHighlight = () => {
-    if (!this.duplicateHighlightPinned) return;
-    this.activeDuplicateKey = null;
-    this.duplicateHighlightPinned = false;
-  };
 
   highlightRuleTemporarily = (ruleId: string, durationMs = 2200) => {
     if (!this.duplicateRuleIds.has(ruleId)) return false;
@@ -882,8 +795,6 @@ export class GroupsStore {
     });
     return true;
   };
-
-  isRuleHighlightPinned = (ruleId: string) => this.isRuleHighlighted(ruleId);
 
   requestDuplicateRuleFocus = (groupId: string, ruleId: string) => {
     const groupIndex = this.data.findIndex((group) => group.id === groupId);

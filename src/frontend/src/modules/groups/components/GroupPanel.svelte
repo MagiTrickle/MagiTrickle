@@ -433,7 +433,7 @@
             </DropdownMenu>
           {/if}
 
-          <Tooltip value={t(effectiveOpen ? "Collapse Group" : "Expand Group")}>
+          <Tooltip value={t(effectiveOpen ? "Collapse" : "Expand")}>
             <Collapsible.Trigger>
               {#if effectiveOpen}
                 <GroupCollapse size={20} />

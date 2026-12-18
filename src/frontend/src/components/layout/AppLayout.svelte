@@ -8,7 +8,6 @@
   import GroupsView from "../../modules/groups/GroupsView.svelte";
   import JournalView from "../../modules/journal/JournalView.svelte";
   import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
-  // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
   import Overlay from "../feedback/Overlay.svelte";
   import ScrollToTop from "../feedback/ScrollToTop.svelte";
   import SnowField from "../feedback/SnowField.svelte";
@@ -244,11 +243,6 @@
               <span class="tab-icon"><Journal size={24} /></span>
               {t("Journal")}
             </Tabs.Trigger>
-
-            <!--
-            <Tabs.Trigger value="settings" onclick={closeMenu}>Settings</Tabs.Trigger>
-            <Tabs.Trigger value="logs" onclick={closeMenu}>Logs</Tabs.Trigger>
-            -->
           </Tabs.List>
         </div>
       </div>
@@ -277,7 +271,6 @@
       <Tabs.Content value="journal">
         <JournalView />
       </Tabs.Content>
-      <!-- <Tabs.Content value="settings">...</Tabs.Content> -->
     </article>
   </Tabs.Root>
 </main>

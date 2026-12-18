@@ -21,7 +21,7 @@ test.describe("Authentication", () => {
     });
   });
 
-  test("should display login form", async ({ page }) => {
+  test("should display login form", async () => {
     await authPage.goto();
     await expect(authPage.loginInput).toBeVisible();
     await expect(authPage.passwordInput).toBeVisible();

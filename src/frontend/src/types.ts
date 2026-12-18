@@ -33,7 +33,7 @@ export function parseConfig(json: string): Config {
   return parse(ConfigSchema, JSON.parse(json));
 }
 
-export const RuleSchema = object({
+const RuleSchema = object({
   enable: fallback(boolean(), true),
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   name: fallback(string(), ""),
@@ -42,7 +42,7 @@ export const RuleSchema = object({
 });
 export type Rule = InferOutput<typeof RuleSchema>;
 
-export const GroupSchema = object({
+const GroupSchema = object({
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   name: fallback(string(), ""),
   color: fallback(optional(string()), "#ffffff"),
@@ -52,7 +52,7 @@ export const GroupSchema = object({
 });
 export type Group = InferOutput<typeof GroupSchema>;
 
-export const SubscriptionRuleSchema = object({
+const SubscriptionRuleSchema = object({
   enable: fallback(boolean(), true),
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   rule: string(),
@@ -60,7 +60,7 @@ export const SubscriptionRuleSchema = object({
 });
 export type SubscriptionRule = InferOutput<typeof SubscriptionRuleSchema>;
 
-export const SubscriptionSchema = object({
+const SubscriptionSchema = object({
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
   name: fallback(string(), ""),
   interface: string(),
@@ -73,7 +73,7 @@ export const SubscriptionSchema = object({
 });
 export type Subscription = InferOutput<typeof SubscriptionSchema>;
 
-export const ConfigSchema = object({
+const ConfigSchema = object({
   groups: optional(array(GroupSchema), () => []),
   subscriptions: optional(array(SubscriptionSchema), () => []),
 });
