@@ -64,11 +64,6 @@
       box-shadow: 0 0 5px var(--red);
     }
 
-    :global(&.success) {
-      color: var(--green);
-      box-shadow: 0 0 5px var(--green);
-    }
-
     &.main {
       background-color: var(--bg-light);
       padding: 0.6rem;

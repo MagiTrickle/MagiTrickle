@@ -42,7 +42,7 @@ test.describe("Groups Management", () => {
     await expect(page.locator(".rule")).toHaveCount(1);
   });
 
-  test("should edit group name", async ({ page }) => {
+  test("should edit group name", async () => {
     await groupsPage.createGroup();
     const newName = "My Test Group";
     await groupsPage.setGroupName(0, newName);
@@ -96,9 +96,7 @@ test.describe("Groups Management", () => {
     expect(saveRequestReceived).toBe(true);
   });
 
-  test("should enable save after switching rule type to IPv6 for IPv6 pattern", async ({
-    page,
-  }) => {
+  test("should enable save after switching rule type to IPv6 for IPv6 pattern", async () => {
     await groupsPage.createGroup();
 
     await groupsPage.setGroupName(0, "IPv6 Group");
@@ -216,7 +214,7 @@ test.describe("Groups Management", () => {
     expect(savedRuleNames).toEqual(expect.arrayContaining(["Rule A", "Rule B", "Rule C"]));
   });
 
-  test("should toggle group enabled state", async ({ page }) => {
+  test("should toggle group enabled state", async () => {
     await groupsPage.createGroup();
     const groupHeader = await groupsPage.getGroupHeader(0);
     const toggle = groupHeader.locator(".enable-group");
@@ -408,7 +406,7 @@ test.describe("Groups Management", () => {
     await expect(page.locator(".rule")).toHaveCount(10);
   });
 
-  test("should toggle rule enabled state", async ({ page }) => {
+  test("should toggle rule enabled state", async () => {
     await groupsPage.createGroup();
     // Use the default rule
     const rule = await groupsPage.getRule(0, 0);
@@ -423,7 +421,7 @@ test.describe("Groups Management", () => {
     await expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 
-  test("should change group color", async ({ page }) => {
+  test("should change group color", async () => {
     await groupsPage.createGroup();
     const groupHeader = await groupsPage.getGroupHeader(0);
     const colorInput = groupHeader.locator('input[type="color"]');

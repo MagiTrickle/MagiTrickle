@@ -80,17 +80,3 @@ fetcher.put = <T>(url: string, body: any, options?: FetcherOptions) =>
     headers: { "Content-Type": "application/json", ...options?.headers },
     body: JSON.stringify(body),
   });
-
-fetcher.patch = <T>(url: string, body: any, options?: FetcherOptions) =>
-  fetcher<T>(url, {
-    ...options,
-    method: "PATCH",
-    headers: { "Content-Type": "application/json", ...options?.headers },
-    body: JSON.stringify(body),
-  });
-
-fetcher.delete = <T>(url: string, options?: FetcherOptions) =>
-  fetcher<T>(url, {
-    ...options,
-    method: "DELETE",
-  });

@@ -7,9 +7,7 @@
 
   type Props = {
     children?: Snippet;
-    loading?: boolean;
     variant?: Variant;
-    compact?: boolean;
     minHeight?: string;
     subtitle?: string;
     actions?: Snippet;
@@ -18,38 +16,33 @@
 
   let {
     children,
-    loading = false,
     variant = "neutral",
-    compact = false,
     minHeight = "300px",
     subtitle,
     actions,
     ...rest
   }: Props = $props();
 
-  const resolvedVariant = $derived(loading ? "loading" : variant);
-
-  const role = $derived(resolvedVariant === "error" ? "alert" : "status");
-  const ariaLive = $derived(resolvedVariant === "error" ? "assertive" : "polite");
+  const role = $derived(variant === "error" ? "alert" : "status");
+  const ariaLive = $derived(variant === "error" ? "assertive" : "polite");
 </script>
 
 <div class="placeholder" style={`min-height: ${minHeight};`} {...rest}>
   <div
     class="card"
-    data-variant={resolvedVariant}
-    data-compact={compact ? "true" : "false"}
+    data-variant={variant}
     data-no-subtitle={subtitle ? "false" : "true"}
     {role}
     aria-live={ariaLive}
   >
     <div class="icon" aria-hidden="true">
-      {#if resolvedVariant === "loading"}
+      {#if variant === "loading"}
         <span class="spin">
           <LoaderCircle size={30} />
         </span>
-      {:else if resolvedVariant === "error"}
+      {:else if variant === "error"}
         <TriangleAlert size={30} />
-      {:else if resolvedVariant === "empty"}
+      {:else if variant === "empty"}
         <SearchSlash size={30} />
       {:else}
         <CircleInfo size={30} />
@@ -100,12 +93,6 @@
 
   .card[data-no-subtitle="true"] .content {
     justify-content: center;
-  }
-
-  .card[data-compact="true"] {
-    padding: 10px 12px;
-    border-radius: 10px;
-    gap: 10px;
   }
 
   .icon {

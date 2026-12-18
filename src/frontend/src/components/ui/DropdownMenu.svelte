@@ -18,7 +18,7 @@
 <DropdownMenu.Root>
   <DropdownMenu.Trigger>{@render trigger()}</DropdownMenu.Trigger>
   <DropdownMenu.Content alignOffset={0} align="end" collisionPadding={{ left: 10, right: 10 }}>
-    {#each items as item, index}
+    {#each items as item}
       <DropdownMenu.Item>
         {@render item()}
       </DropdownMenu.Item>
@@ -80,12 +80,6 @@
 
     .dd-label {
       margin-right: auto;
-    }
-
-    .dd-check {
-      display: flex;
-      align-items: center;
-      justify-content: center;
     }
   }
 </style>

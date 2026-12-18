@@ -11,9 +11,7 @@ const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 15000;
 const RENDER_STEP = 200;
 
-export const winnerOf = (entry: JournalEntry) => entry.matches.at(-1);
-
-export function entryMatchesQuery(entry: JournalEntry, query: string) {
+function entryMatchesQuery(entry: JournalEntry, query: string) {
   if (!query) return true;
   if (entry.name.toLowerCase().includes(query)) return true;
   if (entry.client.toLowerCase().includes(query)) return true;

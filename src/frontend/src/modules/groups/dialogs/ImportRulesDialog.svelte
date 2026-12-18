@@ -276,7 +276,6 @@
 
 <GenericDialog
   {open}
-  {triedSubmit}
   title={t("Import Rule List")}
   maxWidth={550}
   on:close={close}

@@ -4,8 +4,6 @@ import { t } from "./locale.svelte";
 
 import { overlay, toast } from "../utils/events";
 
-export type AppTab = "groups" | "subscriptions" | "journal";
-
 /** App-wide navigation and shared save state across tabs. */
 class Navigation {
   activeTab = $state<string>("groups");
