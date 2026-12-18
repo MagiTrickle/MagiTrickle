@@ -1,13 +1,16 @@
 package api
 
 import (
+	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"magitrickle/api/auth"
 	"magitrickle/api/utils"
@@ -24,6 +27,11 @@ const (
 	noSkinFoundPlaceholder = "<!DOCTYPE html><html><head><title>MagiTrickle</title></head><body><h1>MagiTrickle</h1><p>Please install MagiTrickle skin before using WebUI!</p></body></html>"
 	skinsFolderLocation    = constant.AppShareDir + "/skins"
 )
+
+func init() {
+	_ = mime.AddExtensionType(".woff2", "font/woff2")
+	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+}
 
 func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
 	if !a.Config().HTTPWeb.Enabled {
@@ -54,56 +62,11 @@ func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
 		})
 	})
 	r.Mount("/api/v1", v1.NewRouter(a))
-	r.Get("/*", func(w http.ResponseWriter, r *http.Request) {
-		originalFilePath := path.Clean(r.URL.Path)
-		filePath := path.Join(skinsFolderLocation, a.Config().HTTPWeb.Skin, originalFilePath)
-		// Если запрошен каталог – пытаемся найти index.html
-		for i := 0; i < 2; i++ {
-			stat, err := os.Stat(filePath)
-			if err != nil {
-				if os.IsNotExist(err) {
-					if originalFilePath == "/" {
-						w.WriteHeader(http.StatusNotFound)
-						w.Write([]byte(noSkinFoundPlaceholder))
-						return
-					}
-					utils.WriteError(w, http.StatusNotFound, "file not found")
-					return
-				}
-				utils.WriteError(w, http.StatusInternalServerError, fmt.Sprintf("failed to stat file: %v", err))
-				return
-			}
-			if stat.IsDir() {
-				filePath = path.Join(filePath, "index.html")
-				continue
-			}
-			break
-		}
-		fileData, err := os.ReadFile(filePath)
-		if err != nil {
-			utils.WriteError(w, http.StatusInternalServerError, fmt.Sprintf("failed to read file: %v", err))
-			return
-		}
-		ext := filepath.Ext(filePath)
-		switch strings.ToLower(ext) {
-		case ".html":
-			w.Header().Set("Content-Type", "text/html")
-		case ".css":
-			w.Header().Set("Content-Type", "text/css")
-		case ".js":
-			w.Header().Set("Content-Type", "application/javascript")
-		case ".ico":
-			w.Header().Set("Content-Type", "image/x-icon")
-		case ".png":
-			w.Header().Set("Content-Type", "image/png")
-		case ".svg":
-			w.Header().Set("Content-Type", "image/svg+xml")
-		default:
-			w.Header().Set("Content-Type", "text/plain")
-		}
-		w.WriteHeader(http.StatusOK)
-		w.Write(fileData)
-	})
+	skinHandler := func(w http.ResponseWriter, r *http.Request) {
+		serveSkin(skinsFolderLocation, a.Config().HTTPWeb.Skin, w, r)
+	}
+	r.Get("/*", skinHandler)
+	r.Head("/*", skinHandler)
 
 	srv := &http.Server{Handler: r}
 
@@ -115,4 +78,75 @@ func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
 		listener.Close()
 	}()
 	return srv, nil
+}
+
+func serveSkin(skinsDir, skin string, w http.ResponseWriter, r *http.Request) {
+	reqPath := path.Clean("/" + r.URL.Path)
+	if skin == "" || skin == "." || skin == ".." || strings.ContainsAny(skin, `/\`+"\x00") || strings.ContainsRune(reqPath, '\x00') {
+		serveSkinNotFound(w, r, reqPath)
+		return
+	}
+
+	skinDir := http.Dir(filepath.Join(skinsDir, skin))
+	f, stat, err := openSkinFile(skinDir, reqPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			serveSkinNotFound(w, r, reqPath)
+			return
+		}
+		log.Error().Err(err).Str("path", reqPath).Msg("failed to serve skin file")
+		utils.WriteError(w, http.StatusInternalServerError, "failed to read file")
+		return
+	}
+	defer f.Close()
+
+	if stat.IsDir() {
+		serveSkinNotFound(w, r, reqPath)
+		return
+	}
+	http.ServeContent(w, r, stat.Name(), stat.ModTime(), f)
+}
+
+func openSkinFile(skinDir http.Dir, reqPath string) (http.File, os.FileInfo, error) {
+	f, err := skinDir.Open(reqPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if !stat.IsDir() {
+		return f, stat, nil
+	}
+	f.Close()
+
+	f, err = skinDir.Open(path.Join(reqPath, "index.html"))
+	if err != nil {
+		return nil, nil, err
+	}
+	stat, err = f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, stat, nil
+}
+
+func serveSkinNotFound(w http.ResponseWriter, r *http.Request, reqPath string) {
+	if reqPath == "/" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		if r.Method != http.MethodHead {
+			w.Write([]byte(noSkinFoundPlaceholder))
+		}
+		return
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	utils.WriteError(w, http.StatusNotFound, "file not found")
 }

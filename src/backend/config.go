@@ -156,6 +156,9 @@ func validateAppConfig(c *models.AppConfig) error {
 	if c.DNSJournal.Size > maxDNSJournalSize {
 		return fmt.Errorf("app.dnsJournal.size %d is larger than %d", c.DNSJournal.Size, maxDNSJournalSize)
 	}
+	if skin := c.HTTPWeb.Skin; skin != "" && !validSkinName(skin) {
+		return fmt.Errorf("app.httpWeb.skin %q must be a single directory name", skin)
+	}
 	switch c.DNSProxy.Mode {
 	case "", models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy:
 	default:
@@ -163,6 +166,10 @@ func validateAppConfig(c *models.AppConfig) error {
 			c.DNSProxy.Mode, models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy)
 	}
 	return validateFakeIP(c.DNSProxy.FakeIP)
+}
+
+func validSkinName(skin string) bool {
+	return skin != "" && skin != "." && skin != ".." && !strings.ContainsAny(skin, `/\`+"\x00")
 }
 
 func validateFakeIP(c models.AppConfigFakeIP) error {
