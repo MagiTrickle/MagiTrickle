@@ -34,6 +34,12 @@ func TestServeSkin(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(defaultDir, "manifest.json"), []byte(`{"ok":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(defaultDir, "app.webmanifest"), []byte(`{"name":"MagiTrickle"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defaultDir, "font.woff2"), []byte("not-a-real-header"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	req := func(method, target, skin string, headers map[string]string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, target, nil)
@@ -63,13 +69,19 @@ func TestServeSkin(t *testing.T) {
 		t.Errorf("conditional GET / = %d len=%d, want 304 empty", w.Code, w.Body.Len())
 	}
 
-	// HEAD returns headers without body.
-	w = req(http.MethodHead, "/manifest.json", "default", nil)
-	if w.Code != http.StatusOK || w.Body.Len() != 0 {
-		t.Errorf("HEAD /manifest.json = %d len=%d", w.Code, w.Body.Len())
-	}
-	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("HEAD /manifest.json Content-Type = %q", ct)
+	// HEAD returns headers without body, including MIME types not in Go's built-in table.
+	for target, wantType := range map[string]string{
+		"/manifest.json":   "application/json",
+		"/app.webmanifest": "application/manifest+json",
+		"/font.woff2":      "font/woff2",
+	} {
+		w = req(http.MethodHead, target, "default", nil)
+		if w.Code != http.StatusOK || w.Body.Len() != 0 {
+			t.Errorf("HEAD %s = %d len=%d", target, w.Code, w.Body.Len())
+		}
+		if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, wantType) {
+			t.Errorf("HEAD %s Content-Type = %q, want prefix %q", target, ct, wantType)
+		}
 	}
 
 	// Nested directory serves its index.html.
