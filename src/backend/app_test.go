@@ -297,6 +297,23 @@ func TestDefaultConfigIsValid(t *testing.T) {
 	}
 }
 
+func TestValidateAppConfigChecksSkinName(t *testing.T) {
+	for _, skin := range []string{"", "default", "custom-skin_2.0"} {
+		c := constant.DefaultAppConfig
+		c.HTTPWeb.Skin = skin
+		if err := validateAppConfig(&c); err != nil {
+			t.Errorf("valid skin %q rejected: %v", skin, err)
+		}
+	}
+	for _, skin := range []string{".", "..", "../../etc", "/etc", "a/b", `a\b`, "bad\x00skin"} {
+		c := constant.DefaultAppConfig
+		c.HTTPWeb.Skin = skin
+		if err := validateAppConfig(&c); err == nil {
+			t.Errorf("invalid skin %q accepted", skin)
+		}
+	}
+}
+
 func TestStartRefusesWithoutLoadedConfig(t *testing.T) {
 	a := &App{}
 	loadErr := errors.New("broken yaml")
