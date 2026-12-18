@@ -1,11 +1,11 @@
 module magitrickle
 
-go 1.23.12
+go 1.24
 
 require (
 	github.com/dlclark/regexp2 v1.11.5
 	github.com/florianl/go-nfqueue/v2 v2.0.4
-	github.com/go-chi/chi/v5 v5.2.5
+	github.com/go-chi/chi/v5 v5.4.0
 	github.com/mdlayher/netlink v1.7.2
 	github.com/miekg/dns v1.1.68
 	github.com/rs/zerolog v1.34.0
