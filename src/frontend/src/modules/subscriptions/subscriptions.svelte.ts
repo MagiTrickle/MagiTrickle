@@ -1,4 +1,4 @@
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 
 import { interfaces } from "../../data/interfaces.svelte";
 import { t } from "../../data/locale.svelte";
@@ -38,7 +38,9 @@ const DIRECT_FETCH = "/direct";
 export function fetchInterfaceOptions() {
   return [
     { value: DIRECT_FETCH, label: t("Direct") },
-    ...interfaces.list.map((item) => ({ value: item.id, label: item.id, description: item.name })),
+    ...interfaces.list
+      .filter((item) => item.id !== "blackhole")
+      .map((item) => ({ value: item.id, label: item.id, description: item.name })),
   ];
 }
 
@@ -614,14 +616,31 @@ export class SubscriptionsStore {
     overlay.show(t("adding subscription..."));
     try {
       await fetcher.post("/subscriptions", nextSubscription, { silent: true });
-      this.data.unshift(nextSubscription);
-      this.tracker.acknowledgeNewItem(this.data, nextSubscription, "start");
+      this.data.push(nextSubscription);
+      this.tracker.acknowledgeNewItem(this.data, nextSubscription, "end");
+      this.renderSubscriptionsLimit = Math.max(this.renderSubscriptionsLimit, this.data.length);
       this.open_state[nextSubscription.id] = true;
       if (this.searchActive) {
         this.forceVisibleGroup(nextSubscription.id);
+        this.performSearch();
       }
       this.markDataRevision();
       toast.success(t("Added"));
+      if (typeof window !== "undefined") {
+        await tick();
+        requestAnimationFrame(() => {
+          const target = document.querySelector<HTMLElement>(
+            `.subscription-panel[data-uuid="${nextSubscription.id}"]`,
+          );
+          if (!target) return;
+          const header = target.querySelector<HTMLElement>(".subscription-header") ?? target;
+          const rect = header.getBoundingClientRect();
+          if (rect.top < 0 || rect.bottom > window.innerHeight) {
+            const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+            target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+          }
+        });
+      }
     } catch (error) {
       console.error(error);
       if (!(error instanceof Error && error.message === "Unauthorized")) {
