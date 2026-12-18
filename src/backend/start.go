@@ -121,7 +121,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("setup http fail: %w", err)
 	}
-	defer httpServer.Close()
+	if httpServer != nil {
+		defer httpServer.Close()
+	}
 
 	unixServer, err := api.SetupUnixSocket(a, errChan)
 	if err != nil {
