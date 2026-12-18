@@ -3,6 +3,7 @@ package magitrickle
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -247,23 +248,19 @@ func (a *App) SaveConfig() error {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 
-	cfg := models.Config{
-		ConfigVersion: constant.Version,
-		App:           a.cfg(),
-		Groups:        &a.groups,
-		Subscriptions: &a.subscriptions,
-	}
-	out, err := yaml.Marshal(cfg)
-	if err != nil {
-		return fmt.Errorf("failed to marshal config file: %w", err)
-	}
 	if err := os.MkdirAll(cfgFolderLocation, os.ModePerm); err != nil {
 		return fmt.Errorf("failed to create config folder: %w", err)
 	}
-	if err := writeFileAtomic(cfgFileLocation, out, 0600); err != nil {
+	if err := a.saveConfigFileLocked(cfgFileLocation); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 	return nil
+}
+
+func (a *App) saveConfigFileLocked(path string) error {
+	return writeFileAtomicStream(path, 0600, func(w io.Writer) error {
+		return writeConfigYAML(w, constant.Version, a.cfg(), a.groups, a.subscriptions)
+	})
 }
 
 // writeFileAtomic replaces path with data so that a crash or a power cut leaves either the old or the new file, not
@@ -271,6 +268,13 @@ func (a *App) SaveConfig() error {
 //
 // Every call writes its own temporary file, so concurrent calls do not trip over each other.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicStream(path, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+func writeFileAtomicStream(path string, perm os.FileMode, write func(io.Writer) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary file: %w", err)
@@ -278,7 +282,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp := f.Name()
 	err = f.Chmod(perm)
 	if err == nil {
-		_, err = f.Write(data)
+		err = write(f)
 	}
 	if err == nil {
 		err = f.Sync()

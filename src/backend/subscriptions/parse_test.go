@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"magitrickle/models"
@@ -93,5 +94,60 @@ func TestEnsureUniqueRuleIDsDoesNotModifySharedRules(t *testing.T) {
 	}
 	if fixed[0] != shared {
 		t.Error("rule with a valid ID was copied needlessly")
+	}
+}
+
+func TestParseRulesWildcardBeforeRegexAndSkipsGarbage(t *testing.T) {
+	input := strings.Join([]string{
+		"# comment with, comma",
+		"example.com, *.example.org",
+		"ad*.example.com",
+		"a?b.example.net",
+		"192.168.1.0/24",
+		"2001:db8::/32",
+		`^ad\d+\.example\.com$`,
+		`(^|\.)youtube\.com$`,
+		`(?:foo|bar)\.site\.ru`,
+		// Неподдерживаемые форматы и мусор — должны быть отброшены, а не стать regex.
+		"0.0.0.0 ad.example.com",
+		"127.0.0.1\ttracker.example.com",
+		"||ad.example.com^",
+		"@@||good.example.com^",
+		"example.com##.banner",
+		"! Title: EasyList",
+		"; zone comment",
+		"address=/example.com/0.0.0.0",
+		"https://example.com/list.txt",
+		"foo|bar|",
+		"|foo|bar",
+		"[unclosed",
+	}, "\n")
+
+	got := ParseRules(input)
+	want := []struct {
+		rule     string
+		ruleType string
+	}{
+		{"example.com", models.RuleTypeNamespace},
+		{"*.example.org", models.RuleTypeWildcard},
+		{"ad*.example.com", models.RuleTypeWildcard},
+		{"a?b.example.net", models.RuleTypeWildcard},
+		{"192.168.1.0/24", models.RuleTypeSubnet},
+		{"2001:db8::/32", models.RuleTypeSubnet6},
+		{`^ad\d+\.example\.com$`, models.RuleTypeRegEx},
+		{`(^|\.)youtube\.com$`, models.RuleTypeRegEx},
+		{`(?:foo|bar)\.site\.ru`, models.RuleTypeRegEx},
+	}
+
+	if len(got) != len(want) {
+		for i, r := range got {
+			t.Logf("got[%d] = %q (%q)", i, r.Rule, r.Type)
+		}
+		t.Fatalf("parsed %d rules, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Rule != w.rule || got[i].Type != w.ruleType {
+			t.Errorf("got[%d] = (%q, %q), want (%q, %q)", i, got[i].Rule, got[i].Type, w.rule, w.ruleType)
+		}
 	}
 }
