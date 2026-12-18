@@ -517,7 +517,8 @@ test.describe("DNS journal", () => {
     await expect(rows(page)).toHaveCount(1);
 
     await page.locator(".controls .actions button[aria-pressed]").click();
-    await expect(page.locator(".status")).toContainText("Paused");
+    await expect(page.locator(".status")).toHaveAttribute("data-status", "paused");
+    await expect(page.locator(".status")).toHaveText("");
     server.push(entry("held.example.org"));
 
     const pill = page.locator(".pending");
@@ -527,7 +528,7 @@ test.describe("DNS journal", () => {
     await pill.click();
     await expect(pill).toBeHidden();
     await expect(rows(page).first().locator(".name")).toHaveText("held.example.org");
-    await expect(page.locator(".status")).not.toContainText("Paused");
+    await expect(page.locator(".status")).not.toHaveAttribute("data-status", "paused");
   });
 
   test("filters by text and by whether a group matched", async ({ page }) => {
@@ -597,7 +598,7 @@ test.describe("DNS journal", () => {
 
   test("stays in connecting state until the first stream succeeds", async ({ page }) => {
     await setup(page, { status: 503 });
-    await expect(page.locator(".journal-page .status")).toHaveText("Connecting...");
+    await expect(page.locator(".journal-page .status")).toHaveText("");
     await expect(page.locator(".journal-page .status")).toHaveAttribute(
       "data-status",
       "connecting",
@@ -665,14 +666,14 @@ test.describe("DNS journal", () => {
     await expect(rows(page)).toHaveCount(2);
     await expect(page.locator(".journal-page .status")).toBeVisible();
     await expect(page.locator(".journal-page .input-wrapper")).toHaveCSS("width", "0px");
-    const stacked = await page.evaluate(() => {
+    const layout = await page.evaluate(() => {
       const status = document.querySelector(".journal-page .status")!.getBoundingClientRect();
       const filter = document
         .querySelector(".journal-page .filter [data-select-trigger]")!
         .getBoundingClientRect();
-      return { above: status.bottom <= filter.top + 2, filterLeft: Math.round(filter.left) };
+      return { inlineBefore: status.right <= filter.left + 2, filterLeft: Math.round(filter.left) };
     });
-    expect(stacked.above).toBe(true);
+    expect(layout.inlineBefore).toBe(true);
 
     await page.locator(".controls .actions button[aria-pressed]").click();
     const filterLeftAfterPause = await page.evaluate(() =>
@@ -682,7 +683,7 @@ test.describe("DNS journal", () => {
           .getBoundingClientRect().left,
       ),
     );
-    expect(filterLeftAfterPause).toBe(stacked.filterLeft);
+    expect(filterLeftAfterPause).toBe(layout.filterLeft);
 
     const overflowCollapsed = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,

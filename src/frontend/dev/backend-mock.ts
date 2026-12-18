@@ -237,7 +237,7 @@ app.put(`${API_BASE}/subscriptions`, async (c) => {
 app.post(`${API_BASE}/subscriptions`, async (c) => {
   const body = await c.req.json();
   console.debug("created subscription", body);
-  SUBSCRIPTIONS.unshift(body);
+  SUBSCRIPTIONS.push(body);
   return c.json({ status: "ok" });
 });
 

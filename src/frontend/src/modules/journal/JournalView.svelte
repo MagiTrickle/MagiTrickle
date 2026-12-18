@@ -66,16 +66,12 @@
   }
 
   let groupsUnsaved = $derived(navigation.groupsDirty && navigation.canSave);
-  let statusLabel = $derived(
+  let indicatorStatus = $derived(
     store.paused
-      ? t("Paused")
-      : store.status === "live"
-        ? t("Live")
-        : store.status === "reconnecting"
-          ? t("Reconnecting...")
-          : store.status === "connecting"
-            ? t("Connecting...")
-            : "",
+      ? "paused"
+      : store.status === "live" || store.status === "reconnecting" || store.status === "connecting"
+        ? store.status
+        : "",
   );
 </script>
 
@@ -95,11 +91,8 @@
 
     {#snippet actions()}
       <div class="status-filter">
-        {#if statusLabel}
-          <span class="status" data-status={store.paused ? "paused" : store.status}>
-            <span class="status-dot"></span>
-            {statusLabel}
-          </span>
+        {#if indicatorStatus}
+          <span class="status" data-status={indicatorStatus} aria-hidden="true"></span>
         {/if}
         <div class="filter">
           <Select
@@ -210,10 +203,8 @@
 
   .status-filter {
     display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    justify-content: center;
-    gap: 0.1rem;
+    align-items: center;
+    gap: 0.35rem;
     min-width: 0;
   }
 
@@ -241,18 +232,6 @@
   }
 
   .status {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 0.35rem;
-    padding-right: 0.25rem;
-    font-size: 0.75rem;
-    line-height: 1.1;
-    color: var(--text-2);
-    white-space: nowrap;
-  }
-
-  .status-dot {
     flex-shrink: 0;
     width: 0.5rem;
     height: 0.5rem;
@@ -260,13 +239,13 @@
     background: var(--text-2);
   }
 
-  .status[data-status="live"] .status-dot {
+  .status[data-status="live"] {
     background: var(--green);
     box-shadow: 0 0 0 3px color-mix(in oklab, var(--green) 25%, transparent);
   }
 
-  .status[data-status="reconnecting"] .status-dot,
-  .status[data-status="connecting"] .status-dot {
+  .status[data-status="reconnecting"],
+  .status[data-status="connecting"] {
     background: var(--yellow);
   }
 

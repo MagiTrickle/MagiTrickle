@@ -35,7 +35,9 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
     route.fulfill({ json: { groups: [] } }),
   );
   await page.route("**/interfaces", async (route) =>
-    route.fulfill({ json: { interfaces: [{ id: "eth0" }, { id: "wlan0" }] } }),
+    route.fulfill({
+      json: { interfaces: [{ id: "blackhole" }, { id: "eth0" }, { id: "wlan0" }] },
+    }),
   );
   await page.route("**/subscriptions", async (route) => {
     if (route.request().method() === "PUT") {
@@ -46,6 +48,7 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
     }
     if (route.request().method() === "POST") {
       addedBody = route.request().postDataJSON();
+      if (addedBody) subscriptions.push(structuredClone(addedBody));
       await route.fulfill({ json: addedBody });
       return;
     }
@@ -241,5 +244,78 @@ test.describe("Subscriptions", () => {
     await expect(page.getByText("Saved")).toBeVisible();
     await expect(saveButton).toHaveClass(/inactive/);
     expect(state.savedBody?.subscriptions.map((item) => item.id)).toEqual(["a1b2c3d4"]);
+  });
+
+  test("dims a missing interface on subscriptions just like on groups", async ({ page }) => {
+    await setupSubscriptions(page, [
+      { ...makeSubscription("a1b2c3d4", "https://one.example/list.txt", "One"), interface: "wg9" },
+      makeSubscription("b1c2d3e4", "https://two.example/list.txt", "Two"),
+    ]);
+
+    const wraps = page.locator(".subscription-interface");
+    await expect(wraps.first()).toHaveClass(/select-wrap/);
+    await expect(wraps.first()).toHaveClass(/missing/);
+    await expect(wraps.nth(1)).not.toHaveClass(/missing/);
+
+    const [missingColor, activeColor] = await page.evaluate(() => {
+      const triggers = document.querySelectorAll(".subscription-interface [data-select-trigger]");
+      return [getComputedStyle(triggers[0]).color, getComputedStyle(triggers[1]).color];
+    });
+    expect(missingColor).not.toBe(activeColor);
+  });
+
+  test("excludes blackhole from Download via options", async ({ page }) => {
+    await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://one.example/list.txt", "One"),
+    ]);
+
+    await page.locator(".subscription-fetch-interface [data-select-trigger]").first().click();
+    await expect(page.getByRole("option", { name: "blackhole" })).toHaveCount(0);
+    await expect(page.getByRole("option", { name: "eth0" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await page.locator(".subscription-interface [data-select-trigger]").first().click();
+    await expect(page.getByRole("option", { name: "blackhole" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await page.locator(".subscription-controls-actions button").last().click();
+    const dialog = page.getByRole("dialog");
+    const [urlBox, selectBox] = await Promise.all([
+      dialog.locator("#sub-url").boundingBox(),
+      dialog.locator("#sub-fetch-interface").boundingBox(),
+    ]);
+    expect(Math.abs((selectBox?.width ?? 0) - (urlBox?.width ?? 0))).toBeLessThan(2);
+    await dialog.locator("#sub-fetch-interface [data-select-trigger]").click();
+    await expect(page.getByRole("option", { name: "blackhole" })).toHaveCount(0);
+    await expect(page.getByRole("option", { name: "wlan0" })).toBeVisible();
+  });
+
+  test("appends a newly added subscription at the end and keeps order after reload", async ({
+    page,
+  }) => {
+    await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://one.example/list.txt", "First"),
+      makeSubscription("b1c2d3e4", "https://two.example/list.txt", "Second"),
+    ]);
+
+    await page.locator(".subscription-controls-actions button").last().click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("#sub-url").fill("https://three.example/list.txt");
+    await dialog.getByRole("button", { name: "Next" }).click();
+    await dialog.locator("#sub-name").fill("Third");
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+
+    await expect(page.locator(".subscription-panel")).toHaveCount(3);
+    await expect(page.locator(".subscription-name").nth(0)).toHaveValue("First");
+    await expect(page.locator(".subscription-name").nth(1)).toHaveValue("Second");
+    await expect(page.locator(".subscription-name").nth(2)).toHaveValue("Third");
+    await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+
+    await page.reload();
+    await page.getByRole("tab", { name: "Subscriptions" }).click();
+    await expect(page.locator(".subscription-panel")).toHaveCount(3);
+    await expect(page.locator(".subscription-name").nth(0)).toHaveValue("First");
+    await expect(page.locator(".subscription-name").nth(1)).toHaveValue("Second");
+    await expect(page.locator(".subscription-name").nth(2)).toHaveValue("Third");
   });
 });
