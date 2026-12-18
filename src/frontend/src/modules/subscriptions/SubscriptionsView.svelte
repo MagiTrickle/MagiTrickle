@@ -22,6 +22,8 @@
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
 
   type Props = {
+    onExport?: () => void;
+    onImport?: (event: Event) => void;
     onRenderComplete?: () => void;
   };
 
@@ -34,7 +36,7 @@
     interval: number;
   };
 
-  let { onRenderComplete }: Props = $props();
+  let { onExport, onImport, onRenderComplete }: Props = $props();
 
   const store = new SubscriptionsStore({ onRenderComplete: () => onRenderComplete?.() });
   setContext(SUBSCRIPTIONS_STORE_CONTEXT, store);
@@ -56,7 +58,7 @@
     const ids = selectedItems.map((item) => item.id);
     for (const id of ids) {
       const index = store.data.findIndex((item) => item.id === id);
-      if (index >= 0) store.deleteSubscription(index);
+      if (index >= 0) store.deleteSubscription(index, true);
     }
     selectedIds = selectedIds.filter((id) => store.data.some((item) => item.id === id));
   }
@@ -82,11 +84,15 @@
     actionsClass="subscription-controls-actions"
     controlsClass="subscription-controls"
     addLabel={t("Add Subscription")}
-    canSave={store.canSave}
+    canSave={navigation.canSave}
+    exportLabel={t("Export Config")}
+    importLabel={t("Import Config")}
     onAdd={() => (addSubscriptionModal = true)}
-    onSave={() => store.saveChanges()}
+    {onExport}
+    {onImport}
+    onSave={() => navigation.saveAll()}
     saveButtonId="save-subscriptions"
-    saveLabel={t("Save Changes")}
+    saveLabel={navigation.saveLabel}
   >
     {#snippet search()}
       <PageSearch

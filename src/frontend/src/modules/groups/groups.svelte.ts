@@ -1,12 +1,10 @@
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 
 import { t } from "../../data/locale.svelte";
-import { navigation } from "../../data/navigation.svelte";
 import { ChangeTracker } from "../../utils/change-tracker.svelte";
 
 import { type Group, type Rule } from "../../types";
 import { defaultGroup, defaultRule } from "../../utils/defaults";
-import { overlay, toast } from "../../utils/events";
 import { fetcher } from "../../utils/fetcher";
 import { type SortDirection, type SortField } from "../../utils/rule-sorter";
 import { isValidRule } from "../../utils/rule-validators";
@@ -103,12 +101,11 @@ export class GroupsStore {
   tracker = $state(new ChangeTracker<Group[]>([]));
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
-  isSaving = $state(false);
   get valid_rules() {
     this.dataRevision;
-    return this.data.every((group) => group.rules.every(isValidRule));
+    const raw = this.tracker.rawData;
+    return untrack(() => raw.every((group) => group.rules.every(isValidRule)));
   }
-  canSave = $derived(this.tracker.isDirty && this.valid_rules && !this.isSaving);
 
   open_state = $state<Record<string, boolean>>({});
 
@@ -182,17 +179,6 @@ export class GroupsStore {
 
   #setupEffects() {
     this.#dispose = $effect.root(() => {
-      $effect(() => {
-        if (typeof window === "undefined" || !this.canSave) return;
-
-        const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-          event.preventDefault();
-        };
-
-        window.addEventListener("beforeunload", handleBeforeUnload);
-        return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-      });
-
       $effect(() => {
         const query = this.normalizedSearch;
         this.dataRevision;
@@ -281,10 +267,6 @@ export class GroupsStore {
   }
 
   destroy() {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("keydown", this.handleSaveShortcut);
-    }
-
     if (this.#dispose) {
       this.#dispose();
       this.#dispose = null;
@@ -305,20 +287,6 @@ export class GroupsStore {
     } finally {
       this.refreshDuplicateRuleIds();
       this.dataLoaded = true;
-    }
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("keydown", this.handleSaveShortcut);
-    }
-  };
-
-  handleSaveShortcut = (event: KeyboardEvent) => {
-    if (navigation.activeTab !== "groups") return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-      event.preventDefault();
-      if (this.canSave) {
-        this.saveChanges();
-      }
     }
   };
 
@@ -620,24 +588,15 @@ export class GroupsStore {
     this.searchPending = false;
   }
 
-  saveChanges() {
-    if (!this.canSave || this.isSaving) return;
-    this.isSaving = true;
-    overlay.show(t("saving changes..."));
-
+  async persistChanges() {
     const rawData = $state.snapshot(this.data);
-
-    fetcher
-      .put("/groups?save=true", { groups: rawData })
-      .then(() => {
-        this.tracker.reset(rawData);
-        toast.success(t("Saved"));
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.isSaving = false;
-        overlay.hide();
-      });
+    try {
+      await fetcher.put("/groups?save=true", { groups: rawData });
+      this.tracker.reset(rawData);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   #sortDuplicateConflicts(conflicts: GroupDuplicateConflict[]) {
@@ -1138,7 +1097,6 @@ export class GroupsStore {
     if (!groups.length) return;
     await prependGroupsData(
       this.data,
-      this.open_state,
       groups,
       () => this.#yieldToMain(),
       IMPORT_GROUPS_INSERT_CHUNK_SIZE,

@@ -93,6 +93,13 @@
     store.open_state[subscription.id] = !effectiveOpen;
   }
 
+  function slideParams() {
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return searchActive || reduced ? { duration: 0 } : {};
+  }
+
   let totalRulesCount = $derived(
     subscription && searchActive && Array.isArray(visibleRuleIndices)
       ? visibleRuleIndices.length
@@ -115,7 +122,7 @@
   });
 
   let displayedRules = $derived.by(() => {
-    if (!subscription) return [];
+    if (!subscription || !effectiveOpen) return [];
     const filtered = searchActive && Array.isArray(visibleRuleIndices) ? visibleRuleIndices : null;
     const total = filtered ? filtered.length : subscription.rules.length;
     const startIndex = usePagination ? (currentPage - 1) * PAGE_SIZE : 0;
@@ -166,7 +173,7 @@
   let reportedFinished = false;
   $effect(() => {
     if (searchActive) return;
-    if (!reportedFinished && (totalRulesCount === 0 || displayedRules.length > 0)) {
+    if (!reportedFinished && subscription) {
       reportedFinished = true;
       store.handleSubscriptionFinished();
     }
@@ -349,41 +356,45 @@
         </div>
       </div>
 
-      <Collapsible.Content>
-        <div transition:slide={searchActive ? { duration: 0 } : {}}>
-          {#if totalRulesCount > 0}
-            <div class="subscription-rules-header">
-              <div class="subscription-rules-header-column total">
-                #{totalRulesCount}
-              </div>
-              <div class="subscription-rules-header-column pattern">
-                {t("Pattern")}
-              </div>
-              <div class="subscription-rules-header-column">{t("Type")}</div>
+      <Collapsible.Content forceMount>
+        {#snippet child({ props, open })}
+          {#if open}
+            <div {...props} transition:slide={slideParams()}>
+              {#if totalRulesCount > 0}
+                <div class="subscription-rules-header">
+                  <div class="subscription-rules-header-column total">
+                    #{totalRulesCount}
+                  </div>
+                  <div class="subscription-rules-header-column pattern">
+                    {t("Pattern")}
+                  </div>
+                  <div class="subscription-rules-header-column">{t("Type")}</div>
 
-              <div class="subscription-rules-header-column">{t("Enabled")}</div>
+                  <div class="subscription-rules-header-column">{t("Enabled")}</div>
+                </div>
+              {/if}
+              <div class="subscription-rules">
+                {#if totalRulesCount > 0}
+                  {#each displayedRules as { rule, originalIndex }, i (rule.id)}
+                    <SubscriptionRuleRow
+                      key={rule.id}
+                      data-uuid={rule.id}
+                      data-subscription-uuid={subscription.id}
+                      data-focused={store.focusedRuleId === rule.id ? "true" : undefined}
+                      bind:rule={subscription.rules[originalIndex]}
+                      rule_index={originalIndex}
+                      {subscription_index}
+                      style={i % 2 ? "" : "background-color: var(--bg-light)"}
+                    />
+                  {/each}
+                {/if}
+              </div>
+              {#if usePagination}
+                <Pagination totalItems={totalRulesCount} pageSize={PAGE_SIZE} bind:currentPage />
+              {/if}
             </div>
           {/if}
-          <div class="subscription-rules">
-            {#if totalRulesCount > 0}
-              {#each displayedRules as { rule, originalIndex }, i (rule.id)}
-                <SubscriptionRuleRow
-                  key={rule.id}
-                  data-uuid={rule.id}
-                  data-subscription-uuid={subscription.id}
-                  data-focused={store.focusedRuleId === rule.id ? "true" : undefined}
-                  bind:rule={subscription.rules[originalIndex]}
-                  rule_index={originalIndex}
-                  {subscription_index}
-                  style={i % 2 ? "" : "background-color: var(--bg-light)"}
-                />
-              {/each}
-            {/if}
-          </div>
-          {#if usePagination}
-            <Pagination totalItems={totalRulesCount} pageSize={PAGE_SIZE} bind:currentPage />
-          {/if}
-        </div>
+        {/snippet}
       </Collapsible.Content>
     </Collapsible.Root>
   </div>

@@ -9,7 +9,6 @@
   import { t } from "../../data/locale.svelte";
   import { navigation } from "../../data/navigation.svelte";
   import GroupPanel from "./components/GroupPanel.svelte";
-  import ImportConfigDialog from "./dialogs/ImportConfigDialog.svelte";
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
   import {
     GROUPS_STORE_CONTEXT,
@@ -19,15 +18,18 @@
   } from "./groups.svelte";
 
   import { droppable } from "../../lib/dnd";
-  import { parseConfig, type Group, type Rule } from "../../types";
+  import type { Rule } from "../../types";
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
   import { toast } from "../../utils/events";
 
   type Props = {
+    isImportingConfig?: boolean;
+    onExport?: () => void;
+    onImport?: (event: Event) => void;
     onRenderComplete?: () => void;
   };
 
-  let { onRenderComplete }: Props = $props();
+  let { isImportingConfig = false, onExport, onImport, onRenderComplete }: Props = $props();
 
   const store = new GroupsStore({ onRenderComplete: () => onRenderComplete?.() });
   setContext(GROUPS_STORE_CONTEXT, store);
@@ -59,20 +61,8 @@
     groupIndex: null,
   });
 
-  let importConfigModal = $state<{ open: boolean; fileName: string }>({
-    open: false,
-    fileName: "",
-  });
-
-  let importedGroups = $state<Group[]>([]);
-  let isImportingConfig = $state(false);
   let isImportingRules = $state(false);
   let pendingToast = $state<string | null>(null);
-
-  function resetImportConfigModal() {
-    importConfigModal = { open: false, fileName: "" };
-    importedGroups = [];
-  }
 
   function openImportRulesModal(groupIndex: number) {
     importRulesModal = { open: true, groupIndex };
@@ -80,58 +70,6 @@
 
   function closeImportRulesModal() {
     importRulesModal = { open: false, groupIndex: null };
-  }
-
-  function exportConfig() {
-    const payload = store.toConfigPayload();
-    if (!payload.groups.length) {
-      toast.warning(t("Empty config exported"));
-    }
-    const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "config.mtrickle";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-
-  function importConfig(event: Event) {
-    const input = event?.currentTarget as HTMLInputElement;
-    const file = input?.files?.[0];
-    if (!file) {
-      alert(t("Please select a CONFIG file to load."));
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const { groups } = parseConfig(event.target?.result as string);
-        if (!groups?.length) {
-          toast.error(t("Invalid config file"));
-          return;
-        }
-
-        importedGroups = groups;
-        importConfigModal = {
-          open: true,
-          fileName: file.name,
-        };
-      } catch (error) {
-        console.error("Error parsing CONFIG:", error);
-        toast.error(t("Invalid config file"));
-      }
-    };
-    reader.onerror = (event) => {
-      console.error("Error reading file:", event.target?.error);
-      toast.error(t("Invalid config file"));
-    };
-
-    reader.readAsText(file);
-    input.value = "";
   }
 
   async function handleImportRules(event: CustomEvent<{ group_index: number; rules: Rule[] }>) {
@@ -148,28 +86,6 @@
       toast.error(t("Failed to import rules"));
     } finally {
       isImportingRules = false;
-    }
-  }
-
-  async function handleImportConfig(payload: { groups: Group[]; replace: boolean }) {
-    if (!payload.groups.length) return;
-
-    isImportingConfig = true;
-    await tick();
-    try {
-      const cloned = await store.cloneGroupsWithNewIds(payload.groups);
-      if (payload.replace) {
-        await store.overwriteGroups(cloned);
-      } else {
-        await store.addGroups(cloned);
-      }
-      pendingToast = `${t("Config imported")}: ${cloned.length}`;
-    } catch (error) {
-      console.error("Failed to import config:", error);
-      toast.error(t("Failed to import config"));
-    } finally {
-      isImportingConfig = false;
-      resetImportConfigModal();
     }
   }
 
@@ -213,15 +129,15 @@
     actionsClass="group-controls-actions"
     controlsClass="group-controls"
     addLabel={t("Add Group")}
-    canSave={store.canSave}
+    canSave={navigation.canSave}
     exportLabel={t("Export Config")}
     importLabel={t("Import Config")}
     onAdd={() => store.addGroup()}
-    onExport={exportConfig}
-    onImport={importConfig}
-    onSave={() => store.saveChanges()}
+    {onExport}
+    {onImport}
+    onSave={() => navigation.saveAll()}
     saveButtonId="save-changes"
-    saveLabel={t("Save Changes")}
+    saveLabel={navigation.saveLabel}
   >
     {#snippet search()}
       <PageSearch
@@ -313,14 +229,6 @@
   on:import={handleImportRules}
 />
 
-<ImportConfigDialog
-  open={importConfigModal.open}
-  groups={importedGroups}
-  fileName={importConfigModal.fileName}
-  onclose={resetImportConfigModal}
-  onimport={handleImportConfig}
-/>
-
 {#if selectedItems.length}
   <BulkActions
     count={selectedItems.length}
@@ -400,8 +308,7 @@
       linear-gradient(black, black) center / 100% 1rem no-repeat;
   }
 
-  .group-wrapper:not(:has(~ .group-wrapper:not(.is-hidden)))
-    .group-drop-slot--bottom::before {
+  .group-wrapper:not(:has(~ .group-wrapper:not(.is-hidden))) .group-drop-slot--bottom::before {
     mask:
       radial-gradient(circle at 100% 0, transparent 0.5rem, black calc(0.5rem + 0.5px)) top left /
         0.5rem 0.5rem no-repeat,

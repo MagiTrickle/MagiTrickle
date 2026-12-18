@@ -66,7 +66,7 @@ export const SubscriptionSchema = object({
   interface: string(),
   fetchInterface: fallback(optional(string()), ""),
   enable: fallback(boolean(), true),
-  rules: array(SubscriptionRuleSchema),
+  rules: optional(array(SubscriptionRuleSchema), () => []),
   url: string(),
   lastUpdate: fallback(optional(number()), 0),
   interval: fallback(optional(number()), 86400),
@@ -74,7 +74,8 @@ export const SubscriptionSchema = object({
 export type Subscription = InferOutput<typeof SubscriptionSchema>;
 
 export const ConfigSchema = object({
-  groups: array(GroupSchema),
+  groups: optional(array(GroupSchema), () => []),
+  subscriptions: optional(array(SubscriptionSchema), () => []),
 });
 export type Config = InferOutput<typeof ConfigSchema>;
 

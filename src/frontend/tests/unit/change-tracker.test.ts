@@ -484,5 +484,56 @@ describe("ChangeTracker", () => {
 
       assert.strictEqual(tracker.isDirty, false, "Tracker should be clean after acknowledging parent delete");
     });
+
+    it("should not eagerly read leaf rule items from $state during init or persisted field ack", () => {
+      const g = globalThis as any;
+      const prevState = g.$state;
+      let leafReads = 0;
+
+      const wrapState = (value: any): any => {
+        if (!value || typeof value !== "object") return value;
+        return new Proxy(value, {
+          get(target, prop, receiver) {
+            const res = Reflect.get(target, prop, receiver);
+            if (Array.isArray(target) && typeof prop === "string" && /^\d+$/.test(prop) && res && !("rules" in res)) {
+              leafReads += 1;
+            }
+            return wrapState(res);
+          },
+        });
+      };
+      const countingState = ((value: unknown) => wrapState(value)) as any;
+      countingState.raw = prevState.raw;
+      countingState.snapshot = prevState.snapshot;
+      g.$state = countingState;
+
+      try {
+        const tracker = new ChangeTracker([
+          {
+            id: "sub1",
+            name: "Sub",
+            rules: [
+              createItem({ id: "r1", rule: "a.com" }),
+              createItem({ id: "r2", rule: "b.com" }),
+            ],
+          },
+        ]);
+
+        assert.strictEqual(leafReads, 0);
+
+        tracker.acknowledgeUpdate(tracker.data[0], {
+          rules: [createItem({ id: "r3", rule: "c.com" })],
+        });
+
+        assert.strictEqual(leafReads, 0);
+
+        // Lazy access still tracks mutations on leaf rules.
+        tracker.data[0].rules[0].rule = "d.com";
+        assert.strictEqual(tracker.isDirty, true);
+        assert.strictEqual(tracker.changes.mutated[0].id, "r3");
+      } finally {
+        g.$state = prevState;
+      }
+    });
   });
 });

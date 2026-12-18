@@ -28,29 +28,50 @@ export class ChangeTracker<T extends object> {
     this.indexAndLink(this.state, snapshot);
   }
 
-  private indexAndLink(stateNode: any, snapshotNode: any) {
-    if (!stateNode || typeof stateNode !== "object") return;
+  private hasNestedObject(node: Record<string, any>): boolean {
+    for (const key in node) {
+      const value = node[key];
+      if (value && typeof value === "object") return true;
+    }
+    return false;
+  }
 
-    if (Array.isArray(stateNode)) {
-      const ids = Array.isArray(snapshotNode)
-        ? snapshotNode.map((item: any) => item?.id ?? item)
-        : [];
+  private indexChild(stateParent: any, key: string | number, childSnapshot: any) {
+    if (!childSnapshot || typeof childSnapshot !== "object") return;
+    // Skip reading leaf elements from Svelte's $state proxy so large lists stay lazily proxied.
+    if (Array.isArray(childSnapshot) || this.hasNestedObject(childSnapshot)) {
+      this.indexAndLink(stateParent[key], childSnapshot);
+    } else if (childSnapshot.id) {
+      this.originalObjects.set(childSnapshot.id, { ...childSnapshot });
+    }
+  }
+
+  private indexAndLink(stateNode: any, snapshotNode: any) {
+    if (
+      !stateNode ||
+      typeof stateNode !== "object" ||
+      !snapshotNode ||
+      typeof snapshotNode !== "object"
+    ) {
+      return;
+    }
+
+    if (Array.isArray(snapshotNode)) {
+      const ids = snapshotNode.map((item: any) => item?.id ?? item);
       this.originalArrays.set(stateNode, ids);
 
-      for (let i = 0; i < stateNode.length; i++) {
-        if (snapshotNode?.[i]) this.indexAndLink(stateNode[i], snapshotNode[i]);
+      for (let i = 0; i < snapshotNode.length; i++) {
+        this.indexChild(stateNode, i, snapshotNode[i]);
       }
       return;
     }
 
-    if ("id" in stateNode && stateNode.id) {
-      this.originalObjects.set(stateNode.id, { ...snapshotNode });
+    if (snapshotNode.id) {
+      this.originalObjects.set(snapshotNode.id, { ...snapshotNode });
     }
 
-    for (const key in stateNode) {
-      if (typeof stateNode[key] === "object") {
-        this.indexAndLink(stateNode[key], snapshotNode?.[key]);
-      }
+    for (const key in snapshotNode) {
+      this.indexChild(stateNode, key, snapshotNode[key]);
     }
   }
 
@@ -200,6 +221,8 @@ export class ChangeTracker<T extends object> {
   }
 
   private pruneDirtyState() {
+    if (this.dirtyObjectProps.size === 0 && this.dirtyArrays.size === 0) return;
+
     const liveIds = new Set<string>();
     const liveArrays = new Set<object>();
 
@@ -235,6 +258,11 @@ export class ChangeTracker<T extends object> {
 
   get data() {
     return this.proxy;
+  }
+
+  /** Underlying state without ChangeTracker proxy overhead, for read-only scans. */
+  get rawData() {
+    return this.state;
   }
 
   get isDirty() {
@@ -320,22 +348,16 @@ export class ChangeTracker<T extends object> {
         this.removeIndexedState(originalSnapshot[field]);
       }
 
+      nextOriginalSnapshot[field] = $state.snapshot(value);
       target[field] = value;
     }
 
-    const snapshot = $state.snapshot(target);
-
-    nextOriginalSnapshot.id = snapshot.id;
-
-    for (const [field] of fieldEntries) {
-      nextOriginalSnapshot[field] = snapshot[field];
-    }
-
+    nextOriginalSnapshot.id = target.id;
     this.originalObjects.set(object.id, nextOriginalSnapshot);
 
     for (const [field] of fieldEntries) {
-      this.indexAndLink(target[field], snapshot[field]);
-      this.clearDirtyStateFor(target[field]);
+      this.indexAndLink(target[field], nextOriginalSnapshot[field]);
+      this.clearDirtyStateFor(nextOriginalSnapshot[field]);
       this.clearDirtyField(object.id, field);
     }
 
@@ -397,6 +419,7 @@ export class ChangeTracker<T extends object> {
 
   private clearDirtyStateFor(node: any) {
     if (!node || typeof node !== "object") return;
+    if (this.dirtyObjectProps.size === 0 && this.dirtyArrays.size === 0) return;
 
     if (Array.isArray(node)) {
       this.dirtyArrays.delete(node);

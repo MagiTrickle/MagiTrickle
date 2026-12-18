@@ -146,6 +146,7 @@ test.describe("Subscriptions", () => {
       "https://new.example/list.txt",
     );
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+    await page.locator(".subscription-panel").first().locator("[data-collapsible-trigger]").click();
     await expect(page.locator(".subscription-rule")).toContainText("synced.example.com");
   });
 
@@ -194,9 +195,7 @@ test.describe("Subscriptions", () => {
     await expect.poll(() => state.addedBody?.fetchInterface).toBe("wlan0");
   });
 
-  test("deletes a subscription immediately without confirm and persists on save", async ({
-    page,
-  }) => {
+  test("confirms subscription deletion and persists on save", async ({ page }) => {
     const state = await setupSubscriptions(page, [
       makeSubscription("a1b2c3d4", "https://one.example/list.txt", "One"),
       makeSubscription("b1c2d3e4", "https://two.example/list.txt", "Two"),
@@ -204,9 +203,11 @@ test.describe("Subscriptions", () => {
 
     let dialogCount = 0;
     let deleteRequests = 0;
+    let acceptDialog = false;
     page.on("dialog", async (dialog) => {
       dialogCount += 1;
-      await dialog.dismiss();
+      if (acceptDialog) await dialog.accept();
+      else await dialog.dismiss();
     });
     await page.route("**/subscriptions/*", async (route) => {
       if (route.request().method() === "DELETE") {
@@ -222,9 +223,15 @@ test.describe("Subscriptions", () => {
     await expect(page.locator("#global-tooltip")).toBeVisible();
     await deleteButton.click();
 
+    await expect(page.locator(".subscription-panel")).toHaveCount(2);
+    expect(dialogCount).toBe(1);
+
+    acceptDialog = true;
+    await deleteButton.click();
+
     await expect(page.locator(".subscription-panel")).toHaveCount(1);
     await expect(page.locator("#global-tooltip")).toHaveCount(0);
-    expect(dialogCount).toBe(0);
+    expect(dialogCount).toBe(2);
     expect(deleteRequests).toBe(0);
 
     const saveButton = page.locator("#save-subscriptions");

@@ -70,7 +70,6 @@ export async function cloneGroupsWithNewIds(
 
 export async function prependGroups(
   target: Group[],
-  openState: Record<string, boolean>,
   groups: Group[],
   yieldToMain?: YieldToMain,
   chunkSize = 25,
@@ -80,9 +79,6 @@ export async function prependGroups(
     const chunk = groups.slice(start, end);
 
     target.unshift(...chunk);
-    for (let i = 0; i < chunk.length; i++) {
-      openState[chunk[i].id] = true;
-    }
 
     if (yieldToMain && start > 0) {
       await yieldToMain();

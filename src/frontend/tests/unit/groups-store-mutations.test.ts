@@ -78,6 +78,7 @@ if (processObj) {
   });
 }
 const { GroupsStore } = await import("../../src/modules/groups/groups.svelte");
+const { SubscriptionsStore } = await import("../../src/modules/subscriptions/subscriptions.svelte");
 if (processObj) {
   if (originalProcessEnvDescriptor) {
     Object.defineProperty(processObj, "env", originalProcessEnvDescriptor);
@@ -282,15 +283,16 @@ describe("GroupsStore mutations and validation", () => {
 
     await store.addGroups([makeGroup("g1"), makeGroup("g2")]);
     assert.deepStrictEqual(groupIds(store), ["g1", "g2", "base"]);
-    assert.strictEqual(store.open_state.g1, true);
-    assert.strictEqual(store.open_state.g2, true);
+    assert.strictEqual(store.open_state.g1, undefined);
+    assert.strictEqual(store.open_state.g2, undefined);
 
+    store.open_state.g1 = true;
     store.renderGroupsLimit = 5;
     store.finishedGroupsCount = 9;
     await store.overwriteGroups([makeGroup("new1")]);
     assert.deepStrictEqual(groupIds(store), ["new1"]);
     assert.strictEqual("g1" in store.open_state, false);
-    assert.strictEqual(store.open_state.new1, true);
+    assert.strictEqual(store.open_state.new1, undefined);
     assert.strictEqual(store.renderGroupsLimit, 1);
     assert.strictEqual(store.finishedGroupsCount, 0);
   });
@@ -320,5 +322,102 @@ describe("GroupsStore mutations and validation", () => {
 
     assert.strictEqual(store.data[0].name, "group-g1");
     assert.strictEqual(store.data[0].rules[0].name, "r1");
+  });
+});
+
+describe("SubscriptionsStore config import/export", () => {
+  const makeSubscription = (id: string, url: string) => ({
+    id,
+    name: `sub-${id}`,
+    interface: "wg0",
+    fetchInterface: "wan0",
+    enable: true,
+    url,
+    lastUpdate: 1700000000,
+    interval: 86400,
+    rules: [{ id: "11223344", enable: true, rule: "example.com", type: "domain" }],
+  });
+
+  it("toConfigPayload returns detached normalized subscriptions without rules", () => {
+    const store = new SubscriptionsStore();
+    store.data.splice(
+      0,
+      store.data.length,
+      makeSubscription("a1b2c3d4", " https://a.example/list "),
+    );
+
+    const exported = store.toConfigPayload();
+    assert.strictEqual(exported.length, 1);
+    assert.strictEqual(exported[0].url, "https://a.example/list");
+    assert.strictEqual("rules" in exported[0], false);
+    assert.strictEqual("lastUpdate" in exported[0], false);
+
+    exported[0].name = "mutated";
+    assert.strictEqual(store.data[0].name, "sub-a1b2c3d4");
+  });
+
+  it("importSubscriptions fetches rules for append/replace and tolerates fetch failures", async () => {
+    const store = new SubscriptionsStore();
+    const initial = makeSubscription("a1b2c3d4", "https://existing.example/list.txt");
+    store.tracker.reset([initial]);
+
+    const calls: string[] = [];
+    const okSub = { ...makeSubscription("b2c3d4e5", " https://new.example/list.txt "), rules: [] };
+    const failingSub = {
+      ...makeSubscription("c3d4e5f6", "https://down.example/list.txt"),
+      rules: [],
+    };
+
+    const mockFetch = async (input: string | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("down.example")) return new Response("fail", { status: 502 });
+      const rule = calls.length > 2 ? "replaced.example.com" : "fetched.example.com";
+      return new Response(
+        JSON.stringify({ rules: [{ id: "99887766", enable: true, rule, type: "domain" }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    await withPatchedGlobal("fetch", mockFetch, async () => {
+      const failed = await store.importSubscriptions([okSub, failingSub], false);
+      assert.strictEqual(failed, 1);
+      assert.strictEqual(calls.length, 2);
+      assert.ok(calls[0].includes("url=https%3A%2F%2Fnew.example%2Flist.txt"));
+      assert.ok(calls[0].includes("fetchInterface=wan0"));
+      assert.strictEqual(store.data.length, 3);
+      assert.strictEqual(store.data[0].url, "https://new.example/list.txt");
+      assert.strictEqual(store.data[0].rules[0].rule, "fetched.example.com");
+      assert.notStrictEqual(store.data[0].id, okSub.id);
+      assert.notStrictEqual(store.data[0].rules[0].id, "99887766");
+      assert.ok((store.data[0].lastUpdate ?? 0) > 0);
+      assert.deepStrictEqual(store.data[1].rules, []);
+      assert.strictEqual(store.data[1].lastUpdate, 0);
+      assert.strictEqual(store.tracker.isDirty, true);
+
+      const replaceFailed = await store.importSubscriptions([okSub], true);
+      assert.strictEqual(replaceFailed, 0);
+      assert.strictEqual(store.data.length, 1);
+      assert.strictEqual(store.data[0].rules[0].rule, "replaced.example.com");
+      assert.strictEqual(store.finishedSubscriptionsCount, 0);
+      assert.strictEqual(store.renderSubscriptionsLimit, 1);
+    });
+  });
+
+  it("caches valid_rules per subscription and updates on invalidateRulesValidity or delete", () => {
+    const store = new SubscriptionsStore();
+    store.tracker.reset([
+      makeSubscription("a1b2c3d4", "https://one.example/list.txt"),
+      makeSubscription("b2c3d4e5", "https://two.example/list.txt"),
+    ]);
+
+    assert.strictEqual(store.valid_rules, true);
+
+    store.data[0].rules[0].type = "subnet";
+    store.invalidateRulesValidity(0);
+    assert.strictEqual(store.valid_rules, false);
+
+    store.deleteSubscription(0, true);
+    assert.strictEqual(store.valid_rules, true);
   });
 });
