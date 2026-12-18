@@ -1,6 +1,8 @@
 package magitrickle
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,4 +119,22 @@ func TestFailedLoadDoesNotChangeTheRunningConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWriteFileAtomicStreamRemovesTempOnWriteError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := writeFileAtomicStream(path, 0o600, func(w io.Writer) error {
+		_, _ = w.Write([]byte("partial"))
+		return errors.New("disk full")
+	})
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if got, _ := os.ReadFile(path); string(got) != "old" {
+		t.Errorf("target content = %q, want old", got)
+	}
+	assertNoTempFiles(t, path)
 }

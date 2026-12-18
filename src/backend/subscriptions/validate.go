@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/dlclark/regexp2"
 )
@@ -95,7 +96,23 @@ func isValidIPv6(ip string) bool {
 	return true
 }
 
+// isValidRegex проверяет, годится ли строка из списка подписки как доменный regex.
+// Отсекает пробелы и типовой мусор из чужих форматов (hosts, AdBlock, dnsmasq, комментарии),
+// который иначе синтаксически валиден как regex и забивает Matcher.patterns.
 func isValidRegex(pattern string) bool {
+	if pattern == "" || strings.IndexFunc(pattern, unicode.IsSpace) >= 0 {
+		return false
+	}
+	if strings.ContainsAny(pattern, "/#") || strings.Contains(pattern, "||") {
+		return false
+	}
+	switch pattern[0] {
+	case '!', ';', '@', '|':
+		return false
+	}
+	if pattern[len(pattern)-1] == '|' {
+		return false
+	}
 	re, err := regexp2.Compile(pattern, 0)
 	return err == nil && re != nil
 }

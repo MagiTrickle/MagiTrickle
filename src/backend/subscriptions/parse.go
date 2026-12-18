@@ -9,31 +9,43 @@ import (
 
 func ParseRules(list string) []*models.SubscriptionRule {
 	rules := make([]*models.SubscriptionRule, 0)
-	parts := strings.FieldsFunc(list, func(r rune) bool {
-		return r == '\n' || r == ',' || r == '\r'
+	lines := strings.FieldsFunc(list, func(r rune) bool {
+		return r == '\n' || r == '\r'
 	})
-	seenRules := make(map[string]struct{}, len(parts))
-	usedRuleIDs := make(map[[4]byte]struct{}, len(parts))
+	seenRules := make(map[string]struct{}, len(lines))
+	usedRuleIDs := make(map[[4]byte]struct{}, len(lines))
 
-	for _, part := range parts {
-		line := strings.TrimSpace(part)
-		if line == "" || strings.HasPrefix(line, "#") {
+	for _, rawLine := range lines {
+		trimmedLine := strings.TrimSpace(rawLine)
+		if trimmedLine == "" || strings.HasPrefix(trimmedLine, "#") {
 			continue
 		}
 
-		ruleType := detectSubscriptionRuleType(line)
-		key := ruleType + "|" + line
-		if _, exists := seenRules[key]; exists {
-			continue
-		}
-		seenRules[key] = struct{}{}
+		for rest := trimmedLine; rest != ""; {
+			var part string
+			part, rest, _ = strings.Cut(rest, ",")
+			line := strings.TrimSpace(part)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
 
-		rules = append(rules, &models.SubscriptionRule{
-			ID:     nextUniqueRuleID(usedRuleIDs),
-			Rule:   line,
-			Type:   ruleType,
-			Enable: true,
-		})
+			ruleType := detectSubscriptionRuleType(line)
+			if ruleType == "" {
+				continue
+			}
+			key := ruleType + "|" + line
+			if _, exists := seenRules[key]; exists {
+				continue
+			}
+			seenRules[key] = struct{}{}
+
+			rules = append(rules, &models.SubscriptionRule{
+				ID:     nextUniqueRuleID(usedRuleIDs),
+				Rule:   line,
+				Type:   ruleType,
+				Enable: true,
+			})
+		}
 	}
 
 	return rules
@@ -166,11 +178,11 @@ func detectSubscriptionRuleType(pattern string) string {
 	if isValidDomain(p) {
 		return "domain"
 	}
-	if isValidRegex(p) {
-		return "regex"
-	}
 	if isValidWildcard(p) {
 		return "wildcard"
+	}
+	if isValidRegex(p) {
+		return "regex"
 	}
 
 	return ""
