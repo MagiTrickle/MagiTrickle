@@ -56,7 +56,7 @@ func TestNFQueueLANAnswersAreRouted(t *testing.T) {
 			d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
 			name := "nfq-" + network + ".test"
 			g := api.CreateGroup(t, Group{Name: "nfq", Interface: wan, Enable: ptr(true),
-				Rules: &[]Rule{{Name: "r", Type: "domain", Rule: name, Enable: true}}})
+				Rules: &[]Rule{{Type: "domain", Rule: name, Enable: true}}})
 			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: "203.0.113.130"})
 
 			if got := queryNet(t, network, name, "A"); len(got) != 1 || got[0] != "203.0.113.130" {
@@ -80,7 +80,7 @@ func TestNFQueueCapturesInterfacesOutsideLink(t *testing.T) {
 	}
 
 	g := api.CreateGroup(t, Group{Name: "any", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-any.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "nfq-any.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "nfq-any.test", Type: "A", Value: "203.0.113.135"})
 	if got := query(t, "nfq-any.test", "A"); len(got) != 1 || got[0] != "203.0.113.135" {
 		t.Fatalf("answer: %v", got)
@@ -110,7 +110,7 @@ func TestNFQueueAnswersOfRedirectedQueries(t *testing.T) {
 			name := "nfq-redirect-" + network + ".test"
 			addr := []string{"203.0.113.140", "203.0.113.141"}[i]
 			g := api.CreateGroup(t, Group{Name: "redirect", Interface: wan, Enable: ptr(true),
-				Rules: &[]Rule{{Name: "r", Type: "domain", Rule: name, Enable: true}}})
+				Rules: &[]Rule{{Type: "domain", Rule: name, Enable: true}}})
 			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: addr})
 
 			if got := queryNet(t, network, name, "A"); len(got) != 1 || got[0] != addr {
@@ -129,7 +129,7 @@ func TestNFQueueRewritesAnswers(t *testing.T) {
 	routerDNSFromZone(t)
 	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "rw", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-v6.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "nfq-v6.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "nfq-v6.test", Type: "A", Value: "203.0.113.131"},
 		ZoneRecord{Name: "nfq-v6.test", Type: "AAAA", Value: "2001:db8::131"})
@@ -152,7 +152,7 @@ func TestNFQueueSeesRouterOwnDNS(t *testing.T) {
 	requireNFQueue(t)
 	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "own", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "nfq-own.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "nfq-own.test", Enable: true}}})
 	staticHost(t, "nfq-own.test", "203.0.113.132")
 
 	if got := query(t, "nfq-own.test", "A"); len(got) != 1 || got[0] != "203.0.113.132" {

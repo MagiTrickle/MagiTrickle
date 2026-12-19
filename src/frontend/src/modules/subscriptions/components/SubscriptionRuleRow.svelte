@@ -72,7 +72,7 @@
 
   .subscription-rule-row {
     display: grid;
-    grid-template-columns: 2.5rem 5.5fr 1fr 0.6fr;
+    grid-template-columns: var(--rules-grid-columns);
     gap: 0.5rem;
     padding: 0.1rem 0;
     background: inherit;
@@ -105,6 +105,7 @@
     justify-content: center;
     font-size: 0.9rem;
     color: var(--text-2);
+    font-variant-numeric: tabular-nums;
   }
 
   .subscription-rule-pattern {
@@ -150,10 +151,6 @@
     justify-content: center;
     padding: 0 0.5rem;
     min-width: 0;
-  }
-
-  .subscription-rule-type {
-    justify-content: flex-end;
   }
 
   .subscription-rule-actions {

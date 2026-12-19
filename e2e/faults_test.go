@@ -145,7 +145,7 @@ func TestConfigWriteFailures(t *testing.T) {
 		}
 		g := groups[0]
 		saveFails("PUT", "/groups/"+g.ID+"?save=true", g)
-		saveFails("POST", "/groups/"+g.ID+"/rules?save=true", Rule{Name: "r", Type: "domain", Rule: "x.test", Enable: true})
+		saveFails("POST", "/groups/"+g.ID+"/rules?save=true", Rule{Type: "domain", Rule: "x.test", Enable: true})
 		if c := api.Status(t, "DELETE", "/groups/"+g.ID+"?save=true", nil); c != 500 {
 			t.Errorf("DELETE with a failing save = %d, want 500", c)
 		}
@@ -174,7 +174,7 @@ func TestLegacyConfigUnits(t *testing.T) {
 	cfg = strings.Replace(cfg, "timeout: 5s", "timeout: 2000", 1)
 	StartDaemonRaw(t, cfg)
 	g := api.CreateGroup(t, Group{Name: "legacy", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "legacy.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "legacy.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "legacy.test", Type: "A", Value: "203.0.113.97", TTL: 100})
 	query(t, "legacy.test", "A")
 	waitMembers(t, ipsetName(g.ID, false), "203.0.113.97")
@@ -199,7 +199,7 @@ func TestConfigOptionsTakeEffect(t *testing.T) {
 	}
 	StartDaemonRaw(t, cfg)
 	g := api.CreateGroup(t, Group{Name: "opts", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "opts.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "opts.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "opts.test", Type: "A", Value: "203.0.113.98"})
 	WaitFor(t, 5*time.Second, "custom chain prefix", func() bool {
 		return strings.Contains(rt.MustRun(t, "iptables-save -t mangle"), "-A XT_ROUTING -j XT_"+g.ID)

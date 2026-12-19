@@ -8,26 +8,29 @@ import { sortRules } from "../../src/utils/rule-sorter";
 const createRule = (overrides: Partial<Rule>): Rule => ({
   id: "1",
   enable: true,
-  name: "Rule",
   rule: "",
   type: "domain", // default
   ...overrides,
 });
 
 describe("Rule Sorter", () => {
-  it("should sort by name ascending", () => {
-    const rules = [createRule({ name: "B" }), createRule({ name: "A" }), createRule({ name: "C" })];
-    const sorted = sortRules(rules, "name", "asc");
-    assert.strictEqual(sorted[0].name, "A");
-    assert.strictEqual(sorted[1].name, "B");
-    assert.strictEqual(sorted[2].name, "C");
-  });
+  it("should sort by pattern ascending and descending", () => {
+    const rules = [
+      createRule({ rule: "b.example.com" }),
+      createRule({ rule: "a.example.com" }),
+      createRule({ rule: "c.example.com" }),
+    ];
+    const asc = sortRules(rules, "asc");
+    assert.deepStrictEqual(
+      asc.map((r) => r.rule),
+      ["a.example.com", "b.example.com", "c.example.com"],
+    );
 
-  it("should sort by name descending", () => {
-    const rules = [createRule({ name: "A" }), createRule({ name: "B" })];
-    const sorted = sortRules(rules, "name", "desc");
-    assert.strictEqual(sorted[0].name, "B");
-    assert.strictEqual(sorted[1].name, "A");
+    const desc = sortRules(rules, "desc");
+    assert.deepStrictEqual(
+      desc.map((r) => r.rule),
+      ["c.example.com", "b.example.com", "a.example.com"],
+    );
   });
 
   it("should prioritize patterns correctly (Subnet > Wildcard > Domain > Regex)", () => {
@@ -41,7 +44,7 @@ describe("Rule Sorter", () => {
     // Expected: Subnet (10) -> Domain (exact match) -> Wildcard (child of domain) -> Regex (40)
     // Note: Domain and Wildcard are "domain-like" and sorted by content.
     // "example.com" comes before "*.example.com" in domain sort logic.
-    const sorted = sortRules(rules, "pattern", "asc");
+    const sorted = sortRules(rules, "asc");
 
     assert.strictEqual(sorted[0].type, "subnet");
     assert.strictEqual(sorted[1].type, "domain");
@@ -61,7 +64,7 @@ describe("Rule Sorter", () => {
     // if (cidrA.ip !== cidrB.ip) return cidrA.ip - cidrB.ip;
     // return cidrB.mask - cidrA.mask; (Larger mask first for same IP)
 
-    const sorted = sortRules(rules, "pattern", "asc");
+    const sorted = sortRules(rules, "asc");
 
     // 10.0.0.0 is smaller than 192.168.1.0
     // Between 10.0.0.0/8 and 10.0.0.0/16: same IP.
@@ -85,7 +88,7 @@ describe("Rule Sorter", () => {
     // example.com vs google.com -> example first
     // a.example.com vs b.example.com -> a first
 
-    const sorted = sortRules(rules, "pattern", "asc");
+    const sorted = sortRules(rules, "asc");
 
     // 1. a.example.com (com, example, a)
     // 2. b.example.com (com, example, b)

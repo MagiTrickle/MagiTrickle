@@ -32,7 +32,7 @@ const groups = [
     color: "#2196f3",
     interface: "eth0",
     enable: true,
-    rules: [{ id: "a1000001", name: "", type: "namespace", rule: "example.com", enable: true }],
+    rules: [{ id: "a1000001", type: "namespace", rule: "example.com", enable: true }],
   },
   {
     id: "1a2b3c4e",
@@ -40,7 +40,7 @@ const groups = [
     color: "#4caf50",
     interface: "wlan0",
     enable: true,
-    rules: [{ id: "b1000001", name: "", type: "wildcard", rule: "*google.com", enable: true }],
+    rules: [{ id: "b1000001", type: "wildcard", rule: "*google.com", enable: true }],
   },
 ];
 

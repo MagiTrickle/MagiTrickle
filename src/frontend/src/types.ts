@@ -36,7 +36,6 @@ export function parseConfig(json: string): Config {
 const RuleSchema = object({
   enable: fallback(boolean(), true),
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
-  name: fallback(string(), ""),
   rule: string(),
   type: fallback(string(), "namespace"),
 });
@@ -52,13 +51,7 @@ const GroupSchema = object({
 });
 export type Group = InferOutput<typeof GroupSchema>;
 
-const SubscriptionRuleSchema = object({
-  enable: fallback(boolean(), true),
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
-  rule: string(),
-  type: fallback(string(), "namespace"),
-});
-export type SubscriptionRule = InferOutput<typeof SubscriptionRuleSchema>;
+export type SubscriptionRule = Rule;
 
 const SubscriptionSchema = object({
   id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
@@ -66,7 +59,7 @@ const SubscriptionSchema = object({
   interface: string(),
   fetchInterface: fallback(optional(string()), ""),
   enable: fallback(boolean(), true),
-  rules: optional(array(SubscriptionRuleSchema), () => []),
+  rules: optional(array(RuleSchema), () => []),
   url: string(),
   lastUpdate: fallback(optional(number()), 0),
   interval: fallback(optional(number()), 86400),

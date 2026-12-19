@@ -24,7 +24,6 @@ test.describe("Feedback Components", () => {
 
     // Make valid
     await groupsPage.setGroupName(0, "G");
-    await groupsPage.setRuleName(0, 0, "R");
     await groupsPage.setRulePattern(0, 0, "p");
 
     await groupsPage.save();
@@ -37,7 +36,6 @@ test.describe("Feedback Components", () => {
   test("should show overlay on loading", async ({ page }) => {
     await groupsPage.createGroup();
     await groupsPage.setGroupName(0, "G");
-    await groupsPage.setRuleName(0, 0, "R");
     await groupsPage.setRulePattern(0, 0, "p");
 
     // Mock slow save

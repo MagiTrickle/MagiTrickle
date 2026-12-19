@@ -18,7 +18,6 @@ export function defaultRule(): Rule {
   return {
     enable: true,
     id: randomId(),
-    name: "",
     rule: "",
     type: "namespace",
   };

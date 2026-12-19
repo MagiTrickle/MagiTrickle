@@ -1,6 +1,5 @@
 import type { Rule } from "../types";
 
-export type SortField = "pattern" | "name";
 export type SortDirection = "asc" | "desc";
 
 const TYPE_PRIORITY: Record<string, number> = {
@@ -82,77 +81,69 @@ function buildDomainSortKey(rule: string): DomainSortKey {
   };
 }
 
-export function sortRules(
-  rules: Rule[],
-  field: SortField = "pattern",
-  direction: SortDirection = "asc",
-): Rule[] {
+export function sortRules(rules: Rule[], direction: SortDirection = "asc"): Rule[] {
   const sorted = [...rules];
 
-  if (field === "name") {
-    sorted.sort((a, b) => a.name.localeCompare(b.name));
-  } else {
-    sorted.sort((a, b) => {
-      const domainLikeTypes = ["domain", "wildcard", "namespace"];
-      const isDomainLikeA = domainLikeTypes.includes(a.type);
-      const isDomainLikeB = domainLikeTypes.includes(b.type);
+  sorted.sort((a, b) => {
+    const domainLikeTypes = ["domain", "wildcard", "namespace"];
+    const isDomainLikeA = domainLikeTypes.includes(a.type);
+    const isDomainLikeB = domainLikeTypes.includes(b.type);
 
-      if (!isDomainLikeA || !isDomainLikeB) {
-        const priorityA = TYPE_PRIORITY[a.type] ?? 99;
-        const priorityB = TYPE_PRIORITY[b.type] ?? 99;
+    if (!isDomainLikeA || !isDomainLikeB) {
+      const priorityA = TYPE_PRIORITY[a.type] ?? 99;
+      const priorityB = TYPE_PRIORITY[b.type] ?? 99;
 
-        if (priorityA !== priorityB) {
-          return priorityA - priorityB;
-        }
+      if (priorityA !== priorityB) {
+        return priorityA - priorityB;
       }
+    }
 
-      if (a.type === "subnet") {
-        const cidrA = parseCidr(a.rule);
-        const cidrB = parseCidr(b.rule);
+    if (a.type === "subnet") {
+      const cidrA = parseCidr(a.rule);
+      const cidrB = parseCidr(b.rule);
 
-        if (cidrA.ip !== cidrB.ip) {
-          return cidrA.ip - cidrB.ip;
-        }
-        return cidrB.mask - cidrA.mask;
+      if (cidrA.ip !== cidrB.ip) {
+        return cidrA.ip - cidrB.ip;
       }
+      return cidrB.mask - cidrA.mask;
+    }
 
-      if (isDomainLikeA && isDomainLikeB) {
-        const keyA = buildDomainSortKey(a.rule);
-        const keyB = buildDomainSortKey(b.rule);
+    if (isDomainLikeA && isDomainLikeB) {
+      const keyA = buildDomainSortKey(a.rule);
+      const keyB = buildDomainSortKey(b.rule);
 
-        const baseCmp = keyA.base.localeCompare(keyB.base);
-        if (baseCmp !== 0) return baseCmp;
+      const baseCmp = keyA.base.localeCompare(keyB.base);
+      if (baseCmp !== 0) return baseCmp;
 
-        const tldCmp = keyA.tld.localeCompare(keyB.tld);
-        if (tldCmp !== 0) return tldCmp;
+      const tldCmp = keyA.tld.localeCompare(keyB.tld);
+      if (tldCmp !== 0) return tldCmp;
 
-        if (keyA.sub !== keyB.sub) {
-          if (!keyA.sub) return -1;
-          if (!keyB.sub) return 1;
-          if (keyA.isWildcard !== keyB.isWildcard) {
-            return keyA.isWildcard ? -1 : 1;
-          }
-
-          const depthA = keyA.sub.split(".").length;
-          const depthB = keyB.sub.split(".").length;
-          if (depthA !== depthB) return depthA - depthB;
-
-          return keyA.sub.localeCompare(keyB.sub);
-        }
-
+      if (keyA.sub !== keyB.sub) {
+        if (!keyA.sub) return -1;
+        if (!keyB.sub) return 1;
         if (keyA.isWildcard !== keyB.isWildcard) {
-          return keyA.isWildcard ? 1 : -1;
+          return keyA.isWildcard ? -1 : 1;
         }
 
-        const rawCmp = keyA.raw.localeCompare(keyB.raw);
-        if (rawCmp !== 0) return rawCmp;
+        const depthA = keyA.sub.split(".").length;
+        const depthB = keyB.sub.split(".").length;
+        if (depthA !== depthB) return depthA - depthB;
 
-        return a.type.localeCompare(b.type);
+        return keyA.sub.localeCompare(keyB.sub);
       }
 
-      return a.rule.localeCompare(b.rule);
-    });
-  }
+      if (keyA.isWildcard !== keyB.isWildcard) {
+        return keyA.isWildcard ? 1 : -1;
+      }
+
+      const rawCmp = keyA.raw.localeCompare(keyB.raw);
+      if (rawCmp !== 0) return rawCmp;
+
+      return a.type.localeCompare(b.type);
+    }
+
+    return a.rule.localeCompare(b.rule);
+  });
 
   if (direction === "desc") {
     sorted.reverse();

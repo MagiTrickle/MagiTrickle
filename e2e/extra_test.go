@@ -88,7 +88,7 @@ func TestLogLevels(t *testing.T) {
 			cfg = strings.Replace(cfg, "logLevel: debug", "logLevel: "+tc.level, 1)
 			d := StartDaemonRaw(t, cfg)
 			api.CreateGroup(t, Group{Name: "lvl", Interface: wan, Enable: ptr(true),
-				Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "lvl.test", Enable: true}}})
+				Rules: &[]Rule{{Type: "domain", Rule: "lvl.test", Enable: true}}})
 			query(t, "lvl.test", "A")
 			time.Sleep(time.Second)
 			out := d.Output()
@@ -116,7 +116,7 @@ func TestLogLevels(t *testing.T) {
 func TestDNSOverTCPKeepsConnectionOpen(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "tcpk", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "namespace", Rule: "tcpk.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "namespace", Rule: "tcpk.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "a.tcpk.test", Type: "A", Value: "203.0.113.91"},
 		ZoneRecord{Name: "b.tcpk.test", Type: "A", Value: "203.0.113.92"},
@@ -261,10 +261,10 @@ func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
 func TestSubnetRemovalShrinksSets(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "shrink", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "a", Type: "subnet", Rule: "192.0.2.21", Enable: true},
-		{Name: "b", Type: "subnet", Rule: "192.0.2.22", Enable: true},
-		{Name: "c", Type: "subnet6", Rule: "2001:db8:9::1", Enable: true},
-		{Name: "d", Type: "subnet6", Rule: "2001:db8:9::2", Enable: true},
+		{Type: "subnet", Rule: "192.0.2.21", Enable: true},
+		{Type: "subnet", Rule: "192.0.2.22", Enable: true},
+		{Type: "subnet6", Rule: "2001:db8:9::1", Enable: true},
+		{Type: "subnet6", Rule: "2001:db8:9::2", Enable: true},
 	}})
 	waitMembers(t, ipsetName(g.ID, false), "192.0.2.21", "192.0.2.22")
 	waitMembers(t, ipsetName(g.ID, true), "2001:db8:9::1", "2001:db8:9::2")
@@ -295,7 +295,7 @@ func TestPIDFileWithGarbageIsReplaced(t *testing.T) {
 func TestCacheExpiryAndReResolve(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, AdditionalTTL: "5s"})
 	g := api.CreateGroup(t, Group{Name: "exp", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "namespace", Rule: "cache.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "namespace", Rule: "cache.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "www.cache.test", Type: "CNAME", Value: "old.cdn.test", TTL: 2},
 		ZoneRecord{Name: "old.cdn.test", Type: "A", Value: "203.0.113.95", TTL: 2})

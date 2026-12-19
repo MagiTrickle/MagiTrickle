@@ -1,6 +1,6 @@
 import { type Group, type Rule } from "../../types";
 import { randomId } from "../../utils/defaults";
-import { sortRules, type SortDirection, type SortField } from "../../utils/rule-sorter";
+import { sortRules, type SortDirection } from "../../utils/rule-sorter";
 import { isEmptyRule } from "../../utils/rule-validators";
 
 export type YieldToMain = () => Promise<void>;
@@ -105,8 +105,8 @@ export async function prependRules(
   }
 }
 
-export function sortGroupRules(group: Group, field: SortField, direction: SortDirection) {
-  const sorted = sortRules(group.rules, field, direction);
+export function sortGroupRules(group: Group, direction: SortDirection) {
+  const sorted = sortRules(group.rules, direction);
   group.rules.splice(0, group.rules.length, ...sorted);
 }
 
@@ -133,13 +133,7 @@ export function stripEmptyRules(groups: Group[]): Group[] {
 }
 
 function sameRule(a: Rule, b: Rule): boolean {
-  return (
-    a.id === b.id &&
-    a.name === b.name &&
-    a.rule === b.rule &&
-    a.type === b.type &&
-    a.enable === b.enable
-  );
+  return a.id === b.id && a.rule === b.rule && a.type === b.type && a.enable === b.enable;
 }
 
 /** True when saving (which strips empty rules) would change the last loaded/saved groups. */

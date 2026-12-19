@@ -195,7 +195,7 @@ func TestDisableIPv4(t *testing.T) {
 func TestGroupDisableEnableDelete(t *testing.T) {
 	StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "toggle", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "s", Type: "subnet", Rule: "192.0.2.10", Enable: true}}})
+		Rules: &[]Rule{{Type: "subnet", Rule: "192.0.2.10", Enable: true}}})
 	waitMembers(t, ipsetName(g.ID, false), "192.0.2.10")
 
 	gone := func() bool {
@@ -261,7 +261,7 @@ func TestMultipleGroupsGetDistinctMarks(t *testing.T) {
 func TestGracefulShutdownCleansUp(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "clean", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "s", Type: "subnet", Rule: "192.0.2.11", Enable: true}}})
+		Rules: &[]Rule{{Type: "subnet", Rule: "192.0.2.11", Enable: true}}})
 	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
 
 	if err := d.Stop(15 * time.Second); err != nil {
@@ -361,7 +361,7 @@ func TestStartupLeavesForeignIPRulesAlone(t *testing.T) {
 func TestIPSetMembersExpire(t *testing.T) {
 	StartDaemon(t, DaemonConfig{AdditionalTTL: "1s"})
 	g := api.CreateGroup(t, Group{Name: "exp", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "exp.nf.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "exp.nf.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "exp.nf.test", Type: "A", Value: "203.0.113.70", TTL: 1})
 	query(t, "exp.nf.test", "A")
 	waitMembers(t, ipsetName(g.ID, false), "203.0.113.70")

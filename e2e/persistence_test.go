@@ -10,8 +10,8 @@ func TestConfigSaveAndReload(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "persist", Color: "#123456", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{
-			{Name: "d", Type: "domain", Rule: "p.persist.test", Enable: true},
-			{Name: "s", Type: "subnet", Rule: "192.0.2.50", Enable: false},
+			{Type: "domain", Rule: "p.persist.test", Enable: true},
+			{Type: "subnet", Rule: "192.0.2.50", Enable: false},
 		}})
 	off := api.CreateGroup(t, Group{Name: "disabled", Interface: lanIface, Enable: ptr(false)})
 	api.Save(t)
@@ -100,6 +100,13 @@ func TestConfigEnableDefaultsToFalse(t *testing.T) {
 	WaitFor(t, 5*time.Second, "ipset of the enabled group", func() bool { return ipsetExists(t, ipsetName("aabbccde", false)) })
 	if ipsetExists(t, ipsetName("aabbccdd", false)) {
 		t.Error("disabled group got an ipset")
+	}
+
+	// Saving overwrites the file without the legacy rule "name" comments.
+	api.Save(t)
+	saved := rt.MustRun(t, "cat "+configPath)
+	if strings.Contains(saved, "name: r") {
+		t.Errorf("legacy rule name survived save:\n%s", saved)
 	}
 }
 

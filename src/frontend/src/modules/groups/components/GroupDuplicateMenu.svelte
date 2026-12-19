@@ -3,8 +3,9 @@
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
-  import { TriangleAlert } from "../../../components/ui/icons";
   import type { GroupDuplicateConflict } from "../groups.svelte";
+
+  import { TriangleAlert } from "../../../components/ui/icons";
 
   type Props = {
     conflicts: GroupDuplicateConflict[];
@@ -50,9 +51,7 @@
             <div class="dd-label duplicate-conflict-label">
               <div class="duplicate-conflict-title">
                 <span class="duplicate-conflict-type">{conflict.ruleType}</span>
-                <span class="duplicate-conflict-pattern-title"
-                  >{conflict.rulePattern || t("Unnamed rule")}</span
-                >
+                <span class="duplicate-conflict-pattern-title">{conflict.rulePattern}</span>
               </div>
               <div class="duplicate-conflict-subtitle">
                 <span class="duplicate-conflict-group">
@@ -62,9 +61,6 @@
                   ></span>
                   {duplicateConflictGroupTitle(conflict)}
                 </span>
-                {#if conflict.ruleName.trim()}
-                  <span class="duplicate-conflict-rule-name">{conflict.ruleName.trim()}</span>
-                {/if}
               </div>
             </div>
             <div class="duplicate-conflict-count">
@@ -182,16 +178,6 @@
     color: var(--text-2);
     white-space: nowrap;
     flex-shrink: 0;
-  }
-
-  :global(.duplicate-conflict-rule-name) {
-    font-size: 0.78rem;
-    color: var(--text-2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    flex-shrink: 1;
-    min-width: 0;
   }
 
   :global(.duplicate-conflict-count) {
