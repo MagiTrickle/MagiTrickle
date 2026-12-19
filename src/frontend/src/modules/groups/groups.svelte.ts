@@ -11,10 +11,12 @@ import { isValidRule } from "../../utils/rule-validators";
 import {
   cloneGroupsWithNewIds as cloneGroupsWithNewIdsData,
   cloneGroupWithNewIds as cloneGroupWithNewIdsData,
+  hasEffectiveGroupChanges,
   prependGroups as prependGroupsData,
   prependRules as prependRulesData,
   restoreGroupRulesOrder as restoreGroupRulesOrderData,
   sortGroupRules as sortGroupRulesData,
+  stripEmptyRules,
   toConfigPayload as toConfigPayloadData,
 } from "./groups-data";
 import { captureRuleMove } from "./rule-motion";
@@ -99,6 +101,12 @@ export class GroupsStore {
   tracker = $state(new ChangeTracker<Group[]>([]));
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
+  #savedGroups: Group[] = [];
+  get hasChanges() {
+    if (!this.tracker.isDirty) return false;
+    this.dataRevision;
+    return untrack(() => hasEffectiveGroupChanges(this.tracker.rawData, this.#savedGroups));
+  }
   get valid_rules() {
     this.dataRevision;
     const raw = this.tracker.rawData;
@@ -273,6 +281,7 @@ export class GroupsStore {
     try {
       const fetched =
         (await fetcher.get<{ groups: Group[] }>("/groups?with_rules=true"))?.groups ?? [];
+      this.#savedGroups = structuredClone(fetched);
       this.tracker = new ChangeTracker(fetched);
       this.dataRevision = 0;
     } catch (error) {
@@ -583,10 +592,12 @@ export class GroupsStore {
   }
 
   async persistChanges() {
-    const rawData = $state.snapshot(this.data);
+    const rawData = stripEmptyRules($state.snapshot(this.data));
     try {
       await fetcher.put("/groups?save=true", { groups: rawData });
+      this.#savedGroups = structuredClone(rawData);
       this.tracker.reset(rawData);
+      this.markDataRevision();
       return true;
     } catch {
       return false;

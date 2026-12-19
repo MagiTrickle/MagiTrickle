@@ -135,7 +135,10 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.valid_rules, true);
 
     store.data[0].rules[0].rule = "";
-    assert.strictEqual(store.valid_rules, false);
+    assert.strictEqual(store.valid_rules, true);
+
+    store.data[0].rules[0].rule = "   ";
+    assert.strictEqual(store.valid_rules, true);
 
     store.data[0].rules[0].rule = "bad..domain";
     assert.strictEqual(store.valid_rules, false);
@@ -218,12 +221,12 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.dataRevision, 1);
   });
 
-  it("addRuleToGroup prepends and marks rules invalid for empty fields", async () => {
+  it("addRuleToGroup prepends and keeps empty rules valid", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1")])]);
 
     await store.addRuleToGroup(0, makeRule("r2", "", ""), false);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r1"]);
-    assert.strictEqual(store.valid_rules, false);
+    assert.strictEqual(store.valid_rules, true);
     assert.strictEqual(store.dataRevision, 1);
 
     await store.addRuleToGroup(99, makeRule("r3"), false);
@@ -322,6 +325,56 @@ describe("GroupsStore mutations and validation", () => {
 
     assert.strictEqual(store.data[0].name, "group-g1");
     assert.strictEqual(store.data[0].rules[0].name, "r1");
+  });
+
+  it("persistChanges strips empty rules from saved payload and store state", async () => {
+    const store = createStore([
+      makeGroup("g1", [
+        makeRule("r1", "", ""),
+        makeRule("r2", "ok", "example.com"),
+        makeRule("r3", "ws", "   "),
+      ]),
+    ]);
+    let savedBody: { groups: Group[] } | null = null;
+
+    await withPatchedGlobal(
+      "fetch",
+      async (_input: string | URL, init?: RequestInit) => {
+        savedBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify({ status: "ok" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+      async () => {
+        const ok = await store.persistChanges();
+        assert.strictEqual(ok, true);
+      },
+    );
+
+    assert.deepStrictEqual(
+      savedBody?.groups[0].rules.map((rule) => rule.id),
+      ["r2"],
+    );
+    assert.deepStrictEqual(ruleIds(store, 0), ["r2"]);
+    assert.strictEqual(store.tracker.isDirty, false);
+    assert.strictEqual(store.hasChanges, false);
+
+    // Adding an empty or whitespace-only rule leaves effective config unchanged
+    await store.addRuleToGroup(0, makeRule("r4", "", ""), false);
+    assert.strictEqual(store.hasChanges, false);
+    store.data[0].rules[0].rule = "   ";
+    assert.strictEqual(store.hasChanges, false);
+
+    // Filling a pattern or clearing an existing saved rule marks changes dirty
+    store.data[0].rules[0].rule = "new.example.com";
+    assert.strictEqual(store.hasChanges, true);
+
+    store.data[0].rules[0].rule = "";
+    assert.strictEqual(store.hasChanges, false);
+
+    store.data[0].rules[1].rule = "";
+    assert.strictEqual(store.hasChanges, true);
   });
 });
 

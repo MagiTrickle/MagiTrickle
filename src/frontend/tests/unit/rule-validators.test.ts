@@ -2,9 +2,11 @@ import { strictEqual } from "node:assert";
 import { describe, it } from "node:test";
 
 import {
+  isEmptyRule,
   isValidDomain,
   isValidNamespace,
   isValidRegex,
+  isValidRule,
   isValidWildcard,
 } from "../../src/utils/rule-validators";
 
@@ -104,5 +106,17 @@ describe("Rule validator", () => {
     strictEqual(isValidNamespace("..."), false);
     strictEqual(isValidNamespace("....domain.com"), false);
     strictEqual(isValidNamespace("domain.com...."), false);
+  });
+
+  it("should treat empty and whitespace-only rules as empty and valid", () => {
+    strictEqual(isEmptyRule({ rule: "" }), true);
+    strictEqual(isEmptyRule({ rule: "   " }), true);
+    strictEqual(isEmptyRule({ rule: "example.com" }), false);
+
+    strictEqual(isValidRule({ rule: "", type: "namespace" }), true);
+    strictEqual(isValidRule({ rule: "   ", type: "domain" }), true);
+    strictEqual(isValidRule({ rule: "", type: "subnet" }), true);
+    strictEqual(isValidRule({ rule: "bad..domain", type: "namespace" }), false);
+    strictEqual(isValidRule({ rule: "example.com", type: "namespace" }), true);
   });
 });
