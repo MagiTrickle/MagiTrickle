@@ -63,8 +63,12 @@ export const VALIDATOR_MAP: Record<string, (pattern: string) => boolean> = {
   subnet6: isValidSubnet6,
 };
 
+export function isEmptyRule(rule: { rule: string }): boolean {
+  return !rule.rule.trim();
+}
+
 export function isValidRule(rule: { rule: string; type: string }): boolean {
-  if (!rule.rule) return false;
+  if (isEmptyRule(rule)) return true;
   const validator = VALIDATOR_MAP[rule.type];
   return validator ? validator(rule.rule) : true;
 }

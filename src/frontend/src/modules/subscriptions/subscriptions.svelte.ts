@@ -8,7 +8,7 @@ import { type Subscription, type SubscriptionRule } from "../../types";
 import { randomId } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
 import { fetcher, HttpError } from "../../utils/fetcher";
-import { isValidRule } from "../../utils/rule-validators";
+import { isEmptyRule, isValidRule } from "../../utils/rule-validators";
 
 export const SUBSCRIPTIONS_STORE_CONTEXT = Symbol("subscriptions-store");
 
@@ -448,10 +448,12 @@ export class SubscriptionsStore {
     const rawData = $state.snapshot(this.data).map((subscription) => ({
       ...subscription,
       url: normalizeSubscriptionUrl(subscription.url),
+      rules: subscription.rules.filter((rule) => !isEmptyRule(rule)),
     }));
     try {
       await fetcher.put("/subscriptions", { subscriptions: rawData });
       this.tracker.reset(rawData);
+      this.markDataRevision();
       return true;
     } catch {
       return false;

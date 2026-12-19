@@ -12,7 +12,7 @@ class Navigation {
   isSaving = $state(false);
 
   get groupsDirty() {
-    return this.groups?.tracker.isDirty ?? false;
+    return this.groups?.hasChanges ?? false;
   }
 
   get subscriptionsDirty() {

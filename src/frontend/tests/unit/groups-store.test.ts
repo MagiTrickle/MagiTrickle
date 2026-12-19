@@ -114,13 +114,20 @@ describe("Groups data API", () => {
     assert.notStrictEqual(cloned[0].rules[1].id, "r2");
   });
 
-  it("creates detached config payload", () => {
-    const groups = [makeGroup("g1", [makeRule("r1")])];
+  it("creates detached config payload without empty rules", () => {
+    const groups = [
+      makeGroup("g1", [makeRule("r1"), makeRule("r2", "", ""), makeRule("r3", "ws", "   ")]),
+    ];
     const payload = toConfigPayload(groups);
 
     payload.groups[0].name = "mutated";
 
     assert.strictEqual(groups[0].name, "group-g1");
+    assert.strictEqual(groups[0].rules.length, 3);
+    assert.deepStrictEqual(
+      payload.groups[0].rules.map((rule) => rule.id),
+      ["r1"],
+    );
   });
 
   it("parses configs with and without subscriptions", () => {

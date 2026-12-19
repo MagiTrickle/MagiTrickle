@@ -96,6 +96,49 @@ test.describe("Groups Management", () => {
     expect(saveRequestReceived).toBe(true);
   });
 
+  test("should not flag empty rules as invalid and should omit them when saving", async ({
+    page,
+  }) => {
+    await groupsPage.createGroup();
+    await groupsPage.setGroupName(0, "Gemini");
+    await groupsPage.setRulePattern(0, 0, "gemini.gstatic.com");
+
+    // Add an empty rule and a whitespace-only rule
+    await groupsPage.addRuleToGroup(0);
+    await groupsPage.addRuleToGroup(0);
+    await groupsPage.setRulePattern(0, 0, "   ");
+
+    await expect(page.locator(".group-invalid-indicator")).toHaveCount(0);
+    await expect(page.locator(".rule-invalid-indicator")).toHaveCount(0);
+    await expect(page.locator(".rule .pattern input.invalid")).toHaveCount(0);
+    await expect(groupsPage.saveButton).not.toHaveClass(/inactive/);
+
+    let savedRules: { rule: string }[] = [];
+    await page.route("**/groups?save=true", async (route) => {
+      const body = route.request().postDataJSON();
+      savedRules = body.groups[0].rules;
+      await route.fulfill({ status: 200, json: {} });
+    });
+
+    await groupsPage.save();
+
+    await expect(page.getByText("Saved")).toBeVisible();
+    expect(savedRules).toHaveLength(1);
+    expect(savedRules[0].rule).toBe("gemini.gstatic.com");
+    await expect(page.locator(".rule")).toHaveCount(1);
+    await expect(groupsPage.saveButton).toHaveClass(/inactive/);
+
+    // Adding only an empty rule to a clean group should not offer saving
+    await groupsPage.addRuleToGroup(0);
+    await expect(page.locator(".group-invalid-indicator")).toHaveCount(0);
+    await expect(page.locator(".rule-invalid-indicator")).toHaveCount(0);
+    await expect(groupsPage.saveButton).toHaveClass(/inactive/);
+
+    // Clearing an existing saved rule changes the config, so saving becomes available
+    await groupsPage.setRulePattern(0, 1, "");
+    await expect(groupsPage.saveButton).not.toHaveClass(/inactive/);
+  });
+
   test("should enable save after switching rule type to IPv6 for IPv6 pattern", async ({
     page,
   }) => {

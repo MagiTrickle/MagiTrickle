@@ -1,6 +1,7 @@
 import { type Group, type Rule } from "../../types";
 import { randomId } from "../../utils/defaults";
 import { sortRules, type SortDirection, type SortField } from "../../utils/rule-sorter";
+import { isEmptyRule } from "../../utils/rule-validators";
 
 export type YieldToMain = () => Promise<void>;
 
@@ -124,6 +125,53 @@ export function restoreGroupRulesOrder(group: Group, ruleIds: string[]) {
   return true;
 }
 
+export function stripEmptyRules(groups: Group[]): Group[] {
+  return groups.map((group) => ({
+    ...group,
+    rules: group.rules.filter((rule) => !isEmptyRule(rule)),
+  }));
+}
+
+function sameRule(a: Rule, b: Rule): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.rule === b.rule &&
+    a.type === b.type &&
+    a.enable === b.enable
+  );
+}
+
+/** True when saving (which strips empty rules) would change the last loaded/saved groups. */
+export function hasEffectiveGroupChanges(current: Group[], saved: Group[]): boolean {
+  if (current.length !== saved.length) return true;
+
+  for (let i = 0; i < current.length; i++) {
+    const a = current[i];
+    const b = saved[i];
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.color !== b.color ||
+      a.interface !== b.interface ||
+      a.enable !== b.enable
+    ) {
+      return true;
+    }
+
+    let ai = 0;
+    for (let bi = 0; bi < b.rules.length; bi++) {
+      while (ai < a.rules.length && isEmptyRule(a.rules[ai])) ai++;
+      if (ai === a.rules.length || !sameRule(a.rules[ai], b.rules[bi])) return true;
+      ai++;
+    }
+    while (ai < a.rules.length && isEmptyRule(a.rules[ai])) ai++;
+    if (ai !== a.rules.length) return true;
+  }
+
+  return false;
+}
+
 export function toConfigPayload(groups: Group[]) {
-  return { groups: structuredClone(groups) };
+  return { groups: stripEmptyRules(structuredClone(groups)) };
 }

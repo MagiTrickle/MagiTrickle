@@ -48,6 +48,7 @@ test.describe("Import/Export", () => {
     expect(filePath).toBeTruthy();
     const exported = JSON.parse(fs.readFileSync(filePath!, "utf-8"));
     expect(exported.groups).toHaveLength(1);
+    expect(exported.groups[0].rules).toEqual([]);
     expect(exported.subscriptions).toEqual([
       {
         id: sampleSubscription.id,
