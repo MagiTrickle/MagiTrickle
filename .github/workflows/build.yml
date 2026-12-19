@@ -72,6 +72,8 @@ jobs:
     name: Build packages (${{ matrix.name }})
     needs: prepare
     if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -168,11 +170,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: ${{ steps.package_outputs.outputs.package_1_path }}
-          token: ${{ secrets.RELEASE_TOKEN }}
 
       - name: Upload package asset 2 to release
         if: ${{ github.event_name == 'release' && steps.package_outputs.outputs.package_2_path != '' }}
         uses: softprops/action-gh-release@v3
         with:
           files: ${{ steps.package_outputs.outputs.package_2_path }}
-          token: ${{ secrets.RELEASE_TOKEN }}
