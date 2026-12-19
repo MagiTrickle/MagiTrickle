@@ -1,22 +1,23 @@
 <script lang="ts">
   import { getContext } from "svelte";
 
+  import AlertIndicator from "../../../components/ui/AlertIndicator.svelte";
   import Button from "../../../components/ui/Button.svelte";
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
-
-  import { Delete, Grip, TriangleAlert } from "../../../components/ui/icons";
-  import { createDragPreview, dnd_state, draggable, droppable } from "../../../lib/dnd";
-  import { RULE_TYPES, type Rule } from "../../../types";
-  import { isValidRule } from "../../../utils/rule-validators";
   import {
     GROUPS_STORE_CONTEXT,
     RULE_SEARCH_MATCH_NAME,
     RULE_SEARCH_MATCH_PATTERN,
     type GroupsStore,
   } from "../groups.svelte";
+
+  import { Delete, Grip } from "../../../components/ui/icons";
+  import { createDragPreview, dnd_state, draggable, droppable } from "../../../lib/dnd";
+  import { RULE_TYPES, type Rule } from "../../../types";
+  import { isValidRule } from "../../../utils/rule-validators";
 
   type Props = {
     rule: Rule;
@@ -125,7 +126,6 @@
       target.drop_position ?? (target.rule_id ? "before" : "after"),
     );
   }
-
 </script>
 
 <div
@@ -194,7 +194,11 @@
     </div>
     <div class="type">
       <div class="label">{t("Type")}</div>
-      <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={store.markDataRevision} />
+      <Select
+        options={RULE_TYPES}
+        bind:selected={rule.type}
+        onValueChange={store.markDataRevision}
+      />
     </div>
     <div class="pattern">
       <div class="label">{t("Pattern")}</div>
@@ -222,15 +226,12 @@
       </div>
     </div>
     <div class="actions">
-      <div class="duplicate-indicator-slot" class:is-empty={!isDuplicate}>
-        {#if isDuplicate}
-          <Tooltip value={t("Duplicate rule")}>
-            <div class="duplicate-indicator">
-              <TriangleAlert size={18} />
-            </div>
-          </Tooltip>
-        {/if}
-      </div>
+      <AlertIndicator
+        reserveSpace
+        tooltip={isPatternInvalid ? t("Invalid rule") : isDuplicate ? t("Duplicate rule") : ""}
+        variant={isPatternInvalid ? "error" : "warning"}
+        class={isPatternInvalid ? "rule-invalid-indicator" : "duplicate-indicator"}
+      />
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>
         <Switch bind:checked={rule.enable} />
       </Tooltip>
@@ -386,18 +387,6 @@
     gap: 0.5rem;
   }
 
-  .duplicate-indicator-slot {
-    flex: 0 0 1.9rem;
-    width: 1.9rem;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .duplicate-indicator-slot.is-empty {
-    pointer-events: none;
-  }
-
   .grip {
     display: flex;
     align-items: center;
@@ -412,24 +401,6 @@
   }
   .grip:hover {
     color: var(--text);
-  }
-
-  .duplicate-indicator {
-    color: var(--yellow);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.4rem;
-    border-radius: 8px;
-    cursor: help;
-    transition:
-      background-color 0.12s ease,
-      box-shadow 0.12s ease;
-  }
-
-  :global(.pattern-input.invalid),
-  :global(.pattern-input.invalid:focus-visible) {
-    border-bottom: 1px solid var(--red);
   }
 
   .label {

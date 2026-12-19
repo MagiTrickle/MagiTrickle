@@ -58,7 +58,7 @@
       {/if}
     </Select.Trigger>
 
-    <Select.Content align="start" sideOffset={4} aria-label={ariaLabel}>
+    <Select.Content align="start" sideOffset={4} preventScroll aria-label={ariaLabel}>
       {#each options as option}
         <Select.Item value={option.value} label={option.label}>
           {#snippet children({ selected })}
@@ -127,6 +127,7 @@
     box-shadow: var(--shadow-popover);
     max-height: min(12rem, var(--bits-select-content-available-height));
     overflow-y: auto;
+    overscroll-behavior: contain;
     width: max-content;
     min-width: var(--bits-select-anchor-width);
     z-index: 10;

@@ -136,42 +136,40 @@
       {@const isVisible = !store.searchActive || store.visibilityMap.has(sub_index)}
 
       <div class="subscription-wrapper" class:is-hidden={!isVisible}>
-        <div class="subscription-wrapper-inner">
-          {#if sub_index === store.firstVisibleSubscriptionIndex}
-            <div
-              class="subscription-drop-slot subscription-drop-slot--top"
-              aria-hidden="true"
-              use:droppable={{
-                data: { group_index: sub_index, insert: "before" } as SubscriptionDropSlotData,
-                scope: "subscription",
-                canDrop: (source: SubscriptionDragData, target: SubscriptionDropSlotData) =>
-                  source.group_index !== target.group_index,
-                dropEffect: "move",
-                onDrop: store.handleSubscriptionSlotDrop,
-              }}
-            ></div>
-          {/if}
-
-          <SelectionFrame
-            selected={selectedIds.includes(sub.id)}
-            name={sub.name}
-            ontoggle={() => toggleSelection(sub.id)}
-          >
-            <SubscriptionPanel subscription_index={sub_index} />
-          </SelectionFrame>
-
+        {#if sub_index === store.firstVisibleSubscriptionIndex}
           <div
-            class="subscription-drop-slot subscription-drop-slot--bottom"
+            class="subscription-drop-slot subscription-drop-slot--top"
             aria-hidden="true"
             use:droppable={{
-              data: { group_index: sub_index, insert: "after" } as SubscriptionDropSlotData,
+              data: { group_index: sub_index, insert: "before" } as SubscriptionDropSlotData,
               scope: "subscription",
-              canDrop: () => true,
+              canDrop: (source: SubscriptionDragData, target: SubscriptionDropSlotData) =>
+                source.group_index !== target.group_index,
               dropEffect: "move",
               onDrop: store.handleSubscriptionSlotDrop,
             }}
           ></div>
-        </div>
+        {/if}
+
+        <SelectionFrame
+          selected={selectedIds.includes(sub.id)}
+          name={sub.name}
+          ontoggle={() => toggleSelection(sub.id)}
+        >
+          <SubscriptionPanel subscription_index={sub_index} />
+        </SelectionFrame>
+
+        <div
+          class="subscription-drop-slot subscription-drop-slot--bottom"
+          aria-hidden="true"
+          use:droppable={{
+            data: { group_index: sub_index, insert: "after" } as SubscriptionDropSlotData,
+            scope: "subscription",
+            canDrop: () => true,
+            dropEffect: "move",
+            onDrop: store.handleSubscriptionSlotDrop,
+          }}
+        ></div>
       </div>
     {/each}
   </div>
@@ -219,40 +217,10 @@
   .subscription-wrapper {
     position: relative;
     margin: 1rem 0;
-    display: grid;
-    grid-template-rows: 1fr;
-    opacity: 1;
-    transition: none;
-  }
-
-  .subscription-wrapper-inner {
-    min-height: 0;
-    overflow: hidden;
-  }
-
-  .subscription-wrapper:not(.is-hidden) .subscription-wrapper-inner {
-    overflow: visible;
   }
 
   .subscription-wrapper.is-hidden {
-    grid-template-rows: 0fr;
-    opacity: 0;
-    margin-top: 0;
-    margin-bottom: 0;
-    pointer-events: none;
-  }
-
-  .subscription-wrapper:has(:global([data-select-trigger][data-state="open"])),
-  .subscription-wrapper:has(:global([data-dropdown-menu-trigger][data-state="open"])) {
-    z-index: 1;
-  }
-
-  .subscription-wrapper:first-of-type {
-    margin-top: 1rem;
-  }
-
-  .subscription-wrapper:last-of-type {
-    margin-bottom: 1rem;
+    display: none;
   }
 
   .subscription-drop-slot {

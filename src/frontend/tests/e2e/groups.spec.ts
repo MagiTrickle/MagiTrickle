@@ -96,20 +96,31 @@ test.describe("Groups Management", () => {
     expect(saveRequestReceived).toBe(true);
   });
 
-  test("should enable save after switching rule type to IPv6 for IPv6 pattern", async () => {
+  test("should enable save after switching rule type to IPv6 for IPv6 pattern", async ({
+    page,
+  }) => {
     await groupsPage.createGroup();
 
     await groupsPage.setGroupName(0, "IPv6 Group");
     await groupsPage.setRuleName(0, 0, "IPv6 Rule");
     await groupsPage.setRulePattern(0, 0, "2001:db8::1");
 
+    const patternInput = (await groupsPage.getRule(0, 0)).locator(".pattern input");
+    const groupIndicator = page.locator(".group-invalid-indicator .alert-indicator.error").first();
+    const ruleIndicator = (await groupsPage.getRule(0, 0)).locator(".rule-invalid-indicator");
+
     await expect(groupsPage.saveButton).toHaveClass(/inactive/);
+    await expect(groupIndicator).toBeVisible();
+    await expect(groupIndicator).toHaveCSS("color", "rgb(248, 81, 73)");
+    await expect(ruleIndicator).toBeVisible();
+    await expect(ruleIndicator).toHaveCSS("color", "rgb(248, 81, 73)");
+    await expect(patternInput).not.toHaveCSS("border-bottom-color", "rgb(248, 81, 73)");
 
     await groupsPage.setRuleType(0, 0, "IPv6 subnet");
 
-    await expect((await groupsPage.getRule(0, 0)).locator(".pattern input")).not.toHaveClass(
-      /invalid/,
-    );
+    await expect(patternInput).not.toHaveClass(/invalid/);
+    await expect(groupIndicator).toHaveCount(0);
+    await expect(ruleIndicator).toHaveCount(0);
     await expect(groupsPage.saveButton).not.toHaveClass(/inactive/);
   });
 
