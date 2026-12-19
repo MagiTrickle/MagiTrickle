@@ -4,6 +4,7 @@
   import { slide } from "svelte/transition";
 
   import Pagination from "../../../components/Pagination.svelte";
+  import AlertIndicator from "../../../components/ui/AlertIndicator.svelte";
   import Button from "../../../components/ui/Button.svelte";
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
   import Select from "../../../components/ui/Select.svelte";
@@ -27,7 +28,6 @@
     SortAsc,
     SortDesc,
     SortNeutral,
-    TriangleAlert,
   } from "../../../components/ui/icons";
   import { createDragPreview, draggable, droppable } from "../../../lib/dnd";
   import { type Rule } from "../../../types";
@@ -336,20 +336,16 @@
                 </div>
               {/if}
             </div>
-            {#if duplicateConflicts.length > 0}
+            {#if hasInvalidRules}
+              <div class="group-invalid-indicator">
+                <AlertIndicator tooltip={t("Invalid rules")} />
+              </div>
+            {:else if duplicateConflicts.length > 0}
               <GroupDuplicateMenu
                 conflicts={duplicateConflicts}
                 isRuleHighlighted={store.isRuleHighlighted}
                 onConflictClick={handleDuplicateConflictClick}
               />
-            {:else if hasInvalidRules}
-              <div class="group-invalid-indicator">
-                <Tooltip value={t("Invalid rules")}>
-                  <span class="group-invalid-icon">
-                    <TriangleAlert size={18} />
-                  </span>
-                </Tooltip>
-              </div>
             {/if}
           </div>
         </div>
@@ -458,7 +454,10 @@
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <!-- svelte-ignore a11y_click_events_have_key_events -->
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <div class="group-rules-header-column clickable" onclick={() => handleSort("name")}>
+                  <div
+                    class="group-rules-header-column clickable"
+                    onclick={() => handleSort("name")}
+                  >
                     {t("Name")}
                     <div class="sort-icon">
                       {#if sortField === "name" && sortDirection === "desc"}
@@ -637,18 +636,6 @@
     display: flex;
     align-items: center;
     z-index: 2;
-  }
-
-  .group-invalid-indicator {
-    padding: 0.4rem;
-    border: 1px solid transparent;
-  }
-
-  .group-invalid-icon {
-    color: var(--yellow);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
   }
 
   .group-name-field {

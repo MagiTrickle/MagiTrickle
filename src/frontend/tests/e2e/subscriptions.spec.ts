@@ -318,4 +318,70 @@ test.describe("Subscriptions", () => {
     await expect(page.locator(".subscription-name").nth(1)).toHaveValue("Second");
     await expect(page.locator(".subscription-name").nth(2)).toHaveValue("Third");
   });
+
+  test("shows red triangle indicators for invalid subscription URL and rules without field highlights", async ({
+    page,
+  }) => {
+    await setupSubscriptions(page, [
+      {
+        ...makeSubscription("a1b2c3d4", "not-a-valid-url", "Broken"),
+        rules: [
+          { id: "r1", type: "subnet", rule: "example.com", enable: true },
+          { id: "r2", type: "namespace", rule: "valid.example.com", enable: true },
+        ],
+      },
+    ]);
+
+    const panel = page.locator(".subscription-panel").first();
+    const urlInput = panel.locator(".subscription-url-input");
+    const panelIndicator = panel.locator(".subscription-invalid-indicator .alert-indicator.error");
+
+    await expect(urlInput).toHaveClass(/invalid/);
+    await expect(panelIndicator).toBeVisible();
+    await expect(panelIndicator).toHaveCSS("color", "rgb(248, 81, 73)");
+    await expect(urlInput).toHaveCSS("border-bottom-color", "rgba(0, 0, 0, 0)");
+    await expect(urlInput).not.toHaveCSS("color", "rgb(248, 81, 73)");
+
+    await panel.locator("[data-collapsible-trigger]").click();
+    const rows = panel.locator(".subscription-rule-row");
+    const patternValue = panel.locator(".pattern-value").first();
+    const ruleIndicator = panel.locator(".subscription-rule .rule-invalid-indicator").first();
+
+    await expect(patternValue).toHaveClass(/invalid/);
+    await expect(ruleIndicator).toBeVisible();
+    await expect(ruleIndicator).toHaveCSS("color", "rgb(248, 81, 73)");
+    await expect(patternValue).toHaveCSS("border-bottom-width", "0px");
+    await expect(patternValue).not.toHaveCSS("color", "rgb(248, 81, 73)");
+
+    const [invalidRowBox, validRowBox, ruleIndicatorBox, typeBox] = await Promise.all([
+      rows.nth(0).boundingBox(),
+      rows.nth(1).boundingBox(),
+      ruleIndicator.boundingBox(),
+      rows.nth(0).locator(".subscription-rule-type").boundingBox(),
+    ]);
+    expect(Math.abs((invalidRowBox?.height ?? 0) - (validRowBox?.height ?? 0))).toBeLessThan(1);
+    expect((ruleIndicatorBox?.x ?? Infinity) + (ruleIndicatorBox?.width ?? 0)).toBeLessThanOrEqual(
+      typeBox?.x ?? 0,
+    );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const [leftBox, infoBox, nameBox, indicatorBox] = await Promise.all([
+      panel.locator(".subscription-left").boundingBox(),
+      panel.locator(".subscription-info").boundingBox(),
+      panel.locator(".subscription-name").boundingBox(),
+      panel.locator(".subscription-invalid-indicator").boundingBox(),
+    ]);
+    expect(Math.abs((leftBox?.width ?? 0) - (infoBox?.width ?? 0))).toBeLessThan(1);
+    expect(Math.abs((indicatorBox?.y ?? 0) - (nameBox?.y ?? 0))).toBeLessThan(8);
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    const toolbarPaddingBottom = await page
+      .locator(".page-toolbar")
+      .first()
+      .evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom));
+    expect(toolbarPaddingBottom).toBeGreaterThan(0);
+  });
 });

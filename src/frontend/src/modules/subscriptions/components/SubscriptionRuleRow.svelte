@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getContext } from "svelte";
 
+  import AlertIndicator from "../../../components/ui/AlertIndicator.svelte";
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
@@ -23,9 +24,7 @@
     throw new Error("SubscriptionsStore context is missing");
   }
 
-  function isPatternInvalid() {
-    return !isValidRule(rule);
-  }
+  let isPatternInvalid = $derived(!isValidRule(rule));
 
   function handleTypeChange(value: string) {
     rule.type = value;
@@ -43,8 +42,15 @@
     <div class="subscription-rule-number">{rule_index + 1}</div>
     <div class="subscription-rule-pattern">
       <div class="label">{t("Pattern")}</div>
-      <div class="subscription-rule-value pattern-value" class:invalid={isPatternInvalid()}>
-        {rule.rule}
+      <div class="subscription-rule-pattern-field">
+        <div class="subscription-rule-value pattern-value" class:invalid={isPatternInvalid}>
+          {rule.rule}
+        </div>
+        <AlertIndicator
+          reserveSpace
+          tooltip={isPatternInvalid ? t("Invalid rule") : ""}
+          class="rule-invalid-indicator"
+        />
       </div>
     </div>
     <div class="subscription-rule-type">
@@ -111,14 +117,22 @@
     grid-column: 4;
   }
 
+  .subscription-rule-pattern-field {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    width: 100%;
+    min-width: 0;
+  }
+
   .subscription-rule-value {
     border: none;
     background-color: transparent;
     font-size: 1rem;
     font-family: var(--font);
     color: var(--text);
-    border-bottom: 1px solid transparent;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     padding: 2px 0;
     min-height: 1.5rem;
     display: flex;
@@ -146,10 +160,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-  }
-
-  .pattern-value.invalid {
-    border-bottom: 1px solid var(--red);
   }
 
   .label {

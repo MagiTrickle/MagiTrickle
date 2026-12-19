@@ -25,6 +25,7 @@
   import { slide } from "svelte/transition";
 
   import Pagination from "../../../components/Pagination.svelte";
+  import AlertIndicator from "../../../components/ui/AlertIndicator.svelte";
   import Button from "../../../components/ui/Button.svelte";
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
   import Select from "../../../components/ui/Select.svelte";
@@ -53,6 +54,7 @@
   } from "../../../components/ui/icons";
   import { createDragPreview, draggable } from "../../../lib/dnd";
   import { type SubscriptionRule } from "../../../types";
+  import { isValidRule } from "../../../utils/rule-validators";
 
   type Props = {
     subscription_index: number;
@@ -87,6 +89,16 @@
   let visibleRuleIndices = $derived(store.visibilityMap.get(subscription_index));
   let effectiveOpen = $derived(subscription ? (store.open_state[subscription.id] ?? false) : false);
   let urlError = $derived(subscription ? store.subscriptionUrlErrors.get(subscription.id) : null);
+  let hasInvalidRules = $derived.by(() => {
+    store.dataRevision;
+    return subscription ? subscription.rules.some((rule) => !isValidRule(rule)) : false;
+  });
+  let invalidReason = $derived.by(() => {
+    const reasons: string[] = [];
+    if (urlError) reasons.push(t(urlError));
+    if (hasInvalidRules) reasons.push(t("Invalid rules"));
+    return reasons.join(" · ");
+  });
 
   function toggleOpen() {
     if (!subscription) return;
@@ -230,6 +242,7 @@
               type="text"
               placeholder={t("subscription name...")}
               class="subscription-name"
+              class:has-warning={Boolean(invalidReason)}
               bind:value={subscription.name}
             />
             <div class="subscription-url">
@@ -283,6 +296,11 @@
               </span>
             </div>
           </div>
+          {#if invalidReason}
+            <div class="subscription-invalid-indicator">
+              <AlertIndicator tooltip={invalidReason} />
+            </div>
+          {/if}
         </div>
 
         <div class="subscription-actions">
@@ -453,12 +471,12 @@
     flex: 1;
     min-width: 0;
     gap: 0.2rem;
+    padding-left: 0.4rem;
   }
 
   .subscription-url {
     font-size: 0.8rem;
     color: var(--text-2);
-    margin-left: 0.4rem;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -500,9 +518,11 @@
     border-bottom-color: var(--accent);
   }
 
-  .subscription-url-input.invalid {
-    color: var(--red);
-    border-bottom-color: var(--red);
+  .subscription-invalid-indicator {
+    display: inline-flex;
+    align-items: center;
+    margin-right: -0.5rem;
+    flex-shrink: 0;
   }
 
   .update-line {
@@ -529,7 +549,8 @@
     font-family: var(--font);
     color: var(--text);
     border-bottom: 1px solid transparent;
-    margin-left: 0.4rem;
+    box-sizing: border-box;
+    min-width: 0;
     width: 100%;
 
     &:focus-visible {
@@ -573,10 +594,6 @@
     padding: 0.1rem 0.3rem;
     font-size: 0.85rem;
     color: var(--text-2);
-  }
-
-  .update-interval :global([data-select-content]) {
-    z-index: 1;
   }
 
   .update-interval :global(.selected-value) {
@@ -640,6 +657,18 @@
 
     .subscription-left {
       width: 100%;
+      position: relative;
+    }
+
+    .subscription-name.has-warning {
+      padding-right: 2.4rem;
+    }
+
+    .subscription-invalid-indicator {
+      position: absolute;
+      top: 0;
+      right: 0;
+      margin-right: 0;
     }
 
     .subscription-grip {
