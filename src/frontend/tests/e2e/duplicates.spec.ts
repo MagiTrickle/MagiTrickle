@@ -7,7 +7,6 @@ const DUPLICATE_PATTERN = "shared.example.com";
 function buildLargeGroupRules() {
   return Array.from({ length: 60 }, (_, i) => ({
     id: `900000${i.toString().padStart(2, "0")}`,
-    name: `Large Rule ${i}`,
     rule: i === 0 || i === 55 ? DUPLICATE_PATTERN : `unique-${i}.example.com`,
     type: "namespace",
     enable: true,
@@ -50,14 +49,12 @@ test.describe("Duplicate Indicators", () => {
               rules: [
                 {
                   id: "81000001",
-                  name: "Second Duplicate",
                   rule: DUPLICATE_PATTERN,
                   type: "namespace",
                   enable: true,
                 },
                 {
                   id: "81000002",
-                  name: "Second Unique",
                   rule: "another-unique.example.com",
                   type: "namespace",
                   enable: true,
@@ -73,7 +70,6 @@ test.describe("Duplicate Indicators", () => {
               rules: [
                 {
                   id: "82000001",
-                  name: "Clean Rule",
                   rule: "clean-only.example.com",
                   type: "namespace",
                   enable: true,
@@ -132,9 +128,9 @@ test.describe("Duplicate Indicators", () => {
 
     const conflictButtons = duplicateMenu.locator(".duplicate-conflict-button");
     await expect(conflictButtons).toHaveCount(3);
-    await expect(conflictButtons.filter({ hasText: "Second Duplicate" })).toHaveCount(1);
+    await expect(conflictButtons.filter({ hasText: "Second Group" })).toHaveCount(1);
 
-    await conflictButtons.filter({ hasText: "Second Duplicate" }).click();
+    await conflictButtons.filter({ hasText: "Second Group" }).click();
 
     const focusedRule = page.locator('.rule[data-group-uuid="g-second"][data-uuid="81000001"]');
     await expect(focusedRule).toBeVisible();
@@ -160,14 +156,12 @@ test.describe("Duplicate Indicators - empty patterns", () => {
               rules: [
                 {
                   id: "91000001",
-                  name: "Empty Rule A",
                   rule: "",
                   type: "namespace",
                   enable: true,
                 },
                 {
                   id: "91000002",
-                  name: "Whitespace Rule A",
                   rule: "   ",
                   type: "namespace",
                   enable: true,
@@ -183,14 +177,12 @@ test.describe("Duplicate Indicators - empty patterns", () => {
               rules: [
                 {
                   id: "92000001",
-                  name: "Empty Rule B",
                   rule: "",
                   type: "namespace",
                   enable: true,
                 },
                 {
                   id: "92000002",
-                  name: "Whitespace Rule B",
                   rule: "   ",
                   type: "namespace",
                   enable: true,
@@ -208,7 +200,9 @@ test.describe("Duplicate Indicators - empty patterns", () => {
     await groupsPage.goto();
   });
 
-  test("should ignore empty and whitespace-only patterns in duplicate detection", async ({ page }) => {
+  test("should ignore empty and whitespace-only patterns in duplicate detection", async ({
+    page,
+  }) => {
     const groupHeaders = page.locator(".group-header");
     await expect(groupHeaders).toHaveCount(2);
 

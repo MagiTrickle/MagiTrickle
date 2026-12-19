@@ -8,7 +8,6 @@ installSvelteRunesMocks();
 type Rule = {
   id: string;
   enable: boolean;
-  name: string;
   rule: string;
   type: string;
 };
@@ -88,10 +87,9 @@ if (processObj) {
 }
 restoreLocalStorage();
 
-const makeRule = (id: string, name = id, pattern = `${id}.example.com`): Rule => ({
+const makeRule = (id: string, pattern = `${id}.example.com`): Rule => ({
   id,
   enable: true,
-  name,
   rule: pattern,
   type: "domain",
 });
@@ -131,7 +129,7 @@ const withPatchedGlobal = async <T>(key: string, value: unknown, action: () => T
 
 describe("GroupsStore mutations and validation", () => {
   it("valid_rules derives validity from rule data including collapsed groups", () => {
-    const store = createStore([makeGroup("g1", [makeRule("r1", "ok", "example.com")])]);
+    const store = createStore([makeGroup("g1", [makeRule("r1", "example.com")])]);
     assert.strictEqual(store.valid_rules, true);
 
     store.data[0].rules[0].rule = "";
@@ -224,7 +222,7 @@ describe("GroupsStore mutations and validation", () => {
   it("addRuleToGroup prepends and keeps empty rules valid", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1")])]);
 
-    await store.addRuleToGroup(0, makeRule("r2", "", ""), false);
+    await store.addRuleToGroup(0, makeRule("r2", ""), false);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r1"]);
     assert.strictEqual(store.valid_rules, true);
     assert.strictEqual(store.dataRevision, 1);
@@ -262,10 +260,12 @@ describe("GroupsStore mutations and validation", () => {
   });
 
   it("sortGroupRules and restoreGroupRulesOrder update order with return flags", () => {
-    const store = createStore([makeGroup("g1", [makeRule("r1", "beta"), makeRule("r2", "alpha")])]);
+    const store = createStore([
+      makeGroup("g1", [makeRule("r1", "beta.example.com"), makeRule("r2", "alpha.example.com")]),
+    ]);
     const initial = ruleIds(store, 0);
 
-    const sorted = store.sortGroupRules(0, "name", "asc");
+    const sorted = store.sortGroupRules(0, "asc");
     assert.strictEqual(sorted, true);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r1"]);
 
@@ -321,19 +321,15 @@ describe("GroupsStore mutations and validation", () => {
 
     const payload = store.toConfigPayload();
     payload.groups[0].name = "mutated";
-    payload.groups[0].rules[0].name = "mutated-rule";
+    payload.groups[0].rules[0].rule = "mutated.example.com";
 
     assert.strictEqual(store.data[0].name, "group-g1");
-    assert.strictEqual(store.data[0].rules[0].name, "r1");
+    assert.strictEqual(store.data[0].rules[0].rule, "r1.example.com");
   });
 
   it("persistChanges strips empty rules from saved payload and store state", async () => {
     const store = createStore([
-      makeGroup("g1", [
-        makeRule("r1", "", ""),
-        makeRule("r2", "ok", "example.com"),
-        makeRule("r3", "ws", "   "),
-      ]),
+      makeGroup("g1", [makeRule("r1", ""), makeRule("r2", "example.com"), makeRule("r3", "   ")]),
     ]);
     let savedBody: { groups: Group[] } | null = null;
 
@@ -361,7 +357,7 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.hasChanges, false);
 
     // Adding an empty or whitespace-only rule leaves effective config unchanged
-    await store.addRuleToGroup(0, makeRule("r4", "", ""), false);
+    await store.addRuleToGroup(0, makeRule("r4", ""), false);
     assert.strictEqual(store.hasChanges, false);
     store.data[0].rules[0].rule = "   ";
     assert.strictEqual(store.hasChanges, false);

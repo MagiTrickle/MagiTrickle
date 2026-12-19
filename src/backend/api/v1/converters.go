@@ -65,13 +65,12 @@ func RulesFromReq(req []types.RuleReq, existing []*models.Rule) []*models.Rule {
 }
 
 func sameRule(a, b *models.Rule) bool {
-	return a.ID == b.ID && a.Name == b.Name && a.Type == b.Type && a.Rule == b.Rule && a.Enable == b.Enable
+	return a.ID == b.ID && a.Type == b.Type && a.Rule == b.Rule && a.Enable == b.Enable
 }
 
 func RuleFromReq(req types.RuleReq) *models.Rule {
 	return &models.Rule{
 		ID:     idFromReq(req.ID),
-		Name:   req.Name,
 		Type:   req.Type,
 		Rule:   req.Rule,
 		Enable: req.Enable,
@@ -120,7 +119,6 @@ func RespFromRules(rules []*models.Rule) types.RulesRes {
 func RespFromRule(rule *models.Rule) types.RuleRes {
 	return types.RuleRes{
 		ID:     rule.ID,
-		Name:   rule.Name,
 		Type:   rule.Type,
 		Rule:   rule.Rule,
 		Enable: rule.Enable,

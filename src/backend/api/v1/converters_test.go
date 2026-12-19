@@ -99,13 +99,13 @@ func TestZeroIDFromRequestIsTreatedAsAbsent(t *testing.T) {
 }
 
 func TestRulesFromReqReusesUnchangedRules(t *testing.T) {
-	kept := &models.Rule{ID: intID.ID{1}, Name: "a", Type: models.RuleTypeDomain, Rule: "a.com", Enable: true}
-	edited := &models.Rule{ID: intID.ID{2}, Name: "b", Type: models.RuleTypeDomain, Rule: "b.com", Enable: true}
+	kept := &models.Rule{ID: intID.ID{1}, Type: models.RuleTypeDomain, Rule: "a.com", Enable: true}
+	edited := &models.Rule{ID: intID.ID{2}, Type: models.RuleTypeDomain, Rule: "b.com", Enable: true}
 	existing := []*models.Rule{kept, edited}
 
 	rules := RulesFromReq([]types.RuleReq{
-		{ID: &edited.ID, Name: "b", Type: models.RuleTypeDomain, Rule: "b.org", Enable: true},
-		{ID: &kept.ID, Name: "a", Type: models.RuleTypeDomain, Rule: "a.com", Enable: true},
+		{ID: &edited.ID, Type: models.RuleTypeDomain, Rule: "b.org", Enable: true},
+		{ID: &kept.ID, Type: models.RuleTypeDomain, Rule: "a.com", Enable: true},
 	}, existing)
 
 	if rules[1] != kept {

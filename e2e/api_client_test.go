@@ -14,7 +14,6 @@ const mtBase = "http://127.0.0.1:8081/api/v1"
 
 type Rule struct {
 	ID     string `json:"id,omitempty"`
-	Name   string `json:"name"`
 	Type   string `json:"type"`
 	Rule   string `json:"rule"`
 	Enable bool   `json:"enable"`

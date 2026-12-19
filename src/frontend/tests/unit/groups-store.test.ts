@@ -17,10 +17,9 @@ const {
   toConfigPayload,
 } = await import("../../src/modules/groups/groups-data");
 
-const makeRule = (id: string, name = id, pattern = `${id}.example.com`): Rule => ({
+const makeRule = (id: string, pattern = `${id}.example.com`): Rule => ({
   id,
   enable: true,
-  name,
   rule: pattern,
   type: "domain",
 });
@@ -69,11 +68,14 @@ describe("Groups data API", () => {
   });
 
   it("sorts and restores rule order", () => {
-    const group = makeGroup("g1", [makeRule("r1", "beta"), makeRule("r2", "alpha")]);
+    const group = makeGroup("g1", [
+      makeRule("r1", "beta.example.com"),
+      makeRule("r2", "alpha.example.com"),
+    ]);
     const initialOrder = group.rules.map((rule) => rule.id);
 
-    sortGroupRules(group, "name", "asc");
-    assert.strictEqual(group.rules[0].name, "alpha");
+    sortGroupRules(group, "asc");
+    assert.strictEqual(group.rules[0].rule, "alpha.example.com");
 
     const restored = restoreGroupRulesOrder(group, initialOrder);
     assert.strictEqual(restored, true);
@@ -85,15 +87,15 @@ describe("Groups data API", () => {
 
   it("keeps rules added after sorting when restoring manual order", () => {
     const group = makeGroup("g1", [
-      makeRule("r1", "beta"),
-      makeRule("r2", "alpha"),
-      makeRule("r3", "gamma"),
+      makeRule("r1", "beta.example.com"),
+      makeRule("r2", "alpha.example.com"),
+      makeRule("r3", "gamma.example.com"),
     ]);
     const initialOrder = group.rules.map((rule) => rule.id);
 
-    sortGroupRules(group, "name", "asc");
-    group.rules.unshift(makeRule("r4", "delta"));
-    sortGroupRules(group, "name", "desc");
+    sortGroupRules(group, "asc");
+    group.rules.unshift(makeRule("r4", "delta.example.com"));
+    sortGroupRules(group, "desc");
 
     const restored = restoreGroupRulesOrder(group, initialOrder);
     assert.strictEqual(restored, true);
@@ -115,9 +117,7 @@ describe("Groups data API", () => {
   });
 
   it("creates detached config payload without empty rules", () => {
-    const groups = [
-      makeGroup("g1", [makeRule("r1"), makeRule("r2", "", ""), makeRule("r3", "ws", "   ")]),
-    ];
+    const groups = [makeGroup("g1", [makeRule("r1"), makeRule("r2", ""), makeRule("r3", "   ")])];
     const payload = toConfigPayload(groups);
 
     payload.groups[0].name = "mutated";
@@ -130,13 +130,19 @@ describe("Groups data API", () => {
     );
   });
 
-  it("parses configs with and without subscriptions", () => {
+  it("parses configs with and without subscriptions and strips legacy rule names", () => {
     const legacy = parseConfig(
       JSON.stringify({
-        groups: [makeGroup("a1b2c3d4", [makeRule("11223344")])],
+        groups: [
+          {
+            ...makeGroup("a1b2c3d4"),
+            rules: [{ ...makeRule("11223344"), name: "legacy comment" }],
+          },
+        ],
       }),
     );
     assert.strictEqual(legacy.groups.length, 1);
+    assert.strictEqual("name" in legacy.groups[0].rules[0], false);
     assert.deepStrictEqual(legacy.subscriptions, []);
 
     const full = parseConfig(

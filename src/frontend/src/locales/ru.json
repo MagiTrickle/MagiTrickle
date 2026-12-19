@@ -28,7 +28,6 @@
   "Delete Group": "Удалить группу",
   "Name": "Имя",
   "group name...": "имя группы...",
-  "rule name...": "имя правила...",
   "rule pattern...": "паттерн правила...",
   "Enable Rule": "Включить правило",
   "Disable Rule": "Отключить правило",
@@ -193,6 +192,5 @@
   "No rules found": "Правила не найдены",
   "Show duplicate conflicts": "Показать дубликаты",
   "Unnamed group": "Группа без имени",
-  "Unnamed rule": "Правило без имени",
   "Show password": "Показать пароль"
 }

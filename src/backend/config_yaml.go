@@ -221,8 +221,6 @@ func (w *yamlWriter) writeGroups(groups []*models.Group) {
 			}
 			w.writeString("  - id: ")
 			w.writeID(rule.ID)
-			w.writeString("\n    name: ")
-			w.writeScalar(rule.Name)
 			w.writeString("\n    type: ")
 			w.writeScalar(rule.Type)
 			w.writeString("\n    rule: ")

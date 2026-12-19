@@ -15,7 +15,7 @@ func TestLANClientDNSIsRedirectedToProxy(t *testing.T) {
 			d := StartDaemon(t, DaemonConfig{ShowAll: true})
 			name := "lan-" + network + ".test"
 			g := api.CreateGroup(t, Group{Name: "lan", Interface: wan, Enable: ptr(true),
-				Rules: &[]Rule{{Name: "r", Type: "domain", Rule: name, Enable: true}}})
+				Rules: &[]Rule{{Type: "domain", Rule: name, Enable: true}}})
 			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: "203.0.113.120"})
 			WaitFor(t, 5*time.Second, "DNSOR", func() bool { return jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR") })
 

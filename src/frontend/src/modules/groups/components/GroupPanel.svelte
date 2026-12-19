@@ -3,6 +3,7 @@
   import { createEventDispatcher, getContext, tick } from "svelte";
   import { slide } from "svelte/transition";
 
+  import RulesHeader from "../../../components/layout/RulesHeader.svelte";
   import Pagination from "../../../components/Pagination.svelte";
   import AlertIndicator from "../../../components/ui/AlertIndicator.svelte";
   import Button from "../../../components/ui/Button.svelte";
@@ -25,15 +26,12 @@
     GroupCollapse,
     GroupExpand,
     ImportList,
-    SortAsc,
-    SortDesc,
-    SortNeutral,
   } from "../../../components/ui/icons";
   import { createDragPreview, draggable, droppable } from "../../../lib/dnd";
   import { type Rule } from "../../../types";
   import { copyRulePatternsToClipboard } from "../../../utils/copy-rule-patterns";
   import { defaultRule } from "../../../utils/defaults";
-  import { type SortDirection, type SortField } from "../../../utils/rule-sorter";
+  import { type SortDirection } from "../../../utils/rule-sorter";
   import { isValidRule } from "../../../utils/rule-validators";
 
   type Props = {
@@ -151,19 +149,17 @@
     }
   });
 
-  let sortField = $state<SortField | null>(null);
-  let sortDirection = $state<SortDirection>("asc");
+  let sortDirection = $state<SortDirection | null>(null);
   let initialOrderIds = $state<string[] | null>(null);
 
-  function handleSort(field: SortField) {
+  function handleSortPattern() {
     if (!group) return;
     if (!initialOrderIds) {
       initialOrderIds = group.rules.map((rule) => rule.id);
     }
 
-    if (sortField === field && sortDirection === "desc") {
-      sortField = null;
-      sortDirection = "asc";
+    if (sortDirection === "desc") {
+      sortDirection = null;
 
       if (initialOrderIds) {
         store.restoreGroupRulesOrder(group_index, initialOrderIds);
@@ -171,14 +167,8 @@
       return;
     }
 
-    if (sortField === field) {
-      sortDirection = "desc";
-    } else {
-      sortField = field;
-      sortDirection = "asc";
-    }
-
-    store.sortGroupRules(group_index, field, sortDirection);
+    sortDirection = sortDirection === "asc" ? "desc" : "asc";
+    store.sortGroupRules(group_index, sortDirection);
   }
 
   function findRulePosition(ruleId: string) {
@@ -243,7 +233,7 @@
 
   $effect(() => {
     group?.rules.length;
-    if (sortField === null) {
+    if (sortDirection === null) {
       initialOrderIds = null;
     }
   });
@@ -446,49 +436,14 @@
           {#if open}
             <div {...props} transition:slide={slideParams()}>
               {#if totalRulesCount > 0}
-                <div class="group-rules-header">
-                  <div class="group-rules-header-column total">
-                    #{totalRulesCount}
-                  </div>
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <div
-                    class="group-rules-header-column clickable"
-                    onclick={() => handleSort("name")}
-                  >
-                    {t("Name")}
-                    <div class="sort-icon">
-                      {#if sortField === "name" && sortDirection === "desc"}
-                        <SortAsc size={16} />
-                      {:else if sortField === "name"}
-                        <SortDesc size={16} />
-                      {:else}
-                        <SortNeutral size={16} />
-                      {/if}
-                    </div>
-                  </div>
-                  <div class="group-rules-header-column">{t("Type")}</div>
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <div
-                    class="group-rules-header-column clickable"
-                    onclick={() => handleSort("pattern")}
-                  >
-                    {t("Pattern")}
-                    <div class="sort-icon">
-                      {#if sortField === "pattern" && sortDirection === "desc"}
-                        <SortAsc size={16} />
-                      {:else if sortField === "pattern"}
-                        <SortDesc size={16} />
-                      {:else}
-                        <SortNeutral size={16} />
-                      {/if}
-                    </div>
-                  </div>
-                  <div class="group-rules-header-column">{t("Enabled")}</div>
-                </div>
+                <RulesHeader
+                  total={totalRulesCount}
+                  hasGrip
+                  {sortDirection}
+                  onSortPattern={handleSortPattern}
+                  class="group-rules-header"
+                  columnClass="group-rules-header-column"
+                />
               {/if}
               <div class="group-rules">
                 {#if totalRulesCount > 0}
@@ -706,54 +661,6 @@
     }
   }
 
-  .group-rules-header {
-    display: grid;
-    grid-template-columns: 4rem 2.1fr 1fr 3fr 1fr;
-    justify-content: center;
-    align-items: center;
-
-    font-size: 0.9rem;
-    color: var(--text-2);
-    padding-top: 0.6rem;
-    padding-bottom: 0.2rem;
-    border-bottom: 1px solid var(--bg-light-extra);
-  }
-
-  .group-rules-header-column {
-    & {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    &.total {
-      justify-content: start;
-      margin-left: 0.5rem;
-    }
-
-    &.total :global(svg) {
-      position: relative;
-      top: -1px;
-    }
-  }
-
-  .clickable {
-    cursor: pointer;
-    user-select: none;
-    transition: color 0.12s ease;
-  }
-
-  .clickable:hover {
-    color: var(--text);
-  }
-
-  .sort-icon {
-    margin-left: 0.4rem;
-    display: flex;
-    align-items: center;
-    color: var(--text-2);
-  }
-
   :global {
     [data-collapsible-trigger] {
       & {
@@ -828,27 +735,5 @@
     :global(.group-actions > *:nth-child(2)) {
       margin-left: auto;
     }
-
-    .group-rules-header {
-      height: 1px;
-      & .group-rules-header-column {
-        display: none;
-      }
-    }
-  }
-  .clickable {
-    cursor: pointer;
-    user-select: none;
-    transition: color 0.12s ease;
-  }
-  .clickable:hover {
-    color: var(--text);
-  }
-
-  .sort-icon {
-    margin-left: 0.4rem;
-    display: flex;
-    align-items: center;
-    color: var(--text-2);
   }
 </style>

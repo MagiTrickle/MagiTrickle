@@ -13,7 +13,7 @@ import (
 func TestCNAMEChain(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "cname", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "namespace", Rule: "cn.dns.test", Enable: true}}})
+		{Type: "namespace", Rule: "cn.dns.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "www.cn.dns.test", Type: "CNAME", Value: "mid.cdn.dns.test"},
 		ZoneRecord{Name: "mid.cdn.dns.test", Type: "CNAME", Value: "edge.cdn.dns.test"},
@@ -30,7 +30,7 @@ func TestCNAMEChain(t *testing.T) {
 func TestCNAMEForCachedTarget(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "cached", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "domain", Rule: "alias.dns.test", Enable: true}}})
+		{Type: "domain", Rule: "alias.dns.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "target.cdn.dns.test", Type: "A", Value: "203.0.113.51", TTL: 600},
 		ZoneRecord{Name: "alias.dns.test", Type: "CNAME", Value: "target.cdn.dns.test", NoFollow: true},
@@ -47,7 +47,7 @@ func TestCNAMEForCachedTarget(t *testing.T) {
 func TestIPSetTimeoutIsTTLPlusAdditional(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, AdditionalTTL: "200s"})
 	g := api.CreateGroup(t, Group{Name: "ttl", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "domain", Rule: "ttl.dns.test", Enable: true}}})
+		{Type: "domain", Rule: "ttl.dns.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "ttl.dns.test", Type: "A", Value: "203.0.113.52", TTL: 100})
 	query(t, "ttl.dns.test", "A")
 	waitMembers(t, ipsetName(g.ID, false), "203.0.113.52")
@@ -60,7 +60,7 @@ func TestIPv6AndDropAAAA(t *testing.T) {
 	t.Run("AAAA dropped from response by default", func(t *testing.T) {
 		StartDaemon(t, DaemonConfig{ShowAll: true})
 		g := api.CreateGroup(t, Group{Name: "v6", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-			{Name: "r", Type: "domain", Rule: "v6.dns.test", Enable: true}}})
+			{Type: "domain", Rule: "v6.dns.test", Enable: true}}})
 		SetZone(t,
 			ZoneRecord{Name: "v6.dns.test", Type: "A", Value: "203.0.113.53"},
 			ZoneRecord{Name: "v6.dns.test", Type: "AAAA", Value: "2001:db8::53"})
@@ -78,7 +78,7 @@ func TestIPv6AndDropAAAA(t *testing.T) {
 	t.Run("AAAA kept when disableDropAAAA", func(t *testing.T) {
 		StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true})
 		g := api.CreateGroup(t, Group{Name: "v6", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-			{Name: "r", Type: "domain", Rule: "v6.dns.test", Enable: true}}})
+			{Type: "domain", Rule: "v6.dns.test", Enable: true}}})
 		SetZone(t, ZoneRecord{Name: "v6.dns.test", Type: "AAAA", Value: "2001:db8::53"})
 		if got := query(t, "v6.dns.test", "AAAA"); len(got) != 1 || got[0] != "2001:db8::53" {
 			t.Fatalf("AAAA = %v", got)
@@ -108,7 +108,7 @@ func TestFakePTR(t *testing.T) {
 func TestNXDOMAINNotRouted(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "nx", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "namespace", Rule: "nx.dns.test", Enable: true}}})
+		{Type: "namespace", Rule: "nx.dns.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "gone.nx.dns.test", Type: "NXDOMAIN"})
 	if st := queryRcode(t, "gone.nx.dns.test", "A"); st != "NXDOMAIN" {
 		t.Fatalf("status = %s", st)
@@ -122,7 +122,7 @@ func TestNXDOMAINNotRouted(t *testing.T) {
 func TestDNSOverTCP(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "tcp", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "domain", Rule: "tcp.dns.test", Enable: true}}})
+		{Type: "domain", Rule: "tcp.dns.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "tcp.dns.test", Type: "A", Value: "203.0.113.54"})
 	if got := queryNet(t, "tcp", "tcp.dns.test", "A"); len(got) != 1 || got[0] != "203.0.113.54" {
 		t.Fatalf("tcp answer = %v", got)
@@ -142,7 +142,7 @@ func TestDNSOnIPv6Listener(t *testing.T) {
 func TestManyParallelQueries(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "par", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "namespace", Rule: "par.dns.test", Enable: true}}})
+		{Type: "namespace", Rule: "par.dns.test", Enable: true}}})
 	const n = 60
 	var zone []ZoneRecord
 	var want []string

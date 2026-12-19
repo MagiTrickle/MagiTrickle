@@ -190,9 +190,6 @@ definitions:
       id:
         example: 0a1b2c3d
         type: string
-      name:
-        example: Example Domain
-        type: string
       rule:
         example: example.com
         type: string
@@ -207,9 +204,6 @@ definitions:
         type: boolean
       id:
         example: 0a1b2c3d
-        type: string
-      name:
-        example: Example Domain
         type: string
       rule:
         example: example.com

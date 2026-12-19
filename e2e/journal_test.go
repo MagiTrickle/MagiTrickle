@@ -227,9 +227,9 @@ func TestJournalShowsWhereTheQueryWent(t *testing.T) {
         enable: true
 `})
 	first := api.CreateGroup(t, Group{Name: "broad", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "namespace", Rule: "journal.test", Enable: true}}})
+		{Type: "namespace", Rule: "journal.test", Enable: true}}})
 	second := api.CreateGroup(t, Group{Name: "google", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "wildcard", Rule: "*google.journal.test", Enable: true}}})
+		{Type: "wildcard", Rule: "*google.journal.test", Enable: true}}})
 	SetZone(t,
 		ZoneRecord{Name: "notagoogle.journal.test", Type: "CNAME", Value: "edge.cdn.journal.test"},
 		ZoneRecord{Name: "edge.cdn.journal.test", Type: "A", Value: "203.0.113.140"},
@@ -500,7 +500,7 @@ func TestJournalRematchesHistoryOnConnect(t *testing.T) {
 	}
 
 	g := api.CreateGroup(t, Group{Name: "games", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "namespace", Rule: "steamserver.net", Enable: true}}})
+		{Type: "namespace", Rule: "steamserver.net", Enable: true}}})
 	e := openJournal(t, "", "").Wait(t, name, "A", 10*time.Second)
 	if len(e.Matches) != 1 || e.Matches[0].ID != g.ID || e.Matches[0].Rule != "steamserver.net" {
 		t.Fatalf("after adding the rule: matches = %+v", e.Matches)
@@ -556,7 +556,7 @@ func TestJournalFollowsSubscriptions(t *testing.T) {
 
 	// A group applies after subscriptions and wins; the subscription stays listed as overridden.
 	g := api.CreateGroup(t, Group{Name: "mine", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
-		{Name: "r", Type: "domain", Rule: name, Enable: true}}})
+		{Type: "domain", Rule: name, Enable: true}}})
 	if m := matchesNow(); len(m) != 2 || m[0].Kind != "subscription" || m[1].ID != g.ID {
 		t.Fatalf("subscription and group: %+v, want the subscription first and the group last", m)
 	}

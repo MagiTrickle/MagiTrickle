@@ -73,15 +73,19 @@ test.describe("Drag and Drop", () => {
   test("should reorder rules", async ({ page }) => {
     await groupsPage.createGroup();
     // Default rule is Rule 1
-    await groupsPage.setRuleName(0, 0, "Rule 1");
+    await groupsPage.setRulePattern(0, 0, "rule1.example.com");
 
     // Add Rule 2 (added to top)
     await groupsPage.addRuleToGroup(0);
-    await groupsPage.setRuleName(0, 0, "Rule 2");
+    await groupsPage.setRulePattern(0, 0, "rule2.example.com");
 
-    // Initial: Rule 2, Rule 1
-    await expect(page.locator(".rule").nth(0).locator(".name input")).toHaveValue("Rule 2");
-    await expect(page.locator(".rule").nth(1).locator(".name input")).toHaveValue("Rule 1");
+    // Initial: rule2.example.com, rule1.example.com
+    await expect(page.locator(".rule").nth(0).locator(".pattern input")).toHaveValue(
+      "rule2.example.com",
+    );
+    await expect(page.locator(".rule").nth(1).locator(".pattern input")).toHaveValue(
+      "rule1.example.com",
+    );
 
     // Drag Rule 2 (top) to after Rule 1 (bottom)
     const source = page.locator(".rule").nth(0).locator(".grip");
@@ -103,13 +107,17 @@ test.describe("Drag and Drop", () => {
     );
     await page.mouse.up();
 
-    // Verify order swapped: Rule 1, Rule 2
-    await expect(page.locator(".rule").nth(0).locator(".name input")).toHaveValue("Rule 1");
-    await expect(page.locator(".rule").nth(1).locator(".name input")).toHaveValue("Rule 2");
+    // Verify order swapped: rule1.example.com, rule2.example.com
+    await expect(page.locator(".rule").nth(0).locator(".pattern input")).toHaveValue(
+      "rule1.example.com",
+    );
+    await expect(page.locator(".rule").nth(1).locator(".pattern input")).toHaveValue(
+      "rule2.example.com",
+    );
   });
   test("should move a rule onto an empty group header", async ({ page }) => {
     await groupsPage.createGroup();
-    await groupsPage.setRuleName(0, 0, "Moving rule");
+    await groupsPage.setRulePattern(0, 0, "moving.example.com");
     await groupsPage.createGroup();
     await groupsPage.deleteRule(0, 0);
     const target = page.locator(".group-wrapper").nth(0);
@@ -119,23 +127,23 @@ test.describe("Drag and Drop", () => {
       .nth(1)
       .locator(".grip")
       .dragTo(target.locator(".group-header"));
-    await expect(target.locator(".rule .name input")).toHaveValue("Moving rule");
+    await expect(target.locator(".rule .pattern input")).toHaveValue("moving.example.com");
     await expect(page.locator(".group-wrapper").nth(1).locator(".rule")).toHaveCount(0);
   });
 
   test("should insert a rule first when dropped onto a populated header", async ({ page }) => {
     await groupsPage.createGroup();
-    await groupsPage.setRuleName(0, 0, "Moving rule");
+    await groupsPage.setRulePattern(0, 0, "moving.example.com");
     await groupsPage.createGroup();
-    await groupsPage.setRuleName(0, 0, "Existing rule");
+    await groupsPage.setRulePattern(0, 0, "existing.example.com");
     await page
       .locator(".group-wrapper")
       .nth(1)
       .locator(".grip")
       .dragTo(page.locator(".group-header").nth(0));
-    const rules = page.locator(".group-wrapper").nth(0).locator(".rule .name input");
-    await expect(rules.nth(0)).toHaveValue("Moving rule");
-    await expect(rules.nth(1)).toHaveValue("Existing rule");
+    const rules = page.locator(".group-wrapper").nth(0).locator(".rule .pattern input");
+    await expect(rules.nth(0)).toHaveValue("moving.example.com");
+    await expect(rules.nth(1)).toHaveValue("existing.example.com");
   });
 
   test("should highlight only group slots that change the order", async ({ page }) => {

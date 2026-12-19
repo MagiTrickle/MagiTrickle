@@ -49,7 +49,6 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 	for i, s := range trickyStrings {
 		groupRules = append(groupRules, &models.Rule{
 			ID:     intID.ID{0x00, 0x00, byte(i >> 8), byte(i)},
-			Name:   s,
 			Type:   models.RuleTypeRegEx,
 			Rule:   s,
 			Enable: i%2 == 0,
@@ -139,7 +138,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 		}
 		for j, wr := range want.Rules {
 			gr := got.Rules[j]
-			if gr.ID != wr.ID || gr.Name != wr.Name || gr.Type != wr.Type || gr.Rule != wr.Rule || gr.Enable != wr.Enable {
+			if gr.ID != wr.ID || gr.Type != wr.Type || gr.Rule != wr.Rule || gr.Enable != wr.Enable {
 				t.Errorf("group[%d].rule[%d] mismatch:\ngot:  %+v\nwant: %+v", i, j, gr, wr)
 			}
 		}
@@ -188,6 +187,48 @@ func TestWriteConfigYAMLEmpty(t *testing.T) {
 	}
 }
 
+func TestConfigYAMLDropsLegacyRuleNameOnSave(t *testing.T) {
+	legacy := `configVersion: 0.9.9
+app: {}
+groups:
+- id: "12345678"
+  name: MyGroup
+  color: "#ffffff"
+  interface: wg0
+  enable: true
+  rules:
+  - id: "0a1b2c3d"
+    name: legacy comment
+    type: domain
+    rule: example.com
+    enable: true
+subscriptions: []
+`
+	var decoded models.Config
+	if err := yaml.Unmarshal([]byte(legacy), &decoded); err != nil {
+		t.Fatalf("yaml.Unmarshal legacy config: %v", err)
+	}
+	if decoded.Groups == nil || len(*decoded.Groups) != 1 || len((*decoded.Groups)[0].Rules) != 1 {
+		t.Fatalf("unexpected decoded groups: %+v", decoded.Groups)
+	}
+	if got := (*decoded.Groups)[0].Rules[0]; got.Rule != "example.com" || !got.Enable {
+		t.Fatalf("unexpected decoded rule: %+v", got)
+	}
+
+	var buf bytes.Buffer
+	appCfg := constant.DefaultAppConfig
+	if err := writeConfigYAML(&buf, "0.9.9", &appCfg, *decoded.Groups, nil); err != nil {
+		t.Fatalf("writeConfigYAML: %v", err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "legacy comment") {
+		t.Fatalf("legacy rule name was written back:\n%s", out)
+	}
+	if strings.Count(out, "name:") != 1 {
+		t.Fatalf("expected only group name key, got:\n%s", out)
+	}
+}
+
 func TestWriteConfigYAMLSchemaInSync(t *testing.T) {
 	yamlFields := func(typ reflect.Type) []string {
 		var fields []string
@@ -207,7 +248,7 @@ func TestWriteConfigYAMLSchemaInSync(t *testing.T) {
 	}{
 		{reflect.TypeOf(models.Config{}), []string{"configVersion", "app", "groups", "subscriptions"}},
 		{reflect.TypeOf(models.Group{}), []string{"id", "name", "color", "interface", "enable", "rules"}},
-		{reflect.TypeOf(models.Rule{}), []string{"id", "name", "type", "rule", "enable"}},
+		{reflect.TypeOf(models.Rule{}), []string{"id", "type", "rule", "enable"}},
 		{reflect.TypeOf(models.Subscription{}), []string{"id", "name", "interface", "fetch_interface,omitempty", "enable", "url", "interval", "last_update", "rules"}},
 		{reflect.TypeOf(models.SubscriptionRule{}), []string{"id", "rule", "type", "enable"}},
 	}

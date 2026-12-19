@@ -7,12 +7,7 @@
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
-  import {
-    GROUPS_STORE_CONTEXT,
-    RULE_SEARCH_MATCH_NAME,
-    RULE_SEARCH_MATCH_PATTERN,
-    type GroupsStore,
-  } from "../groups.svelte";
+  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
 
   import { Delete, Grip } from "../../../components/ui/icons";
   import { createDragPreview, dnd_state, draggable, droppable } from "../../../lib/dnd";
@@ -53,7 +48,6 @@
     group_id: string;
     rule_index: number;
     group_index: number;
-    name?: string;
     drop_position?: "before" | "after";
   };
 
@@ -68,18 +62,11 @@
   });
 
   const searchQuery = $derived(store.normalizedSearch);
-  const ruleSearchMatchMask = $derived(store.searchRuleMatchMaskById.get(rule_id) ?? 0);
-  const nameHighlightParts = $derived(
-    ruleSearchMatchMask & RULE_SEARCH_MATCH_NAME
-      ? store.getSearchHighlightParts(rule.name ?? "", searchQuery)
-      : undefined,
-  );
   const patternHighlightParts = $derived(
-    ruleSearchMatchMask & RULE_SEARCH_MATCH_PATTERN
+    store.searchMatchedRuleIds.has(rule_id)
       ? store.getSearchHighlightParts(rule.rule ?? "", searchQuery)
       : undefined,
   );
-  const hasNameSearchHighlight = $derived(Boolean(nameHighlightParts));
   const hasPatternSearchHighlight = $derived(Boolean(patternHighlightParts));
 
   function applyDropEdge(after: boolean) {
@@ -138,14 +125,14 @@
   data-duplicate-highlighted={isHighlighted ? "true" : undefined}
   {...rest}
   use:draggable={{
-    data: { rule_id, rule_index, group_id, group_index, name: rule.name } as DnDTransferData,
+    data: { rule_id, rule_index, group_id, group_index } as DnDTransferData,
     scope: "rule",
     handle: ".grip",
     effects: { effectAllowed: "move", dropEffect: "move" },
     dragImage: (node) =>
       createDragPreview({
         sourceEl: (node.querySelector(".rule-row") ?? node) as HTMLElement,
-        label: rule.name || "rule",
+        label: rule.rule || "rule",
         gripSelector: ".grip",
         gripPosition: "start",
       }),
@@ -166,30 +153,48 @@
     ondragleave={() => resetDropIntent()}
     ondrop={() => resetDropIntent(true)}
   >
-    <div class="grip" data-index={rule_index} data-group-index={group_index} title={t("Drag Rule")}>
-      <Grip />
+    <div class="rule-index">
+      <div
+        class="grip"
+        data-index={rule_index}
+        data-group-index={group_index}
+        title={t("Drag Rule")}
+      >
+        <Grip />
+      </div>
+      <span class="rule-number">{rule_index + 1}</span>
     </div>
-    <div class="name">
-      <div class="label">{t("Name")}</div>
-      <div class="search-highlight-field">
-        <input
-          type="text"
-          placeholder={t("rule name...")}
-          class="table-input"
-          class:search-text-hidden={hasNameSearchHighlight}
-          bind:value={rule.name}
+    <div class="pattern">
+      <div class="label">{t("Pattern")}</div>
+      <div class="pattern-field">
+        <div class="search-highlight-field">
+          <input
+            type="text"
+            placeholder={t("rule pattern...")}
+            class="table-input pattern-input"
+            class:invalid={isPatternInvalid}
+            class:search-text-hidden={hasPatternSearchHighlight}
+            bind:value={rule.rule}
+            oninput={store.markDataRevision}
+          />
+          {#if hasPatternSearchHighlight && patternHighlightParts}
+            <div class="search-highlight-overlay" aria-hidden="true">
+              {#each patternHighlightParts as part}
+                {#if part.matched}
+                  <mark>{part.text}</mark>
+                {:else}
+                  {part.text}
+                {/if}
+              {/each}
+            </div>
+          {/if}
+        </div>
+        <AlertIndicator
+          reserveSpace
+          tooltip={isPatternInvalid ? t("Invalid rule") : isDuplicate ? t("Duplicate rule") : ""}
+          variant={isPatternInvalid ? "error" : "warning"}
+          class={isPatternInvalid ? "rule-invalid-indicator" : "duplicate-indicator"}
         />
-        {#if hasNameSearchHighlight && nameHighlightParts}
-          <div class="search-highlight-overlay" aria-hidden="true">
-            {#each nameHighlightParts as part}
-              {#if part.matched}
-                <mark>{part.text}</mark>
-              {:else}
-                {part.text}
-              {/if}
-            {/each}
-          </div>
-        {/if}
       </div>
     </div>
     <div class="type">
@@ -200,38 +205,7 @@
         onValueChange={store.markDataRevision}
       />
     </div>
-    <div class="pattern">
-      <div class="label">{t("Pattern")}</div>
-      <div class="search-highlight-field">
-        <input
-          type="text"
-          placeholder={t("rule pattern...")}
-          class="table-input pattern-input"
-          class:invalid={isPatternInvalid}
-          class:search-text-hidden={hasPatternSearchHighlight}
-          bind:value={rule.rule}
-          oninput={store.markDataRevision}
-        />
-        {#if hasPatternSearchHighlight && patternHighlightParts}
-          <div class="search-highlight-overlay" aria-hidden="true">
-            {#each patternHighlightParts as part}
-              {#if part.matched}
-                <mark>{part.text}</mark>
-              {:else}
-                {part.text}
-              {/if}
-            {/each}
-          </div>
-        {/if}
-      </div>
-    </div>
     <div class="actions">
-      <AlertIndicator
-        reserveSpace
-        tooltip={isPatternInvalid ? t("Invalid rule") : isDuplicate ? t("Duplicate rule") : ""}
-        variant={isPatternInvalid ? "error" : "warning"}
-        class={isPatternInvalid ? "rule-invalid-indicator" : "duplicate-indicator"}
-      />
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>
         <Switch bind:checked={rule.enable} />
       </Tooltip>
@@ -256,9 +230,9 @@
 
   .rule-row {
     display: grid;
-    grid-template-columns: 1.1rem 2.5fr 1fr 3fr 1fr;
+    grid-template-columns: var(--rules-grid-columns-with-grip);
     gap: 0.5rem;
-    padding: 0.1rem;
+    padding: 0.1rem 0;
     background: inherit;
     border-radius: inherit;
   }
@@ -272,9 +246,17 @@
     animation: duplicate-focus-apple 2.2s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
+  .pattern-field {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    width: 100%;
+    min-width: 0;
+  }
+
   .search-highlight-field {
     position: relative;
-    width: 100%;
+    flex: 1;
     min-width: 0;
   }
 
@@ -371,26 +353,40 @@
     border-bottom: 1px solid var(--accent);
   }
 
-  .name,
   .type,
   .pattern {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 0.1rem;
+    padding: 0 0.5rem;
+    min-width: 0;
   }
 
   .actions {
     display: flex;
     align-items: center;
-    justify-content: end;
-    gap: 0.5rem;
+    justify-content: center;
+    gap: 0.3rem;
+  }
+
+  .rule-index {
+    display: grid;
+    grid-template-columns: 1.1rem minmax(0, 1fr);
+    align-items: center;
+    font-size: 0.9rem;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rule-number {
+    text-align: center;
   }
 
   .grip {
     display: flex;
     align-items: center;
     justify-content: center;
+    min-width: 0;
     cursor: grab;
     color: var(--text-2);
     position: relative;
@@ -437,7 +433,6 @@
     .label {
       display: block;
     }
-    .name,
     .type,
     .pattern {
       display: grid;
@@ -447,14 +442,12 @@
       padding: 0.05rem 0;
       grid-column: 1;
     }
-    .name .label,
     .pattern .label,
     .type .label {
       justify-self: end;
       text-align: right;
       position: static;
     }
-    .name .table-input,
     .pattern .table-input {
       width: 100%;
       min-width: 0;
@@ -462,12 +455,12 @@
     .type :global([data-select-trigger]) {
       justify-content: flex-start;
     }
-    .grip {
+    .rule-index {
       display: none;
     }
     .actions {
       grid-column: 2;
-      grid-row: 1 / span 3;
+      grid-row: 1 / span 2;
       display: flex;
       flex-direction: row;
       gap: 0.35rem;

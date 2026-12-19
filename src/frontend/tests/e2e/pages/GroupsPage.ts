@@ -68,11 +68,6 @@ export class GroupsPage {
     return group.locator(`.rule[data-index="${ruleIndex}"]`);
   }
 
-  async setRuleName(groupIndex: number, ruleIndex: number, name: string) {
-    const rule = await this.getRule(groupIndex, ruleIndex);
-    await rule.locator(".name input").fill(name);
-  }
-
   async setRulePattern(groupIndex: number, ruleIndex: number, pattern: string) {
     const rule = await this.getRule(groupIndex, ruleIndex);
     await rule.locator(".pattern input").fill(pattern);

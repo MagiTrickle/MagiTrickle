@@ -24,6 +24,7 @@
   import { getContext, tick } from "svelte";
   import { slide } from "svelte/transition";
 
+  import RulesHeader from "../../../components/layout/RulesHeader.svelte";
   import Pagination from "../../../components/Pagination.svelte";
   import AlertIndicator from "../../../components/ui/AlertIndicator.svelte";
   import Button from "../../../components/ui/Button.svelte";
@@ -379,17 +380,11 @@
           {#if open}
             <div {...props} transition:slide={slideParams()}>
               {#if totalRulesCount > 0}
-                <div class="subscription-rules-header">
-                  <div class="subscription-rules-header-column total">
-                    #{totalRulesCount}
-                  </div>
-                  <div class="subscription-rules-header-column pattern">
-                    {t("Pattern")}
-                  </div>
-                  <div class="subscription-rules-header-column">{t("Type")}</div>
-
-                  <div class="subscription-rules-header-column">{t("Enabled")}</div>
-                </div>
+                <RulesHeader
+                  total={totalRulesCount}
+                  class="subscription-rules-header"
+                  columnClass="subscription-rules-header-column"
+                />
               {/if}
               <div class="subscription-rules">
                 {#if totalRulesCount > 0}
@@ -604,29 +599,6 @@
     display: none;
   }
 
-  .subscription-rules-header {
-    display: grid;
-    grid-template-columns: minmax(2.5rem, auto) 5.5fr 1fr 0.6fr;
-    gap: 0.5rem;
-    align-items: center;
-    font-size: 0.9rem;
-    color: var(--text-2);
-    padding: 0.6rem 0 0.2rem 0;
-    border-bottom: 1px solid var(--bg-light-extra);
-  }
-
-  .subscription-rules-header-column {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 0;
-
-    &.total {
-      padding-left: 0.2rem;
-      padding-right: 0.2rem;
-    }
-  }
-
   :global {
     [data-collapsible-trigger] {
       color: var(--text-2);
@@ -719,15 +691,6 @@
 
     .subscription-actions .action.sync {
       display: none;
-    }
-
-    .subscription-rules-header {
-      height: 1px;
-      padding: 0;
-      border: none;
-      & .subscription-rules-header-column {
-        display: none;
-      }
     }
   }
 </style>

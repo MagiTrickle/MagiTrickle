@@ -115,7 +115,7 @@ func addresses(answers []string) []string {
 func vpnGroup(t *testing.T, name, ruleType, rule string) Group {
 	t.Helper()
 	return api.CreateGroup(t, Group{Name: name, Interface: "mtvpn0", Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: ruleType, Rule: rule, Enable: true}}})
+		Rules: &[]Rule{{Type: ruleType, Rule: rule, Enable: true}}})
 }
 
 func TestFakeIPSeparatesDomainsOnOneAddress(t *testing.T) {
@@ -170,7 +170,7 @@ func TestFakeIPMaxAddresses(t *testing.T) {
 		ZoneRecord{Name: "other.test", Type: "A", Value: "203.0.113.202"})
 	StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed, maxAddresses: 1, pool: [10.200.0.0/24]}"})
 	g := api.CreateGroup(t, Group{Name: "first", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "many.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "many.test", Enable: true}}})
 
 	addr := one(t, "many.test", "A")
 	if !strings.HasPrefix(addr, "10.200.0.") {
@@ -268,7 +268,7 @@ func TestFakeIPWorksForRouterItself(t *testing.T) {
 	SetZone(t, ZoneRecord{Name: "self.test", Type: "A", Value: "192.168.1.1"})
 	StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
 	api.CreateGroup(t, Group{Name: "self", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "domain", Rule: "self.test", Enable: true}}})
+		Rules: &[]Rule{{Type: "domain", Rule: "self.test", Enable: true}}})
 	addr := one(t, "self.test", "A")
 	if !isFake(addr) {
 		t.Fatalf("answer: %s", addr)

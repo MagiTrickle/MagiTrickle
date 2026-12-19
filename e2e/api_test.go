@@ -103,12 +103,12 @@ func TestRuleCRUD(t *testing.T) {
 	g := api.CreateGroup(t, Group{Name: "rules", Interface: wan, Enable: ptr(true)})
 
 	var r Rule
-	api.OK(t, "POST", "/groups/"+g.ID+"/rules", Rule{Name: "n", Type: "domain", Rule: "a.crud.test", Enable: true}, &r)
+	api.OK(t, "POST", "/groups/"+g.ID+"/rules", Rule{Type: "domain", Rule: "a.crud.test", Enable: true}, &r)
 	if r.ID == "" || r.Rule != "a.crud.test" {
 		t.Fatalf("created rule: %+v", r)
 	}
 	var r2 Rule
-	api.OK(t, "POST", "/groups/"+g.ID+"/rules", Rule{Name: "n2", Type: "namespace", Rule: "b.crud.test", Enable: false}, &r2)
+	api.OK(t, "POST", "/groups/"+g.ID+"/rules", Rule{Type: "namespace", Rule: "b.crud.test", Enable: false}, &r2)
 
 	var list struct{ Rules []Rule }
 	api.OK(t, "GET", "/groups/"+g.ID+"/rules", nil, &list)
@@ -132,10 +132,10 @@ func TestRuleCRUD(t *testing.T) {
 	// Replace the whole list, keeping one id.
 	var put struct{ Rules []Rule }
 	api.OK(t, "PUT", "/groups/"+g.ID+"/rules", map[string]any{"rules": []Rule{
-		{ID: r2.ID, Name: "kept", Type: "namespace", Rule: "b.crud.test", Enable: true},
-		{Name: "new", Type: "wildcard", Rule: "*.crud.test", Enable: true},
+		{ID: r2.ID, Type: "namespace", Rule: "b.crud.test", Enable: true},
+		{Type: "wildcard", Rule: "*.crud.test", Enable: true},
 	}}, &put)
-	if len(put.Rules) != 2 || put.Rules[0].ID != r2.ID || put.Rules[0].Name != "kept" {
+	if len(put.Rules) != 2 || put.Rules[0].ID != r2.ID || !put.Rules[0].Enable {
 		t.Errorf("PUT rules = %+v", put.Rules)
 	}
 
@@ -144,7 +144,7 @@ func TestRuleCRUD(t *testing.T) {
 		t.Errorf("deleted rule GET = %d", c)
 	}
 	api.OK(t, "GET", "/groups/"+g.ID+"/rules", nil, &list)
-	if len(list.Rules) != 1 || list.Rules[0].Name != "new" {
+	if len(list.Rules) != 1 || list.Rules[0].Rule != "*.crud.test" {
 		t.Errorf("after delete: %+v", list.Rules)
 	}
 
@@ -162,14 +162,14 @@ func TestRuleCRUD(t *testing.T) {
 func TestPutGroupsReplacesEverything(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	old := api.CreateGroup(t, Group{Name: "old", Interface: wan, Enable: ptr(true),
-		Rules: &[]Rule{{Name: "r", Type: "subnet", Rule: "192.0.2.1", Enable: true}}})
+		Rules: &[]Rule{{Type: "subnet", Rule: "192.0.2.1", Enable: true}}})
 	keep := api.CreateGroup(t, Group{Name: "keep", Interface: wan, Enable: ptr(true)})
 	waitMembers(t, ipsetName(old.ID, false), "192.0.2.1")
 
 	var res struct{ Groups []Group }
 	api.OK(t, "PUT", "/groups", map[string]any{"groups": []Group{
 		{ID: keep.ID, Name: "keep2", Interface: lanIface, Enable: ptr(true),
-			Rules: &[]Rule{{Name: "r", Type: "subnet", Rule: "192.0.2.2", Enable: true}}},
+			Rules: &[]Rule{{Type: "subnet", Rule: "192.0.2.2", Enable: true}}},
 		{Name: "added", Interface: wan, Enable: ptr(true)},
 	}}, &res)
 	if len(res.Groups) != 2 || res.Groups[0].ID != keep.ID || res.Groups[0].Name != "keep2" {

@@ -20,7 +20,6 @@ const (
 
 type Rule struct {
 	ID     intID.ID `yaml:"id"`
-	Name   string   `yaml:"name"`
 	Type   string   `yaml:"type"`
 	Rule   string   `yaml:"rule"`
 	Enable bool     `yaml:"enable"`
@@ -34,7 +33,7 @@ type Rule struct {
 // WithID возвращает новое правило с теми же полями и другим ID. Правило не
 // копируется по значению: в нём лежит состояние компиляции выражения.
 func (d *Rule) WithID(id intID.ID) *Rule {
-	return &Rule{ID: id, Name: d.Name, Type: d.Type, Rule: d.Rule, Enable: d.Enable}
+	return &Rule{ID: id, Type: d.Type, Rule: d.Rule, Enable: d.Enable}
 }
 
 func (d *Rule) IsEnabled() bool {

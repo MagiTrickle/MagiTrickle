@@ -67,7 +67,6 @@ test.describe("Groups Management", () => {
 
     // Fill required fields to make the group valid
     await groupsPage.setGroupName(0, "Valid Group");
-    await groupsPage.setRuleName(0, 0, "Valid Rule");
     await groupsPage.setRulePattern(0, 0, "domain.com");
 
     // Wait for validation to update (debounced check might happen)
@@ -84,6 +83,7 @@ test.describe("Groups Management", () => {
       // Verify body has the group
       expect(body.groups).toHaveLength(1);
       expect(body.groups[0].name).toBe("Valid Group");
+      expect("name" in body.groups[0].rules[0]).toBe(false);
       await route.fulfill({ status: 200, json: {} });
     });
 
@@ -145,7 +145,6 @@ test.describe("Groups Management", () => {
     await groupsPage.createGroup();
 
     await groupsPage.setGroupName(0, "IPv6 Group");
-    await groupsPage.setRuleName(0, 0, "IPv6 Rule");
     await groupsPage.setRulePattern(0, 0, "2001:db8::1");
 
     const patternInput = (await groupsPage.getRule(0, 0)).locator(".pattern input");
@@ -192,72 +191,71 @@ test.describe("Groups Management", () => {
   test("should sort rules", async ({ page }) => {
     await groupsPage.createGroup();
     // 1st rule
-    await groupsPage.setRuleName(0, 0, "Rule B");
+    await groupsPage.setRulePattern(0, 0, "b.example.com");
 
     // 2nd rule
     await groupsPage.addRuleToGroup(0);
-    await groupsPage.setRuleName(0, 0, "Rule A");
+    await groupsPage.setRulePattern(0, 0, "a.example.com");
 
-    // Initial order: Rule A (top), Rule B (bottom) because addRuleToGroup adds to start (unshift).
+    // Initial order: a.example.com (top), b.example.com (bottom) because addRuleToGroup adds to start (unshift).
     const rules = page.locator(".rule");
-    await expect(rules.nth(0).locator(".name input")).toHaveValue("Rule A");
-    await expect(rules.nth(1).locator(".name input")).toHaveValue("Rule B");
+    await expect(rules.nth(0).locator(".pattern input")).toHaveValue("a.example.com");
+    await expect(rules.nth(1).locator(".pattern input")).toHaveValue("b.example.com");
 
-    // Click Sort by Name (header)
-    const nameHeader = page
+    // Click Sort by Pattern (header)
+    const patternHeader = page
       .locator(".group-rules-header-column.clickable")
-      .filter({ hasText: "Name" });
-    await nameHeader.click();
+      .filter({ hasText: "Pattern" });
+    await patternHeader.click();
 
-    // 1st click: Ascending -> Rule A, Rule B.
-    await expect(rules.nth(0).locator(".name input")).toHaveValue("Rule A");
-    await expect(rules.nth(1).locator(".name input")).toHaveValue("Rule B");
+    // 1st click: Ascending -> a.example.com, b.example.com.
+    await expect(rules.nth(0).locator(".pattern input")).toHaveValue("a.example.com");
+    await expect(rules.nth(1).locator(".pattern input")).toHaveValue("b.example.com");
 
-    // 2nd click: Descending -> Rule B, Rule A.
-    await nameHeader.click();
-    await expect(rules.nth(0).locator(".name input")).toHaveValue("Rule B");
-    await expect(rules.nth(1).locator(".name input")).toHaveValue("Rule A");
+    // 2nd click: Descending -> b.example.com, a.example.com.
+    await patternHeader.click();
+    await expect(rules.nth(0).locator(".pattern input")).toHaveValue("b.example.com");
+    await expect(rules.nth(1).locator(".pattern input")).toHaveValue("a.example.com");
   });
 
   test("should keep a newly added rule after cycling sort states", async ({ page }) => {
     await groupsPage.createGroup();
     await groupsPage.setGroupName(0, "Sorted Group");
 
-    await groupsPage.setRuleName(0, 0, "Rule B");
     await groupsPage.setRulePattern(0, 0, "b.example.com");
 
     await groupsPage.addRuleToGroup(0);
-    await groupsPage.setRuleName(0, 0, "Rule A");
     await groupsPage.setRulePattern(0, 0, "a.example.com");
 
-    const nameHeader = page
+    const patternHeader = page
       .locator(".group-rules-header-column.clickable")
-      .filter({ hasText: "Name" });
+      .filter({ hasText: "Pattern" });
 
-    await nameHeader.click();
+    await patternHeader.click();
 
     await groupsPage.addRuleToGroup(0);
-    await groupsPage.setRuleName(0, 0, "Rule C");
     await groupsPage.setRulePattern(0, 0, "c.example.com");
 
     await expect(page.locator(".rule")).toHaveCount(3);
 
-    await nameHeader.click();
-    await nameHeader.click();
+    await patternHeader.click();
+    await patternHeader.click();
 
     await expect(page.locator(".rule")).toHaveCount(3);
-    const ruleNames = await page
-      .locator(".rule .name input")
+    const rulePatterns = await page
+      .locator(".rule .pattern input")
       .evaluateAll((elements) => elements.map((element) => (element as HTMLInputElement).value));
-    expect(ruleNames).toHaveLength(3);
-    expect(ruleNames).toEqual(expect.arrayContaining(["Rule A", "Rule B", "Rule C"]));
+    expect(rulePatterns).toHaveLength(3);
+    expect(rulePatterns).toEqual(
+      expect.arrayContaining(["a.example.com", "b.example.com", "c.example.com"]),
+    );
 
-    let savedRuleNames: string[] = [];
+    let savedRulePatterns: string[] = [];
     await page.route("**/groups?save=true", async (route) => {
       const body = route.request().postDataJSON();
       expect(body.groups).toHaveLength(1);
       expect(body.groups[0].rules).toHaveLength(3);
-      savedRuleNames = body.groups[0].rules.map((rule: { name: string }) => rule.name);
+      savedRulePatterns = body.groups[0].rules.map((rule: { rule: string }) => rule.rule);
       await route.fulfill({ status: 200, json: {} });
     });
 
@@ -265,7 +263,38 @@ test.describe("Groups Management", () => {
     await groupsPage.save();
 
     await expect(page.getByText("Saved")).toBeVisible();
-    expect(savedRuleNames).toEqual(expect.arrayContaining(["Rule A", "Rule B", "Rule C"]));
+    expect(savedRulePatterns).toEqual(
+      expect.arrayContaining(["a.example.com", "b.example.com", "c.example.com"]),
+    );
+  });
+
+  test("should render rule columns in number - pattern - type - enabled order without rule name", async ({
+    page,
+  }) => {
+    await groupsPage.createGroup();
+    await groupsPage.addRuleToGroup(0);
+
+    const headerCols = page.locator(".group-rules-header-column");
+    await expect(headerCols).toHaveText(["#2", "Pattern", "Type", "Enabled"]);
+    await expect(page.locator(".rule .name")).toHaveCount(0);
+
+    const firstRow = page.locator(".rule").first();
+    await expect(firstRow.locator(".rule-number")).toHaveText("1");
+    await expect(firstRow.locator(".pattern input")).toBeFocused();
+
+    const [gripBox, numberBox, indexBox, patternBox, typeBox, actionsBox] = await Promise.all([
+      firstRow.locator(".grip").boundingBox(),
+      firstRow.locator(".rule-number").boundingBox(),
+      firstRow.locator(".rule-index").boundingBox(),
+      firstRow.locator(".pattern").boundingBox(),
+      firstRow.locator(".type").boundingBox(),
+      firstRow.locator(".actions").boundingBox(),
+    ]);
+    expect(gripBox!.x).toBeLessThan(numberBox!.x);
+    expect(gripBox!.x + gripBox!.width).toBeLessThanOrEqual(numberBox!.x + 2);
+    expect(indexBox!.x + indexBox!.width).toBeLessThanOrEqual(patternBox!.x);
+    expect(patternBox!.x + patternBox!.width).toBeLessThanOrEqual(typeBox!.x);
+    expect(typeBox!.x + typeBox!.width).toBeLessThanOrEqual(actionsBox!.x);
   });
 
   test("should toggle group enabled state", async () => {
@@ -312,21 +341,18 @@ test.describe("Groups Management", () => {
               rules: [
                 {
                   id: "11111111",
-                  name: "First",
                   rule: "example.com",
                   type: "namespace",
                   enable: true,
                 },
                 {
                   id: "22222222",
-                  name: "Empty",
                   rule: "   ",
                   type: "namespace",
                   enable: true,
                 },
                 {
                   id: "33333333",
-                  name: "Second",
                   rule: "192.168.1.1",
                   type: "subnet",
                   enable: true,
@@ -372,14 +398,12 @@ test.describe("Groups Management", () => {
               rules: [
                 {
                   id: "11111111",
-                  name: "Empty first",
                   rule: "",
                   type: "namespace",
                   enable: true,
                 },
                 {
                   id: "22222222",
-                  name: "Empty second",
                   rule: "   ",
                   type: "namespace",
                   enable: true,
@@ -410,7 +434,6 @@ test.describe("Groups Management", () => {
     const rules = Array.from({ length: 60 }, (_, i) => ({
       id: (10000000 + i).toString(), // 8 digit decimal string is mostly valid? Hex is safer.
       // 10000000 is 8 chars.
-      name: `Rule ${i}`,
       rule: `rule${i}`,
       type: "namespace",
       enable: true,
