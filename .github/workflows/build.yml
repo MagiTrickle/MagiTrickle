@@ -9,11 +9,7 @@ on:
       - '**.md'
       - '.github/**'
       - '!.github/workflows/build.yml'
-  pull_request:
-    paths-ignore:
-      - '**.md'
-      - '.github/**'
-      - '!.github/workflows/build.yml'
+  workflow_dispatch:
   release:
     types: [published]
 
@@ -21,23 +17,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'release' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
-  approve:
-    name: Approve PR build
-    if: ${{ github.event_name == 'pull_request' }}
-    environment: pr-build
-    runs-on: ubuntu-latest
-    steps:
-      - name: PR build approved
-        run: echo "PR build approved"
-
   prepare:
     name: Prepare build matrix
-    needs: approve
-    if: ${{ always() && !cancelled() && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}
     runs-on: ubuntu-latest
     outputs:
       configs: ${{ steps.collect.outputs.configs }}
