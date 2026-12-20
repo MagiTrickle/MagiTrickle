@@ -42,7 +42,7 @@ jobs:
       - name: Finding suspicious constructs
         working-directory: ./src/backend
         run: |
-          GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" GOMIPS="${{ matrix.gomips }}" GOARM="${{ matrix.goarm }}" go vet ./...
+          GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" GOMIPS="${{ matrix.gomips }}" go vet ./...
 
   test_backend:
     name: Backend testing
@@ -68,39 +68,27 @@ jobs:
   test_frontend:
     name: Frontend testing
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: src/frontend
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          fetch-tags: true
+          submodules: true
 
-      - name: Set up Node.JS
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
+      - uses: ./src/frontend
+      - run: bun run check
+      - run: bun run test:unit
+      - run: bun x --bun --no-install playwright install --with-deps --only-shell chromium
 
-      - name: Set up Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Install frontend dependencies
-        working-directory: ./src/frontend
-        run: npm install
-
-      - name: Frontend typecheck
-        working-directory: ./src/frontend
-        run: npm run check
-
-      - name: Install Playwright browsers
-        working-directory: ./src/frontend
-        run: npx playwright install --with-deps
-
-      - name: Frontend unit tests
-        working-directory: ./src/frontend
-        run: npm run test:unit
-
-      - name: Frontend e2e tests
-        working-directory: ./src/frontend
-        run: npm run test:e2e
+      - name: Test the packaged WebUI
+        working-directory: .
+        run: |
+          make build_frontend
+          make --no-print-directory _return_export_dynamic_env > .build/package.env
+          . .build/package.env
+          export PW_PREVIEW_DIR="$PWD/.build/frontend" PW_PACKAGE_VERSION="$PKG_VERSION_DISPLAY"
+          cd src/frontend
+          bun run test:e2e:mt --workers=2

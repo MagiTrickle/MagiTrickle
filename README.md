@@ -162,6 +162,12 @@ app:
 - после остановки или перезапуска сервиса полученные ранее подменные адреса перестают работать, пока клиент не запросит домен заново (TTL ограничен одной минутой);
 - в режиме перехвата `nfqueue` ответы DNS по TCP изменить нельзя, в них остаются настоящие адреса.
 
+## Сборка веб-интерфейса
+
+`src/frontend` — сабмодуль [MagiTrickle/webui](https://github.com/MagiTrickle/webui).
+Команда `make build_frontend` инициализирует его и собирает вариант `magitrickle` в `.build/frontend`. Нужны Git и Bun.
+После смены ветки выполните `git submodule update --init -- src/frontend`.
+
 ## Поддержка
 
 * [Официальный сайт](https://magitrickle.dev)

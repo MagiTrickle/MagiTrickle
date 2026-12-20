@@ -35,15 +35,21 @@ jobs:
         run: echo "PR build approved"
 
   prepare:
-    name: Prepare build matrix
+    name: Prepare build matrix and WebUI
     needs: approve
     if: ${{ always() && !cancelled() && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       configs: ${{ steps.collect.outputs.configs }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: true
 
       - name: Build config matrix
         id: collect
@@ -68,6 +74,29 @@ jobs:
           print(f"configs={json.dumps(matrix, separators=(',', ':'))}")
           PY
 
+      - uses: ./src/frontend
+        with:
+          target: magitrickle
+          reuse: true
+
+      - name: Set package version
+        run: |
+          mkdir -p .build
+          make --no-print-directory _return_export_dynamic_env > .build/package.env
+          set -a
+          . .build/package.env
+          mv src/frontend/dist/magitrickle .build/frontend
+          sh src/frontend/tools/set-version.sh .build/frontend
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: webui-magitrickle
+          path: |
+            .build/package.env
+            .build/frontend/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Build packages (${{ matrix.name }})
     needs: prepare
@@ -82,13 +111,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
-      - name: Set up Node.JS
-        uses: actions/setup-node@v7
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 22
+          name: webui-magitrickle
+          path: .build
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -112,9 +139,12 @@ jobs:
 
       - name: Build and package
         env:
+          PREBUILT_WEBUI: .build/frontend
           BUILD_KEY_APK_SEC_CONTENT: ${{ secrets.BUILD_KEY_APK_SEC }}
         run: |
-          eval export $(make _return_export_dynamic_env);
+          set -a
+          . .build/package.env
+          set +a
           cp "${{ matrix.config }}" .config
           if [ -n "$BUILD_KEY_APK_SEC_CONTENT" ]; then
             KEY_FILE=$(mktemp)
