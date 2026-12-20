@@ -2,8 +2,6 @@
   <img src="https://raw.githubusercontent.com/MagiTrickle/MagiTrickle/develop/img/logo256.png" alt="MagiTrickle logo"/>
 </p>
 
-# MagiTrickle
-
 MagiTrickle (произносится *Мэджитрикл*) позволяет настроить на роутере маршруты для отдельных доменов и IP-подсетей. Например, можно открывать одни сайты через VPN, а другие — напрямую.
 
 <p align="center">
