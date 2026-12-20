@@ -298,6 +298,8 @@ ifeq ($(PLATFORM),openwrt)
 endif
 
 	tar -C "$(IPK_CONTROL_DIR)" -czvf "$(IPK_DIR)/control.tar.gz" --owner=0 --group=0 .
+	# opkg applies directory modes to existing system paths such as /etc.
+	find "$(ROOT_DIR)" -name "$(PKG_NAME)" -prune -o -type d -exec chmod 755 {} +
 	tar -C "$(ROOT_DIR)" -czvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 .
 	tar -C "$(IPK_DIR)" -czvf "$(BUILDS_DIR)/$(PKG_NAME)_$(PKG_VERSION)-$(PKG_REVISION)_$(UNIQUE_NAME).ipk" --owner=0 --group=0 ./debian-binary ./control.tar.gz ./data.tar.gz
 
@@ -316,6 +318,7 @@ package_apk: prepare_files $(BUILD_KEY_APK_SEC)
 		done; \
 	fi
 	(cd $(ROOT_APK_DIR) && find . -type f,l -printf "/%P\n") > $(ROOT_APK_DIR)/lib/apk/packages/$(PKG_NAME).list
+	find "$(ROOT_APK_DIR)" -name "$(PKG_NAME)" -prune -o -type d -exec chmod 755 {} +
 
 	$(ROOT_WRAP) apk mkpkg \
 		-I "name:$(PKG_NAME)" \
