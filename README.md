@@ -2,10 +2,7 @@
   <img src="https://raw.githubusercontent.com/MagiTrickle/MagiTrickle/develop/img/logo256.png" alt="MagiTrickle logo"/>
 </p>
 
-MagiTrickle
-=======
-
-## Назначение
+# MagiTrickle
 
 MagiTrickle (произносится *Мэджитрикл*) позволяет настроить на роутере маршруты для отдельных доменов и IP-подсетей. Например, можно открывать одни сайты через VPN, а другие — напрямую.
 
@@ -23,53 +20,19 @@ MagiTrickle (произносится *Мэджитрикл*) позволяет
 wget -qO- http://bin.magitrickle.dev/packages/add_repo.sh | sh
 ```
 
-### Entware
-
-**Установка**
+### Entware и OpenWrt до 24.10 включительно (opkg)
 
 ```shell
 opkg update && opkg install magitrickle
-/opt/etc/init.d/S99magitrickle start
-```
-
-**Обновление**
-
-```shell
-opkg update && opkg install magitrickle
-/opt/etc/init.d/S99magitrickle restart
 ```
 
 ### OpenWrt 25.12 и новее (apk)
 
-**Установка**
-
 ```shell
-apk update && apk add magitrickle
-service magitrickle start
+apk update && apk add --upgrade magitrickle
 ```
 
-**Обновление**
-
-```shell
-apk update && apk add magitrickle
-service magitrickle restart
-```
-
-### OpenWrt 24.10 и более ранние версии (opkg)
-
-**Установка**
-
-```shell
-opkg update && opkg install magitrickle
-service magitrickle start
-```
-
-**Обновление**
-
-```shell
-opkg update && opkg install magitrickle
-service magitrickle restart
-```
+По умолчанию сервис запускается после установки и перезапускается при обновлении.
 
 ## Типы правил
 
