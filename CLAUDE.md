@@ -123,25 +123,21 @@ Defined in `models/rule.go`: `domain` (exact), `namespace` (domain + subdomains)
 
 ## Frontend
 
-**Location**: `src/frontend/`  
-**Stack**: Svelte 5, TypeScript, Vite, Prettier
+The `src/frontend` submodule pins MagiTrickle/webui. Use the `magitrickle` target for the Go backend.
 
 ```sh
+git submodule update --init -- src/frontend
 cd src/frontend
-npm install
-npm run dev:frontend    # Vite dev server (needs separate backend or mock)
-npm run dev:backend     # Deno mock backend (API mock for local UI dev)
-npm run build           # production build → dist/
-npm run check           # svelte-check + tsc type check
-npm run format          # Prettier format
-npm run format:check    # Prettier check (CI)
-npm run test:e2e        # Playwright end-to-end tests
-npm run test:unit       # Deno unit tests
+bun install --frozen-lockfile
+bun run dev:mt          # Vite with the mock API
+bun run check
+bun run format:check
+bun run test:unit
+bun x --bun --no-install playwright install chromium
+bun run test:e2e:mt
 ```
 
-For local development, run both `dev:backend` (Deno mock at `dev/backend-mock.ts`) and `dev:frontend` in separate terminals.
-
-Built frontend is placed into the package at `usr/share/magitrickle/skins/default/` and served by the HTTP server. The active skin is set by `HTTPWeb.Skin` config (default: `"default"`).
+From the repository root, `make build_frontend` writes the versioned skin to `.build/frontend`. Packages install it under `usr/share/magitrickle/skins/default/` in the platform prefix.
 
 ## Configuration
 
