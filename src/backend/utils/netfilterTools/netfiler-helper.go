@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"magitrickle/utils/iptables"
+
+	"github.com/rs/zerolog/log"
 )
 
 // Metrics of the routes in the routing table of every IPSetToLink. The device route wins while the interface is up;
@@ -30,13 +32,6 @@ type Helper struct {
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
-	if len(chainPrefix) < minPrefixLen {
-		return nil, fmt.Errorf("chain prefix %q is too short: at least %d characters required", chainPrefix, minPrefixLen)
-	}
-	if len(ipsetPrefix) < minPrefixLen {
-		return nil, fmt.Errorf("ipset prefix %q is too short: at least %d characters required", ipsetPrefix, minPrefixLen)
-	}
-
 	var ipt4, ipt6 *iptables.IPTables
 
 	if !disableIPv4 {
@@ -45,6 +40,28 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 
 	if !disableIPv6 {
 		ipt6 = iptables.NewIPTables(iptables.NewRealIP6Tables())
+	}
+
+	return newHelper(chainPrefix, ipsetPrefix, ipt4, ipt6, startIdx)
+}
+
+func newHelper(chainPrefix, ipsetPrefix string, ipt4, ipt6 *iptables.IPTables, startIdx uint32) (*Helper, error) {
+	if len(chainPrefix) < minPrefixLen {
+		return nil, fmt.Errorf("chain prefix %q is too short: at least %d characters required", chainPrefix, minPrefixLen)
+	}
+	if len(ipsetPrefix) < minPrefixLen {
+		return nil, fmt.Errorf("ipset prefix %q is too short: at least %d characters required", ipsetPrefix, minPrefixLen)
+	}
+
+	// Older kernels (e.g. Linux 3.4) or routers without ip6tables/ip6table_nat cannot run IPv6 rules.
+	if ipt6 != nil {
+		if err := ipt6.Probe("filter", "mangle", "nat"); err != nil {
+			if ipt4 == nil {
+				return nil, fmt.Errorf("ipv6 iptables unavailable and ipv4 is disabled: %w", err)
+			}
+			log.Warn().Err(err).Msg("IPv6 iptables unavailable, continuing without IPv6")
+			ipt6 = nil
+		}
 	}
 
 	return &Helper{

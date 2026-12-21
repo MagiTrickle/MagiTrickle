@@ -737,3 +737,73 @@ func TestCommitRetriesTransientFailure(t *testing.T) {
 		}
 	}
 }
+
+type probeStubExecutable struct {
+	saveErr    error
+	restoreErr error
+	lockFails  int
+	restores   int
+	lastInput  string
+}
+
+func (p *probeStubExecutable) Proto() Protocol { return ProtocolIPv6 }
+
+func (p *probeStubExecutable) Save() ([]byte, error) {
+	return nil, p.saveErr
+}
+
+func (p *probeStubExecutable) Restore(data []byte) error {
+	p.restores++
+	p.lastInput = string(data)
+	if p.restores <= p.lockFails {
+		return errors.New("Another app is currently holding the xtables lock")
+	}
+	return p.restoreErr
+}
+
+func TestProbe(t *testing.T) {
+	old := commitRetryDelay
+	commitRetryDelay = time.Millisecond
+	defer func() { commitRetryDelay = old }()
+
+	t.Run("succeeds and checks requested tables", func(t *testing.T) {
+		stub := &probeStubExecutable{}
+		if err := NewIPTables(stub).Probe("filter", "mangle", "nat"); err != nil {
+			t.Fatalf("Probe() = %v, want nil", err)
+		}
+		want := "*filter\nCOMMIT\n*mangle\nCOMMIT\n*nat\nCOMMIT\n"
+		if stub.lastInput != want {
+			t.Fatalf("restore input = %q, want %q", stub.lastInput, want)
+		}
+	})
+
+	t.Run("fails immediately on missing table without retry", func(t *testing.T) {
+		stub := &probeStubExecutable{restoreErr: errors.New("unable to initialize table 'nat'")}
+		if err := NewIPTables(stub).Probe("filter", "mangle", "nat"); err == nil {
+			t.Fatal("Probe() = nil, want error")
+		}
+		if stub.restores != 1 {
+			t.Fatalf("restores = %d, want 1", stub.restores)
+		}
+	})
+
+	t.Run("fails when save fails", func(t *testing.T) {
+		stub := &probeStubExecutable{saveErr: errors.New("executable file not found")}
+		if err := NewIPTables(stub).Probe("filter", "mangle", "nat"); err == nil {
+			t.Fatal("Probe() = nil, want error")
+		}
+		if stub.restores != 0 {
+			t.Fatalf("restores = %d, want 0", stub.restores)
+		}
+	})
+
+	t.Run("retries transient xtables lock", func(t *testing.T) {
+		stub := &probeStubExecutable{lockFails: commitAttempts - 1}
+		if err := NewIPTables(stub).Probe("filter", "mangle", "nat"); err != nil {
+			t.Fatalf("Probe() = %v, want nil after lock retries", err)
+		}
+		if stub.restores != commitAttempts {
+			t.Fatalf("restores = %d, want %d", stub.restores, commitAttempts)
+		}
+	})
+}
