@@ -15,7 +15,8 @@ import (
 // that route are touched: the indexes are not contiguous, and a rule that merely looks similar may belong to
 // other software.
 func (nh *Helper) CleanIPRules() error {
-	nlh := nh.nl()
+	nlh, release := nh.nl()
+	defer release()
 	rules, err := nlh.RuleList(nl.FAMILY_ALL)
 	if err != nil {
 		return fmt.Errorf("error while getting rules: %w", err)

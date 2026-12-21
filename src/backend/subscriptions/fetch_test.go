@@ -1,10 +1,14 @@
 package subscriptions
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFetchListFollowsRedirects(t *testing.T) {
@@ -90,5 +94,101 @@ func TestFetchListRejectsUnknownInterface(t *testing.T) {
 	_, err := FetchList("http://127.0.0.1:1/list", "mt-no-such0")
 	if err == nil || !strings.Contains(err.Error(), "mt-no-such0") {
 		t.Fatalf("FetchList error = %v, want an error naming the interface", err)
+	}
+}
+
+func TestFetchStreamSizeLimitBoundary(t *testing.T) {
+	const limit = 64
+	payload := strings.Repeat("a", limit)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/exact":
+			_, _ = io.WriteString(w, payload)
+		case "/over":
+			_, _ = io.WriteString(w, payload+"x")
+		}
+	}))
+	defer server.Close()
+
+	var got string
+	if err := fetchStream(context.Background(), server.URL+"/exact", "", limit, func(r io.Reader) error {
+		b, err := io.ReadAll(r)
+		got = string(b)
+		return err
+	}); err != nil || got != payload {
+		t.Fatalf("exact limit: err=%v len=%d, want nil and %d", err, len(got), limit)
+	}
+
+	err := fetchStream(context.Background(), server.URL+"/over", "", limit, func(r io.Reader) error {
+		_, err := io.ReadAll(r)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("over limit: err=%v, want size limit error", err)
+	}
+}
+
+func TestFetchAndRefreshRespectsContextCancel(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+	}))
+	defer func() {
+		close(release)
+		server.Close()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := FetchAndRefresh(ctx, server.URL, "", nil)
+		errCh <- err
+	}()
+
+	<-started
+	cancel()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("FetchAndRefresh did not abort promptly on context cancellation")
+	}
+}
+
+func TestFetchListRejectsUnsupportedRedirectScheme(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "ftp://example.com/list.txt")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	_, err := FetchList(server.URL, "")
+	if err == nil || !strings.Contains(err.Error(), "unsupported redirect url") {
+		t.Fatalf("err = %v, want unsupported redirect url", err)
+	}
+}
+
+func TestFetchListReportsTruncatedBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "example.com\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer server.Close()
+
+	if _, err := FetchList(server.URL, ""); err == nil {
+		t.Fatal("truncated body succeeded, want error")
 	}
 }

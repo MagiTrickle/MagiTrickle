@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -24,7 +25,7 @@ const (
 // этом разрешается как обычно, через системный DNS.
 func FetchList(rawURL, iface string) (string, error) {
 	var data []byte
-	err := fetchStream(rawURL, iface, func(r io.Reader) error {
+	err := fetchStream(context.Background(), rawURL, iface, maxFetchBytes, func(r io.Reader) error {
 		var readErr error
 		data, readErr = io.ReadAll(r)
 		return readErr
@@ -36,8 +37,8 @@ func FetchList(rawURL, iface string) (string, error) {
 }
 
 // FetchAndRefresh скачивает список по URL и потоково обновляет правила подписки.
-func FetchAndRefresh(rawURL, iface string, existing []*models.SubscriptionRule) (refreshed []*models.SubscriptionRule, changed bool, err error) {
-	err = fetchStream(rawURL, iface, func(r io.Reader) error {
+func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule) (refreshed []*models.SubscriptionRule, changed bool, err error) {
+	err = fetchStream(ctx, rawURL, iface, maxFetchBytes, func(r io.Reader) error {
 		var parseErr error
 		refreshed, changed, parseErr = parseAndRefresh(r, existing)
 		return parseErr
@@ -45,7 +46,7 @@ func FetchAndRefresh(rawURL, iface string, existing []*models.SubscriptionRule) 
 	return refreshed, changed, err
 }
 
-func fetchStream(rawURL, iface string, consume func(io.Reader) error) error {
+func fetchStream(ctx context.Context, rawURL, iface string, maxBytes int64, consume func(io.Reader) error) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return fmt.Errorf("invalid url")
@@ -70,7 +71,11 @@ func fetchStream(rawURL, iface string, consume func(io.Reader) error) error {
 	visited := map[string]struct{}{parsed.String(): {}}
 
 	for redirects := 0; ; redirects++ {
-		resp, err := client.Get(parsed.String())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return err
 		}
@@ -103,12 +108,12 @@ func fetchStream(rawURL, iface string, consume func(io.Reader) error) error {
 			return fmt.Errorf("bad response status: %d", resp.StatusCode)
 		}
 
-		limited := &io.LimitedReader{R: resp.Body, N: maxFetchBytes + 1}
+		limited := &io.LimitedReader{R: resp.Body, N: maxBytes + 1}
 		if err := consume(limited); err != nil {
 			return err
 		}
 		if limited.N == 0 {
-			return fmt.Errorf("subscription list exceeds %d bytes", maxFetchBytes)
+			return fmt.Errorf("subscription list exceeds %d bytes", maxBytes)
 		}
 		return nil
 	}

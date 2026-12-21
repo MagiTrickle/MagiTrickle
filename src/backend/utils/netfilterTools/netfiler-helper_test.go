@@ -3,6 +3,7 @@ package netfilterTools
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"magitrickle/utils/iptables"
 )
@@ -108,4 +109,28 @@ func TestNewHelperIPv6Fallback(t *testing.T) {
 			t.Error("IPTables6 = nil, want non-nil")
 		}
 	})
+}
+
+func TestHelperCloseWaitsForNetlinkUsers(t *testing.T) {
+	nh := &Helper{}
+	nh.initNetlink()
+	_, release := nh.nl()
+	closed := make(chan struct{})
+	go func() {
+		nh.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while the netlink handle was in use")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	<-closed
+
+	h, release := nh.nl()
+	defer release()
+	if h != defaultNetlinkHandle {
+		t.Error("nl() after Close must fall back to per-call sockets")
+	}
 }

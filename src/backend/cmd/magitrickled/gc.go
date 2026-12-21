@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	mib                 = 1024 * 1024
-	lowRAMThreshold     = 256 * mib
-	lowRAMGCPercent     = 50
-	minAutoMemoryLimit  = 24 * mib
+	mib                = 1024 * 1024
+	lowRAMThreshold    = 256 * mib
+	lowRAMGCPercent    = 50
+	minAutoMemoryLimit = 16 * mib
 )
 
 // gcPolicy picks low-RAM GC defaults for routers with <= 256 MiB RAM, leaving

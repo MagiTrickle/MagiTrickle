@@ -10,7 +10,8 @@ func TestGCPolicy(t *testing.T) {
 		wantLimit int64
 	}{
 		{name: "zero", totalRAM: 0, wantGC: 0, wantLimit: 0},
-		{name: "64MiB", totalRAM: 64 * mib, wantGC: 50, wantLimit: 24 * mib},
+		{name: "32MiB", totalRAM: 32 * mib, wantGC: 50, wantLimit: 16 * mib},
+		{name: "64MiB", totalRAM: 64 * mib, wantGC: 50, wantLimit: (64 * mib) / 3},
 		{name: "128MiB", totalRAM: 128 * mib, wantGC: 50, wantLimit: (128 * mib) / 3},
 		{name: "256MiB", totalRAM: 256 * mib, wantGC: 50, wantLimit: (256 * mib) / 3},
 		{name: "512MiB", totalRAM: 512 * mib, wantGC: 0, wantLimit: 0},

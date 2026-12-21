@@ -154,6 +154,8 @@ func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
 }
 
 func (r *IPSetToLink) insertIPRule() error {
+	nlh, release := r.nh.nl()
+	defer release()
 	for _, ipt := range r.nh.Enabled() {
 		family := nl.FAMILY_V4
 		if ipt.Proto() == iptables.ProtocolIPv6 {
@@ -178,8 +180,8 @@ func (r *IPSetToLink) insertIPRule() error {
 		}
 
 		for _, rule := range rules {
-			_ = r.nh.nl().RuleDel(rule)
-			if err := r.nh.nl().RuleAdd(rule); err != nil {
+			_ = nlh.RuleDel(rule)
+			if err := nlh.RuleAdd(rule); err != nil {
 				return fmt.Errorf("error while mapping marked packages to table: %w", err)
 			}
 			r.ipRules = append(r.ipRules, rule)
@@ -189,9 +191,11 @@ func (r *IPSetToLink) insertIPRule() error {
 }
 
 func (r *IPSetToLink) deleteIPRule() error {
+	nlh, release := r.nh.nl()
+	defer release()
 	var errs []error
 	for _, rule := range r.ipRules {
-		if err := r.nh.nl().RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
+		if err := nlh.RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
 			errs = append(errs, fmt.Errorf("error while deleting rule: %w", err))
 		}
 	}
@@ -201,7 +205,8 @@ func (r *IPSetToLink) deleteIPRule() error {
 
 // insertIPRoute ставит недостающие маршруты. logLevel — уровень сообщений о неготовом интерфейсе.
 func (r *IPSetToLink) insertIPRoute(logLevel zerolog.Level) error {
-	nlh := r.nh.nl()
+	nlh, release := r.nh.nl()
+	defer release()
 	if r.nh.IPTables4 != nil {
 		route := &netlink.Route{
 			Priority: blackholeRouteMetric,
@@ -249,11 +254,11 @@ func (r *IPSetToLink) insertIPRoute(logLevel zerolog.Level) error {
 
 	var errs []error
 	if r.nh.IPTables4 != nil {
-		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1], logLevel)
+		r.ip4Route[1], err = r.updateIfaceRoute(nlh, iface, nl.FAMILY_V4, r.ip4Route[1], logLevel)
 		errs = append(errs, err)
 	}
 	if r.nh.IPTables6 != nil {
-		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1], logLevel)
+		r.ip6Route[1], err = r.updateIfaceRoute(nlh, iface, nl.FAMILY_V6, r.ip6Route[1], logLevel)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -261,7 +266,7 @@ func (r *IPSetToLink) insertIPRoute(logLevel zerolog.Level) error {
 
 // updateIfaceRoute приводит маршрут через интерфейс к его текущему состоянию. current — маршрут, поставленный в прошлый
 // раз; ядро могло его уже удалить (например, когда интерфейс опускался), поэтому он добавляется заново в любом случае.
-func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *netlink.Route, logLevel zerolog.Level) (*netlink.Route, error) {
+func (r *IPSetToLink) updateIfaceRoute(nlh *netlink.Handle, iface netlink.Link, family int, current *netlink.Route, logLevel zerolog.Level) (*netlink.Route, error) {
 	ipLen := net.IPv4len
 	if family == nl.FAMILY_V6 {
 		ipLen = net.IPv6len
@@ -276,7 +281,7 @@ func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *
 	}
 
 	if iface.Attrs().Flags&net.FlagPointToPoint == 0 {
-		gateway, err := r.getGwFromIface(iface, family)
+		gateway, err := r.getGwFromIface(nlh, iface, family)
 		if err != nil {
 			log.WithLevel(logLevel).Str("iface", r.ifaceName).Err(err).Int("family", family).Msg("gateway not found")
 		} else {
@@ -284,7 +289,6 @@ func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *
 		}
 	}
 
-	nlh := r.nh.nl()
 	deleted := false
 	if current != nil && (current.LinkIndex != route.LinkIndex || route.Gw != nil && !route.Gw.Equal(current.Gw)) {
 		// ENODEV: интерфейс пересоздан, и маршрут удалён вместе с прежним.
@@ -313,8 +317,8 @@ func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *
 	return route, nil
 }
 
-func (r *IPSetToLink) getGwFromIface(iface netlink.Link, family int) (net.IP, error) {
-	routes, err := r.nh.nl().RouteListFiltered(family, &netlink.Route{
+func (r *IPSetToLink) getGwFromIface(nlh *netlink.Handle, iface netlink.Link, family int) (net.IP, error) {
+	routes, err := nlh.RouteListFiltered(family, &netlink.Route{
 		LinkIndex: iface.Attrs().Index,
 	}, netlink.RT_FILTER_OIF)
 	if err != nil {
@@ -330,7 +334,8 @@ func (r *IPSetToLink) getGwFromIface(iface netlink.Link, family int) (net.IP, er
 
 func (r *IPSetToLink) deleteIPRoute() error {
 	errs := make([]error, 0)
-	nlh := r.nh.nl()
+	nlh, release := r.nh.nl()
+	defer release()
 
 	for i := 1; i >= 0; i-- {
 		if r.ip4Route[i] == nil {
@@ -361,7 +366,8 @@ func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
 	// Find unused mark and table
 	markMap := make(map[uint32]struct{})
 	tableMap := map[int]struct{}{0: {}, 253: {}, 254: {}, 255: {}}
-	nlh := r.nh.nl()
+	nlh, release := r.nh.nl()
+	defer release()
 
 	rules, err := nlh.RuleList(nl.FAMILY_ALL)
 	if err != nil {
@@ -495,7 +501,9 @@ func (r *IPSetToLink) AddrChangeHook(event netlink.AddrUpdate) error {
 		return nil
 	}
 
-	iface, err := r.nh.nl().LinkByName(r.ifaceName)
+	nlh, release := r.nh.nl()
+	defer release()
+	iface, err := nlh.LinkByName(r.ifaceName)
 	if err != nil {
 		return fmt.Errorf("error while getting interface: %w", err)
 	}
@@ -505,11 +513,11 @@ func (r *IPSetToLink) AddrChangeHook(event netlink.AddrUpdate) error {
 
 	var errs []error
 	if r.nh.IPTables4 != nil {
-		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1], zerolog.WarnLevel)
+		r.ip4Route[1], err = r.updateIfaceRoute(nlh, iface, nl.FAMILY_V4, r.ip4Route[1], zerolog.WarnLevel)
 		errs = append(errs, err)
 	}
 	if r.nh.IPTables6 != nil {
-		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1], zerolog.WarnLevel)
+		r.ip6Route[1], err = r.updateIfaceRoute(nlh, iface, nl.FAMILY_V6, r.ip6Route[1], zerolog.WarnLevel)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

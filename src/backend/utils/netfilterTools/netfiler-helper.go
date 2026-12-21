@@ -2,6 +2,7 @@ package netfilterTools
 
 import (
 	"fmt"
+	"sync"
 
 	"magitrickle/utils/iptables"
 
@@ -35,6 +36,7 @@ type Helper struct {
 	// FakeIP — адрес назначения меняется DNAT'ом уже после выбора маршрута (см. FakeNAT). Задаётся до создания маршрутов.
 	FakeIP bool
 
+	nlMu      sync.RWMutex
 	nlHandle  *netlink.Handle
 	ipsetSock *nl.SocketHandle
 }
@@ -79,6 +81,8 @@ func (nh *Helper) Close() {
 	if nh == nil {
 		return
 	}
+	nh.nlMu.Lock()
+	defer nh.nlMu.Unlock()
 	if nh.nlHandle != nil {
 		nh.nlHandle.Close()
 		nh.nlHandle = nil
@@ -89,11 +93,26 @@ func (nh *Helper) Close() {
 	}
 }
 
-func (nh *Helper) nl() *netlink.Handle {
-	if nh != nil && nh.nlHandle != nil {
-		return nh.nlHandle
+// nl returns the netlink handle and a release func; Close waits until release is called. Do not call nl or batchSock
+// again before release: a nested RLock deadlocks once Close is waiting for the lock.
+func (nh *Helper) nl() (*netlink.Handle, func()) {
+	if nh == nil {
+		return defaultNetlinkHandle, func() {}
 	}
-	return defaultNetlinkHandle
+	nh.nlMu.RLock()
+	if nh.nlHandle != nil {
+		return nh.nlHandle, nh.nlMu.RUnlock
+	}
+	return defaultNetlinkHandle, nh.nlMu.RUnlock
+}
+
+// batchSock is like nl for the ipset batch socket; nil means a per-call socket.
+func (nh *Helper) batchSock() (*nl.SocketHandle, func()) {
+	if nh == nil {
+		return nil, func() {}
+	}
+	nh.nlMu.RLock()
+	return nh.ipsetSock, nh.nlMu.RUnlock
 }
 
 func newHelper(chainPrefix, ipsetPrefix string, ipt4, ipt6 *iptables.IPTables, startIdx uint32) (*Helper, error) {
