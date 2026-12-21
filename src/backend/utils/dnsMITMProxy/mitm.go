@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -363,7 +364,10 @@ func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 	}
 }
 
-func (p *DNSMITMProxy) handleUDPConnection(ctx context.Context, pconn4 *ipv4.PacketConn, pconn6 *ipv6.PacketConn, requestedAddr net.IP, clientAddr *net.UDPAddr, req []byte, isIPv4 bool, ifIndex int) {
+type udpReader func(buf []byte) (n int, dst net.IP, ifIndex int, clientAddr net.Addr, err error)
+type udpWriter func(resp []byte, dst net.IP, ifIndex int, clientAddr *net.UDPAddr) error
+
+func (p *DNSMITMProxy) handleUDPConnection(ctx context.Context, write udpWriter, requestedAddr net.IP, clientAddr *net.UDPAddr, req []byte, ifIndex int) {
 	// Create context with timeout for this request
 	reqCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
@@ -383,96 +387,157 @@ func (p *DNSMITMProxy) handleUDPConnection(ctx context.Context, pconn4 *ipv4.Pac
 		return
 	}
 
-	if isIPv4 {
-		outCM := &ipv4.ControlMessage{
-			Src:     requestedAddr,
-			IfIndex: ifIndex,
-		}
-		_, err = pconn4.WriteTo(resp, outCM, clientAddr)
-	} else {
-		outCM := &ipv6.ControlMessage{
-			Src:     requestedAddr,
-			IfIndex: ifIndex,
-		}
-		_, err = pconn6.WriteTo(resp, outCM, clientAddr)
-	}
-	if err != nil {
+	if err := write(resp, requestedAddr, ifIndex, clientAddr); err != nil {
 		log.Error().Err(err).Msg("failed to send response")
 		return
 	}
 }
 
 func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
-	conn, err := net.ListenUDP("udp", addr)
-	if err != nil {
-		return fmt.Errorf("failed to listen udp port: %v", err)
+	var ip net.IP
+	var port int
+	if addr != nil {
+		ip = addr.IP
+		port = addr.Port
 	}
+
+	// Explicit IPv4 (including 0.0.0.0): use udp4 so Go does not open a dual-stack AF_INET6 socket.
+	if ip != nil && ip.To4() != nil {
+		conn, read, write, err := listenUDP4(addr)
+		if err != nil {
+			return err
+		}
+		p.serveUDP(ctx, conn, read, write)
+		return nil
+	}
+
+	// Explicit non-wildcard IPv6 (e.g. ::1, fd00::1).
+	if ip != nil && !ip.IsUnspecified() {
+		conn, read, write, err := listenUDP6(addr)
+		if err != nil {
+			return err
+		}
+		p.serveUDP(ctx, conn, read, write)
+		return nil
+	}
+
+	// Wildcard ([::] or nil): bind separate udp4 and udp6 (IPV6_V6ONLY=1) sockets so IPv4 always
+	// uses native AF_INET + IP_PKTINFO; older Linux kernels (3.4) do not emit IPV6_PKTINFO for
+	// IPv4-mapped packets on a dual-stack socket.
+	conn4, read4, write4, err := listenUDP4(&net.UDPAddr{IP: net.IPv4zero, Port: port})
+	if err != nil {
+		return err
+	}
+	if port == 0 {
+		port = conn4.LocalAddr().(*net.UDPAddr).Port
+	}
+
+	conn6, read6, write6, err := listenUDP6(&net.UDPAddr{IP: net.IPv6zero, Port: port})
+	if err != nil {
+		if isIPv6Unsupported(err) {
+			log.Warn().Err(err).Msg("IPv6 UDP listener unavailable, serving DNS over IPv4 only")
+			p.serveUDP(ctx, conn4, read4, write4)
+			return nil
+		}
+		_ = conn4.Close()
+		return err
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		p.serveUDP(ctx, conn4, read4, write4)
+	}()
+	go func() {
+		defer wg.Done()
+		p.serveUDP(ctx, conn6, read6, write6)
+	}()
+	wg.Wait()
+	return nil
+}
+
+func listenUDP4(addr *net.UDPAddr) (*net.UDPConn, udpReader, udpWriter, error) {
+	conn, err := net.ListenUDP("udp4", addr)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to listen udp4 port: %w", err)
+	}
+	pconn := ipv4.NewPacketConn(conn)
+	if err := pconn.SetControlMessage(ipv4.FlagDst|ipv4.FlagInterface, true); err != nil {
+		_ = conn.Close()
+		return nil, nil, nil, fmt.Errorf("failed to enable control message for IPv4: %w", err)
+	}
+	read := func(buf []byte) (int, net.IP, int, net.Addr, error) {
+		n, cm, clientAddr, err := pconn.ReadFrom(buf)
+		if err != nil || cm == nil {
+			return n, nil, 0, clientAddr, err
+		}
+		return n, cm.Dst.To4(), cm.IfIndex, clientAddr, nil
+	}
+	write := func(resp []byte, dst net.IP, ifIndex int, clientAddr *net.UDPAddr) error {
+		_, err := pconn.WriteTo(resp, &ipv4.ControlMessage{Src: dst, IfIndex: ifIndex}, clientAddr)
+		return err
+	}
+	return conn, read, write, nil
+}
+
+func listenUDP6(addr *net.UDPAddr) (*net.UDPConn, udpReader, udpWriter, error) {
+	conn, err := net.ListenUDP("udp6", addr)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to listen udp6 port: %w", err)
+	}
+	pconn := ipv6.NewPacketConn(conn)
+	if err := pconn.SetControlMessage(ipv6.FlagDst|ipv6.FlagInterface, true); err != nil {
+		_ = conn.Close()
+		return nil, nil, nil, fmt.Errorf("failed to enable control message for IPv6: %w", err)
+	}
+	read := func(buf []byte) (int, net.IP, int, net.Addr, error) {
+		n, cm, clientAddr, err := pconn.ReadFrom(buf)
+		if err != nil || cm == nil {
+			return n, nil, 0, clientAddr, err
+		}
+		return n, cm.Dst, cm.IfIndex, clientAddr, nil
+	}
+	write := func(resp []byte, dst net.IP, ifIndex int, clientAddr *net.UDPAddr) error {
+		_, err := pconn.WriteTo(resp, &ipv6.ControlMessage{Src: dst, IfIndex: ifIndex}, clientAddr)
+		return err
+	}
+	return conn, read, write, nil
+}
+
+func isIPv6Unsupported(err error) bool {
+	return errors.Is(err, syscall.EAFNOSUPPORT) ||
+		errors.Is(err, syscall.EPROTONOSUPPORT) ||
+		errors.Is(err, syscall.EADDRNOTAVAIL)
+}
+
+func (p *DNSMITMProxy) serveUDP(ctx context.Context, conn *net.UDPConn, read udpReader, write udpWriter) {
 	defer func() { _ = conn.Close() }()
 
-	// Determine address type based on listening address
-	// IPv4-only: explicit IPv4 address (e.g., 0.0.0.0 or 192.168.1.1)
-	// Dual-stack/IPv6: nil, ::, or specific IPv6 address
-	useIPv4Only := addr.IP != nil && addr.IP.To4() != nil
-
-	var pconn4 *ipv4.PacketConn
-	var pconn6 *ipv6.PacketConn
-
-	if useIPv4Only {
-		pconn4 = ipv4.NewPacketConn(conn)
-		if err := pconn4.SetControlMessage(ipv4.FlagDst|ipv4.FlagInterface, true); err != nil {
-			return fmt.Errorf("failed to enable control message for IPv4: %w", err)
-		}
-	} else {
-		// Dual-stack or IPv6-only: read via IPv6, write via appropriate conn
-		pconn6 = ipv6.NewPacketConn(conn)
-		if err := pconn6.SetControlMessage(ipv6.FlagDst|ipv6.FlagInterface, true); err != nil {
-			return fmt.Errorf("failed to enable control message for IPv6: %w", err)
-		}
-		// Need pconn4 for writing responses to IPv4 clients in dual-stack mode
-		pconn4 = ipv4.NewPacketConn(conn)
-	}
-
-	// Close conn when context is cancelled
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
 	}()
 
 	for {
 		// Set deadline for periodic context check
 		_ = conn.SetReadDeadline(time.Now().Add(acceptTimeout))
 
-		var n int
-		var clientAddr net.Addr
-		var requestedAddr net.IP
-		var ifIndex int
-		var req []byte
-
 		bufPtr := p.bufferPool.Get().(*[]byte)
 		buf := *bufPtr
 
-		if useIPv4Only {
-			var cm *ipv4.ControlMessage
-			n, cm, clientAddr, err = pconn4.ReadFrom(buf)
-			if err == nil && cm != nil {
-				requestedAddr = cm.Dst
-				ifIndex = cm.IfIndex
-			}
-		} else {
-			var cm *ipv6.ControlMessage
-			n, cm, clientAddr, err = pconn6.ReadFrom(buf)
-			if err == nil && cm != nil {
-				requestedAddr = cm.Dst
-				ifIndex = cm.IfIndex
-			}
-		}
-
+		n, requestedAddr, ifIndex, clientAddr, err := read(buf)
 		if err != nil {
 			p.bufferPool.Put(bufPtr)
 
 			// Check if context is done
 			if ctx.Err() != nil {
-				return nil
+				return
 			}
 
 			// Check if it's a timeout (expected for deadline)
@@ -483,43 +548,33 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 
 			log.Error().Err(err).Msg("failed to read udp request")
 			continue
-		} else {
-			// Copy request data
-			req = make([]byte, n)
-			copy(req, buf[:n])
-			p.bufferPool.Put(bufPtr)
 		}
+
+		// Copy request data
+		req := make([]byte, n)
+		copy(req, buf[:n])
+		p.bufferPool.Put(bufPtr)
 
 		clientUDPAddr, ok := clientAddr.(*net.UDPAddr)
 		if !ok {
 			log.Error().Msg("client addr is not a UDPAddr")
 			continue
 		}
-
-		isIPv4 := clientUDPAddr.IP.To4() != nil
-
 		if requestedAddr == nil {
 			log.Error().Msg("no destination IP in control message")
 			continue
-		}
-		if isIPv4 {
-			requestedAddr = requestedAddr.To4()
-			if requestedAddr == nil {
-				log.Error().Msg("failed to convert IPv6 address to IPv4")
-				continue
-			}
 		}
 
 		// Acquire semaphore
 		select {
 		case p.semaphore <- struct{}{}:
 		case <-ctx.Done():
-			return nil
+			return
 		}
 
 		go func() {
 			defer func() { <-p.semaphore }()
-			p.handleUDPConnection(ctx, pconn4, pconn6, requestedAddr, clientUDPAddr, req, isIPv4, ifIndex)
+			p.handleUDPConnection(ctx, write, requestedAddr, clientUDPAddr, req, ifIndex)
 		}()
 	}
 }
