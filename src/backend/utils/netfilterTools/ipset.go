@@ -63,13 +63,15 @@ type IPSet struct {
 	locker  sync.Mutex
 
 	ipsetName string
+	ipv4      bool
+	ipv6      bool
 }
 
 func (r *IPSet) AddIPv4Subnet(subnet IPv4Subnet, timeout IPSetTimeout) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || !r.ipv4 {
 		return nil
 	}
 
@@ -94,7 +96,7 @@ func (r *IPSet) AddIPv6Subnet(subnet IPv6Subnet, timeout IPSetTimeout) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || !r.ipv6 {
 		return nil
 	}
 
@@ -119,7 +121,7 @@ func (r *IPSet) DelIPv4Subnet(subnet IPv4Subnet) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || !r.ipv4 {
 		return nil
 	}
 
@@ -138,7 +140,7 @@ func (r *IPSet) DelIPv6Subnet(subnet IPv6Subnet) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || !r.ipv6 {
 		return nil
 	}
 
@@ -157,7 +159,7 @@ func (r *IPSet) ListIPv4Subnets() (map[IPv4Subnet]IPSetTimeout, error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || !r.ipv4 {
 		return nil, nil
 	}
 
@@ -189,7 +191,7 @@ func (r *IPSet) ListIPv6Subnets() (map[IPv6Subnet]IPSetTimeout, error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || !r.ipv6 {
 		return nil, nil
 	}
 
@@ -218,20 +220,24 @@ func (r *IPSet) ListIPv6Subnets() (map[IPv6Subnet]IPSetTimeout, error) {
 }
 
 func (r *IPSet) ipsetCreate() error {
-	err := netlink.IpsetCreate(r.ipsetName+"_4", "hash:net", netlink.IpsetCreateOptions{
-		Timeout: func(i uint32) *uint32 { return &i }(300),
-		Family:  unix.AF_INET,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create ipset: %w", err)
+	if r.ipv4 {
+		err := netlink.IpsetCreate(r.ipsetName+"_4", "hash:net", netlink.IpsetCreateOptions{
+			Timeout: func(i uint32) *uint32 { return &i }(300),
+			Family:  unix.AF_INET,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to create ipset: %w", err)
+		}
 	}
 
-	err = netlink.IpsetCreate(r.ipsetName+"_6", "hash:net", netlink.IpsetCreateOptions{
-		Timeout: func(i uint32) *uint32 { return &i }(300),
-		Family:  unix.AF_INET6,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create ipset: %w", err)
+	if r.ipv6 {
+		err := netlink.IpsetCreate(r.ipsetName+"_6", "hash:net", netlink.IpsetCreateOptions{
+			Timeout: func(i uint32) *uint32 { return &i }(300),
+			Family:  unix.AF_INET6,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to create ipset: %w", err)
+		}
 	}
 
 	return nil
@@ -239,13 +245,17 @@ func (r *IPSet) ipsetCreate() error {
 
 func (r *IPSet) ipsetDestroy() error {
 	var errs []error
-	err := netlink.IpsetDestroy(r.ipsetName + "_4")
-	if err != nil && !os.IsNotExist(err) {
-		errs = append(errs, err)
+	if r.ipv4 {
+		err := netlink.IpsetDestroy(r.ipsetName + "_4")
+		if err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
 	}
-	err = netlink.IpsetDestroy(r.ipsetName + "_6")
-	if err != nil && !os.IsNotExist(err) {
-		errs = append(errs, err)
+	if r.ipv6 {
+		err := netlink.IpsetDestroy(r.ipsetName + "_6")
+		if err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
 	}
 	if errs != nil {
 		return fmt.Errorf("failed to destroy ipsets: %w", errors.Join(errs...))
@@ -320,14 +330,23 @@ func (r *IPSet) Swap(other *IPSet) error {
 	if !r.enabled.Load() || !other.enabled.Load() {
 		return errors.New("failed to swap ipsets: both must be enabled")
 	}
-	if err := netlink.IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); err != nil {
-		return fmt.Errorf("failed to swap ipv4 ipsets: %w", err)
+	if r.ipv4 != other.ipv4 || r.ipv6 != other.ipv6 {
+		return errors.New("failed to swap ipsets: mismatched IP families")
 	}
-	if err := netlink.IpsetSwap(r.ipsetName+"_6", other.ipsetName+"_6"); err != nil {
-		if backErr := netlink.IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); backErr != nil {
-			err = errors.Join(err, fmt.Errorf("failed to swap ipv4 ipsets back: %w", backErr))
+	if r.ipv4 {
+		if err := netlink.IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); err != nil {
+			return fmt.Errorf("failed to swap ipv4 ipsets: %w", err)
 		}
-		return fmt.Errorf("failed to swap ipv6 ipsets: %w", err)
+	}
+	if r.ipv6 {
+		if err := netlink.IpsetSwap(r.ipsetName+"_6", other.ipsetName+"_6"); err != nil {
+			if r.ipv4 {
+				if backErr := netlink.IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); backErr != nil {
+					err = errors.Join(err, fmt.Errorf("failed to swap ipv4 ipsets back: %w", backErr))
+				}
+			}
+			return fmt.Errorf("failed to swap ipv6 ipsets: %w", err)
+		}
 	}
 	r.ipsetName, other.ipsetName = other.ipsetName, r.ipsetName
 	return nil
@@ -336,6 +355,8 @@ func (r *IPSet) Swap(other *IPSet) error {
 func (nh *Helper) IPSet(name string) *IPSet {
 	return &IPSet{
 		ipsetName: nh.IpsetPrefix + name,
+		ipv4:      nh.IPTables4 != nil,
+		ipv6:      nh.IPTables6 != nil,
 	}
 }
 

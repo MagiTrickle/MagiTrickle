@@ -83,6 +83,11 @@ func TestIPv6FallbackWhenIP6TablesUnavailable(t *testing.T) {
 	if strings.Contains(s.rules6, "fwmark") {
 		t.Errorf("IPv6 ip rule created after fallback: %q", s.rules6)
 	}
+	for _, set := range s.sets {
+		if strings.HasSuffix(set, "_6") {
+			t.Errorf("IPv6 ipset %s created after fallback", set)
+		}
+	}
 }
 
 func TestIPTablesFailureAtRuntimeIsReportedAndRecoverable(t *testing.T) {

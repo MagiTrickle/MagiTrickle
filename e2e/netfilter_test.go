@@ -180,6 +180,11 @@ func TestDisableIPv6(t *testing.T) {
 	if strings.Contains(s.rules6, "fwmark") {
 		t.Errorf("IPv6 ip rule with disableIPv6: %q", s.rules6)
 	}
+	for _, set := range s.sets {
+		if strings.HasSuffix(set, "_6") {
+			t.Errorf("IPv6 ipset %s created with disableIPv6", set)
+		}
+	}
 }
 
 func TestDisableIPv4(t *testing.T) {
@@ -189,6 +194,11 @@ func TestDisableIPv4(t *testing.T) {
 	s := snapshot(t)
 	if len(s.filter4)+len(s.mangle4)+len(s.nat4) != 0 {
 		t.Errorf("iptables rules with disableIPv4:\n%s", s)
+	}
+	for _, set := range s.sets {
+		if strings.HasSuffix(set, "_4") {
+			t.Errorf("IPv4 ipset %s created with disableIPv4", set)
+		}
 	}
 }
 
