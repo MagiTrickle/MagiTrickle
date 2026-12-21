@@ -24,6 +24,8 @@ func main() {
 		Str("version", constant.Version).
 		Msg("starting MagiTrickle daemon")
 
+	configureGC()
+
 	pidFile, err := acquirePIDFile(constant.PIDPath)
 	if err != nil {
 		var running *alreadyRunningError

@@ -98,6 +98,34 @@ func TestIdleTCPConnectionDoesNotHoldARequestSlot(t *testing.T) {
 	exchangeOn(t, idle, "third.example.")
 }
 
+func TestListenTCPStopsImmediatelyOnCancel(t *testing.T) {
+	p := NewDNSMITMProxy("127.0.0.1:53", 1, 1, time.Second)
+	t.Cleanup(func() { _ = p.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	addr := freeTCPAddr(t)
+	errCh := make(chan error, 1)
+	go func() { errCh <- p.ListenTCP(ctx, addr) }()
+
+	for range 50 {
+		if c, err := net.Dial("tcp", addr.String()); err == nil {
+			_ = c.Close()
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("ListenTCP returned error: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("ListenTCP did not stop promptly after context cancellation")
+	}
+}
+
 func startUDPUpstream(t *testing.T) *net.UDPAddr {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})

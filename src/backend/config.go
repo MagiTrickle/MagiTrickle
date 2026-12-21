@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,7 @@ func (a *App) LoadConfig() error {
 	err := a.loadConfig()
 	if err == nil {
 		a.configLoaded.Store(true)
+		debug.FreeOSMemory()
 	} else if !a.configLoaded.Load() {
 		a.configErr.Store(&err)
 	}

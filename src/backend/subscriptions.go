@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"time"
 
@@ -80,6 +81,7 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %v", app.ErrSubscriptionFetch, err)
 	}
+	defer debug.FreeOSMemory()
 
 	refreshed, rulesChanged := subscriptions.PlanRefresh(existingRules, list)
 	nowSeconds := uint32(now.Unix())
@@ -205,6 +207,7 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 			log.Error().Err(err).Msg("failed to save config file")
 		}
 	}
+	debug.FreeOSMemory()
 	return anyChanged, errors.Join(errs...)
 }
 
