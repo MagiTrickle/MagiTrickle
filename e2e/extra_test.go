@@ -240,11 +240,20 @@ func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
 	}
 	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil, &first)
 	time.Sleep(2 * time.Second)
-	// Same content, different order and a duplicate: nothing changes, lastUpdate stays.
+	// Same content, different order and a duplicate: rules and config last_update stay,
+	// while the API reports the newer check time in lastUpdate.
 	publishList(t, "same.txt", "two.example.org\none.example.org\ntwo.example.org\n")
 	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil, &second)
-	if second.LastUpdate != first.LastUpdate {
-		t.Errorf("lastUpdate moved from %d to %d for an unchanged list", first.LastUpdate, second.LastUpdate)
+	if second.LastUpdate <= first.LastUpdate {
+		t.Errorf("lastUpdate did not advance on check: first=%d second=%d", first.LastUpdate, second.LastUpdate)
+	}
+	subs := api.Subscriptions(t)
+	if len(subs) != 1 || subs[0].LastUpdate == nil || *subs[0].LastUpdate != second.LastUpdate {
+		t.Errorf("GET /subscriptions lastUpdate = %+v, want %d", subs, second.LastUpdate)
+	}
+	wantConfigLine := fmt.Sprintf("last_update: %d", first.LastUpdate)
+	if cfg := rt.MustRun(t, "cat "+configPath); !strings.Contains(cfg, wantConfigLine) {
+		t.Errorf("config last_update changed for an unchanged list (want %q):\n%s", wantConfigLine, cfg)
 	}
 	ids := map[string]string{}
 	for _, r := range first.Rules {

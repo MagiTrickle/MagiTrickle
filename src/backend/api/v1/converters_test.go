@@ -172,3 +172,65 @@ func TestSubscriptionFetchInterfaceRoundTrip(t *testing.T) {
 		t.Fatalf("response FetchInterface = %q, want nwg1", res.FetchInterface)
 	}
 }
+
+func TestRespFromSubscriptionReportsLastCheck(t *testing.T) {
+	sub := &models.Subscription{
+		ID:         intID.ID{1, 2, 3, 4},
+		URL:        "https://example.com/list.txt",
+		LastUpdate: 1700000000,
+	}
+	if got := RespFromSubscription(sub, false).LastUpdate; got != 1700000000 {
+		t.Fatalf("without LastCheck: LastUpdate = %d, want 1700000000", got)
+	}
+	sub.LastCheck = 1700000900
+	if got := RespFromSubscription(sub, false).LastUpdate; got != 1700000900 {
+		t.Fatalf("with LastCheck: LastUpdate = %d, want 1700000900", got)
+	}
+}
+
+func TestSubscriptionFromReqResetsTimestampsOnURLChange(t *testing.T) {
+	id := intID.ID{1, 2, 3, 4}
+	existing := &models.Subscription{
+		ID:         id,
+		URL:        "https://old.example/list.txt",
+		LastUpdate: 1700000000,
+		LastCheck:  1700000500,
+	}
+	reqLastUpdate := uint32(1700000500)
+
+	same, err := SubscriptionFromReq(types.SubscriptionReq{
+		ID:         &id,
+		URL:        existing.URL,
+		LastUpdate: &reqLastUpdate,
+	}, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.LastUpdate != 1700000500 || same.LastCheck != 1700000500 {
+		t.Fatalf("unchanged URL timestamps = (%d, %d), want (1700000500, 1700000500)", same.LastUpdate, same.LastCheck)
+	}
+
+	changedNoTimestamp, err := SubscriptionFromReq(types.SubscriptionReq{
+		ID:  &id,
+		URL: "https://new.example/list.txt",
+	}, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedNoTimestamp.LastUpdate != 0 || changedNoTimestamp.LastCheck != 0 {
+		t.Fatalf("changed URL without timestamp = (%d, %d), want (0, 0)", changedNoTimestamp.LastUpdate, changedNoTimestamp.LastCheck)
+	}
+
+	fresh := uint32(1700001000)
+	changedWithTimestamp, err := SubscriptionFromReq(types.SubscriptionReq{
+		ID:         &id,
+		URL:        "https://new.example/list.txt",
+		LastUpdate: &fresh,
+	}, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedWithTimestamp.LastUpdate != fresh || changedWithTimestamp.LastCheck != 0 {
+		t.Fatalf("changed URL with fresh timestamp = (%d, %d), want (%d, 0)", changedWithTimestamp.LastUpdate, changedWithTimestamp.LastCheck, fresh)
+	}
+}

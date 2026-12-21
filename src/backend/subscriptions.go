@@ -102,6 +102,8 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 	updated.LastCheck = nowSeconds
 	if rulesChanged {
 		updated.Rules = refreshed
+	}
+	if rulesChanged || urlChanged {
 		updated.LastUpdate = nowSeconds
 	}
 	next := slices.Clone(a.subscriptions)
@@ -113,7 +115,7 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 	delete(a.subscriptionRetryAt, id)
 	return app.SubscriptionSyncResult{
 		URL:        updated.URL,
-		LastUpdate: updated.LastUpdate,
+		LastUpdate: updated.CheckedAt(),
 		Rules:      updated.Rules,
 	}, urlChanged || rulesChanged, nil
 }

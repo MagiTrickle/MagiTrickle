@@ -27,6 +27,15 @@ type Subscription struct {
 	Rules          []*SubscriptionRule `yaml:"rules"`
 }
 
+// CheckedAt возвращает время последней успешной проверки подписки: LastCheck,
+// а если после запуска проверки ещё не было — сохранённый в конфиге LastUpdate.
+func (s *Subscription) CheckedAt() uint32 {
+	if s.LastCheck != 0 {
+		return s.LastCheck
+	}
+	return s.LastUpdate
+}
+
 // Clone возвращает копию подписки с собственным срезом правил. Сами правила
 // общие, поэтому менять их на месте нельзя — только заменять в срезе.
 func (s *Subscription) Clone() *Subscription {
