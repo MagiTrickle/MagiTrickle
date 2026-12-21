@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -428,4 +429,26 @@ func (ipt *IPTables) commit() (deleted []registration, err error) {
 	}
 
 	return deleted, ipt.executable.Restore(buf.Bytes())
+}
+
+// Probe checks that save and restore work for all given tables without modifying rules.
+func (ipt *IPTables) Probe(tables ...string) error {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+
+	var buf bytes.Buffer
+	for _, table := range tables {
+		fmt.Fprintf(&buf, "*%s\nCOMMIT\n", table)
+	}
+
+	var err error
+	for attempt := 1; ; attempt++ {
+		if _, err = ipt.executable.Save(); err == nil && buf.Len() > 0 {
+			err = ipt.executable.Restore(buf.Bytes())
+		}
+		if err == nil || attempt >= commitAttempts || !strings.Contains(err.Error(), "xtables lock") {
+			return err
+		}
+		time.Sleep(time.Duration(attempt) * commitRetryDelay)
+	}
 }

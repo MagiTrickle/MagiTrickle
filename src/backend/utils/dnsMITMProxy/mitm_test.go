@@ -3,6 +3,8 @@ package dnsMITMProxy
 import (
 	"context"
 	"net"
+	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -94,4 +96,88 @@ func TestIdleTCPConnectionDoesNotHoldARequestSlot(t *testing.T) {
 
 	// The idle connection is still usable: several queries per connection are served.
 	exchangeOn(t, idle, "third.example.")
+}
+
+func startUDPUpstream(t *testing.T) *net.UDPAddr {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := conn.LocalAddr().(*net.UDPAddr)
+	started := make(chan struct{})
+	srv := &dns.Server{PacketConn: conn, NotifyStartedFunc: func() { close(started) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+			m := new(dns.Msg)
+			m.SetReply(r)
+			m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("192.0.2.1")}}
+			_ = w.WriteMsg(m)
+		})}
+	go func() { _ = srv.ActivateAndServe() }()
+	<-started
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	return addr
+}
+
+func freeUDPPort(t *testing.T) int {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	_ = conn.Close()
+	return port
+}
+
+func TestListenUDPDualStackServesIPv4AndIPv6(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("x/net/ipv4 SetControlMessage is not implemented on Windows")
+	}
+
+	upstream := startUDPUpstream(t)
+	p := NewDNSMITMProxy(upstream.String(), 2, 4, 2*time.Second)
+	t.Cleanup(func() { _ = p.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	port := freeUDPPort(t)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- p.ListenUDP(ctx, &net.UDPAddr{IP: net.IPv6zero, Port: port})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Errorf("ListenUDP returned error: %v", err)
+		}
+	})
+
+	client := &dns.Client{Net: "udp", Timeout: time.Second}
+	query := func(host string) {
+		t.Helper()
+		m := new(dns.Msg)
+		m.SetQuestion("example.test.", dns.TypeA)
+		target := net.JoinHostPort(host, strconv.Itoa(port))
+		var r *dns.Msg
+		var err error
+		for range 25 {
+			r, _, err = client.Exchange(m, target)
+			if err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("UDP query to %s failed: %v", target, err)
+		}
+		if len(r.Answer) != 1 {
+			t.Fatalf("UDP query to %s: answer = %v", target, r.Answer)
+		}
+	}
+
+	query("127.0.0.1")
+	if c, err := net.Dial("udp6", "[::1]:1"); err == nil {
+		_ = c.Close()
+		query("::1")
+	}
 }

@@ -62,6 +62,34 @@ func TestStartupFailsWhenIPTablesIsBroken(t *testing.T) {
 	rt.Run("rm -f " + pidFile + " " + sockFile)
 }
 
+func TestIPv6FallbackWhenIP6TablesUnavailable(t *testing.T) {
+	rt.MustRun(t, "rm -rf "+fakeBin+"; mkdir -p "+fakeBin)
+	t.Cleanup(func() { rt.Run("rm -rf " + fakeBin) })
+
+	real := strings.TrimSpace(rt.MustRun(t, "which ip6tables-restore"))
+	// Fail only when the nat table is touched, matching older kernels without ip6table_nat.
+	script := fmt.Sprintf("#!/bin/sh\ninput=$(cat)\nif printf '%%s' \"$input\" | grep -q '^\\*nat$'; then\n\techo \"ip6tables-restore: unable to initialize table 'nat'\" >&2\n\texit 2\nfi\nprintf '%%s\\n' \"$input\" | exec %s \"$@\"\n", real)
+	rt.MustPut(t, fakeBin+"/ip6tables-restore", []byte(script), 0o755)
+
+	d := startWithFakeIPTables(t, DaemonConfig{ShowAll: true})
+	d.WaitLog(`IPv6 iptables unavailable, continuing without IPv6`, 5*time.Second)
+
+	g := api.CreateGroup(t, Group{Name: "v4only", Interface: wan, Enable: ptr(true)})
+	WaitFor(t, 5*time.Second, "IPv4 chain", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", routeChain(g.ID)) == 1 })
+	s := snapshot(t)
+	if len(s.filter6)+len(s.mangle6)+len(s.nat6) != 0 {
+		t.Errorf("ip6tables rules created after fallback:\n%s", s)
+	}
+	if strings.Contains(s.rules6, "fwmark") {
+		t.Errorf("IPv6 ip rule created after fallback: %q", s.rules6)
+	}
+	for _, set := range s.sets {
+		if strings.HasSuffix(set, "_6") {
+			t.Errorf("IPv6 ipset %s created after fallback", set)
+		}
+	}
+}
+
 func TestIPTablesFailureAtRuntimeIsReportedAndRecoverable(t *testing.T) {
 	installFakeIPTables(t)
 	d := startWithFakeIPTables(t, DaemonConfig{ShowAll: true})
