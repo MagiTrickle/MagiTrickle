@@ -77,13 +77,12 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionInvalid
 	}
 
-	list, err := subscriptions.FetchList(fetchURL, fetchInterface)
+	refreshed, rulesChanged, err := subscriptions.FetchAndRefresh(fetchURL, fetchInterface, existingRules)
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %v", app.ErrSubscriptionFetch, err)
 	}
 	defer debug.FreeOSMemory()
 
-	refreshed, rulesChanged := subscriptions.PlanRefresh(existingRules, list)
 	nowSeconds := uint32(now.Unix())
 
 	a.stateMu.Lock()
@@ -143,71 +142,64 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 		return false, nil
 	}
 
-	plans := make([]subscriptionPlan, 0, len(due))
+	nowSeconds := uint32(now.Unix())
+	var errs []error
+	anyChanged := false
+	anyFetched := false
+
+	// Обрабатываем подписки по одной: не держим в памяти одновременно все
+	// скачанные списки и откатываем сбойную подписку независимо от остальных.
 	for _, sub := range due {
-		list, err := subscriptions.FetchList(sub.URL, sub.FetchInterface)
+		refreshed, changed, err := subscriptions.FetchAndRefresh(sub.URL, sub.FetchInterface, sub.Rules)
 		if err != nil {
 			log.Error().Err(err).Str("subscription", sub.ID.String()).Msg("failed to fetch subscription")
 			continue
 		}
-		refreshed, changed := subscriptions.PlanRefresh(sub.Rules, list)
-		plans = append(plans, subscriptionPlan{
-			fetched:   sub,
-			id:        sub.ID,
-			refreshed: refreshed,
-			changed:   changed,
-		})
-	}
+		anyFetched = true
 
-	if len(plans) == 0 {
-		return false, nil
-	}
-
-	nowSeconds := uint32(now.Unix())
-
-	a.stateMu.Lock()
-	var errs []error
-	anyChanged := false
-	for _, p := range plans {
-		idx := subscriptionIndex(a.subscriptions, p.id)
+		a.stateMu.Lock()
+		idx := subscriptionIndex(a.subscriptions, sub.ID)
 		if idx < 0 {
-			delete(a.subscriptionRetryAt, p.id)
+			delete(a.subscriptionRetryAt, sub.ID)
+			a.stateMu.Unlock()
 			continue
 		}
-		if !sameFetchInput(a.subscriptions[idx], p.fetched) {
+		if !sameFetchInput(a.subscriptions[idx], sub) {
 			// Пока скачивали, подписку изменили; обновим её на следующем тике.
-			log.Debug().Str("subscription", p.id.String()).Msg("subscription changed while it was being fetched, skipping")
+			log.Debug().Str("subscription", sub.ID.String()).Msg("subscription changed while it was being fetched, skipping")
+			a.stateMu.Unlock()
 			continue
 		}
 		updated := a.subscriptions[idx].Clone()
 		updated.LastCheck = nowSeconds
-		if p.changed {
-			updated.Rules = p.refreshed
+		if changed {
+			updated.Rules = refreshed
 			updated.LastUpdate = nowSeconds
 		}
 		next := slices.Clone(a.subscriptions)
 		next[idx] = updated
 
-		// Подписки независимы: применяем по одной, чтобы сбой одной не
-		// откатывал уже применённые остальные.
-		if err := a.publishSubscriptionsLocked(next, p.changed); err != nil {
-			errs = append(errs, fmt.Errorf("subscription %s: %w", p.id, err))
+		if err := a.publishSubscriptionsLocked(next, changed); err != nil {
+			errs = append(errs, fmt.Errorf("subscription %s: %w", sub.ID, err))
 			// Правила откатились, и LastCheck вместе с ними: проверка не
 			// удалась. Повторяем не каждую минуту, но и не через весь интервал.
-			a.scheduleRetry(p.id, updated.Interval, now)
+			a.scheduleRetry(sub.ID, updated.Interval, now)
+			a.stateMu.Unlock()
 			continue
 		}
-		delete(a.subscriptionRetryAt, p.id)
-		anyChanged = anyChanged || p.changed
+		delete(a.subscriptionRetryAt, sub.ID)
+		anyChanged = anyChanged || changed
+		a.stateMu.Unlock()
 	}
-	a.stateMu.Unlock()
 
 	if anyChanged {
 		if err := a.SaveConfig(); err != nil {
 			log.Error().Err(err).Msg("failed to save config file")
 		}
 	}
-	debug.FreeOSMemory()
+	if anyFetched {
+		debug.FreeOSMemory()
+	}
 	return anyChanged, errors.Join(errs...)
 }
 
@@ -230,16 +222,6 @@ func (a *App) publishSubscriptionsLocked(subscriptions []*models.Subscription, r
 	}
 	a.subscriptions = subscriptions
 	return nil
-}
-
-// subscriptionPlan — результат скачивания подписки: новые правила и
-// изменились ли они.
-type subscriptionPlan struct {
-	// fetched — версия подписки, по которой скачивали.
-	fetched   *models.Subscription
-	id        intID.ID
-	refreshed []*models.SubscriptionRule
-	changed   bool
 }
 
 // sameFetchInput сообщает, что результат скачивания подписки fetched ещё
