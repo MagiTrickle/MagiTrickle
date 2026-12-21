@@ -15,8 +15,10 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 			return nil, fmt.Errorf("subscription ID mismatch")
 		}
 		sub.ID = existing.ID
-		sub.LastUpdate = existing.LastUpdate
-		sub.LastCheck = existing.LastCheck
+		if existing.URL == req.URL {
+			sub.LastUpdate = existing.LastUpdate
+			sub.LastCheck = existing.LastCheck
+		}
 	} else {
 		sub.ID = idFromReq(req.ID)
 	}
@@ -86,7 +88,7 @@ func RespFromSubscription(sub *models.Subscription, withRules bool) types.Subscr
 		Enable:         sub.Enable,
 		URL:            sub.URL,
 		Interval:       sub.Interval,
-		LastUpdate:     sub.LastUpdate,
+		LastUpdate:     sub.CheckedAt(),
 	}
 	if withRules {
 		res.SubscriptionRulesRes = RespFromSubscriptionRules(sub.Rules)

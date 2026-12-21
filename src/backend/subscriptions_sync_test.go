@@ -303,3 +303,69 @@ func TestSyncSubscriptionByIDUsesFetchInterface(t *testing.T) {
 		t.Fatalf("stored fetch interface = %q, the override must not be saved", got)
 	}
 }
+
+func TestSyncUnchangedListReportsLastCheckWithoutUpdatingLastUpdate(t *testing.T) {
+	failFetch := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failFetch {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte("same.example.com\n"))
+	}))
+	defer server.Close()
+
+	subID := intID.ID{0x10, 0x20, 0x30, 0x40}
+	a := &App{
+		subscriptions: []*models.Subscription{
+			{
+				ID:         subID,
+				Enable:     true,
+				URL:        server.URL,
+				Interval:   3600,
+				LastUpdate: 1700000000,
+				Rules: []*models.SubscriptionRule{
+					{ID: intID.ID{1}, Rule: "same.example.com", Type: models.RuleTypeNamespace, Enable: true},
+				},
+			},
+		},
+	}
+
+	res, changed, err := a.SyncSubscriptionByID(subID, time.Unix(1700000500, 0), "", nil)
+	if err != nil {
+		t.Fatalf("SyncSubscriptionByID: %v", err)
+	}
+	if changed {
+		t.Fatal("changed = true for unchanged content, want false")
+	}
+	if res.LastUpdate != 1700000500 {
+		t.Fatalf("result.LastUpdate = %d, want last check 1700000500", res.LastUpdate)
+	}
+	stored := a.Subscriptions()[0]
+	if stored.LastCheck != 1700000500 || stored.LastUpdate != 1700000000 || stored.CheckedAt() != 1700000500 {
+		t.Fatalf("stored timestamps = (LastCheck=%d, LastUpdate=%d), want (1700000500, 1700000000)", stored.LastCheck, stored.LastUpdate)
+	}
+
+	// Сбой скачивания не сдвигает время последней проверки.
+	failFetch = true
+	if _, _, err := a.SyncSubscriptionByID(subID, time.Unix(1700000900, 0), "", nil); !errors.Is(err, app.ErrSubscriptionFetch) {
+		t.Fatalf("failed sync err = %v, want ErrSubscriptionFetch", err)
+	}
+	if got := a.Subscriptions()[0].CheckedAt(); got != 1700000500 {
+		t.Fatalf("CheckedAt moved to %d after failed sync, want 1700000500", got)
+	}
+
+	// Автообновление без изменений правил тоже обновляет LastCheck, не трогая LastUpdate.
+	failFetch = false
+	dueChanged, err := a.SyncDueSubscriptions(time.Unix(1700005000, 0))
+	if err != nil {
+		t.Fatalf("SyncDueSubscriptions: %v", err)
+	}
+	if dueChanged {
+		t.Fatal("SyncDueSubscriptions changed = true for unchanged content, want false")
+	}
+	stored = a.Subscriptions()[0]
+	if stored.LastCheck != 1700005000 || stored.LastUpdate != 1700000000 || stored.CheckedAt() != 1700005000 {
+		t.Fatalf("after auto-update timestamps = (LastCheck=%d, LastUpdate=%d), want (1700005000, 1700000000)", stored.LastCheck, stored.LastUpdate)
+	}
+}
