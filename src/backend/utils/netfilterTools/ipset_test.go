@@ -1,9 +1,14 @@
 package netfilterTools
 
 import (
+	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"magitrickle/utils/iptables"
+
+	"github.com/vishvananda/netlink/nl"
+	"golang.org/x/sys/unix"
 )
 
 func TestHostCIDRMatchesWrittenHost(t *testing.T) {
@@ -75,5 +80,40 @@ func TestIPSetRespectsEnabledFamilies(t *testing.T) {
 
 	if err := v4Only.Swap(v6Only); err == nil {
 		t.Fatal("Swap with mismatched families = nil, want error")
+	}
+}
+
+func TestBuildIpsetBatchAddRequest(t *testing.T) {
+	entries := []ipsetBatchEntry{
+		{ip: []byte{10, 0, 0, 0}, cidr: 8, timeout: 0},
+		{ip: []byte{1, 1, 1, 1}, cidr: 0, timeout: 3600},
+	}
+	req := buildIpsetBatchAddRequest("mt_test-0_4", nl.IPSET_ATTR_IPADDR_IPV4, entries, nil)
+	raw := req.Serialize()
+
+	wantType := uint16(nl.IPSET_CMD_ADD | (unix.NFNL_SUBSYS_IPSET << 8))
+	if req.Type != wantType {
+		t.Fatalf("msg type = %#x, want %#x", req.Type, wantType)
+	}
+	if req.Flags&unix.NLM_F_EXCL != 0 {
+		t.Fatalf("unexpected NLM_F_EXCL in replace batch flags: %#x", req.Flags)
+	}
+	if req.Flags&unix.NLM_F_ACK == 0 {
+		t.Fatalf("missing NLM_F_ACK in flags: %#x", req.Flags)
+	}
+	if !bytes.Contains(raw, []byte("mt_test-0_4\x00")) {
+		t.Fatal("serialized request missing set name")
+	}
+	// Verify IPSET_ATTR_ADT nested attribute is present in serialized payload.
+	adtHdr := make([]byte, 2)
+	nl.NativeEndian().PutUint16(adtHdr, uint16(nl.IPSET_ATTR_ADT|nl.NLA_F_NESTED))
+	if !bytes.Contains(raw[unix.SizeofNlMsghdr:], adtHdr) {
+		t.Fatal("serialized request missing IPSET_ATTR_ADT attribute")
+	}
+	// Verify 3600s timeout (network byte order) is present.
+	timeoutBytes := make([]byte, 4)
+	binary.BigEndian.PutUint32(timeoutBytes, 3600)
+	if !bytes.Contains(raw[unix.SizeofNlMsghdr:], timeoutBytes) {
+		t.Fatal("serialized request missing entry timeout")
 	}
 }

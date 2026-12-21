@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
+	"github.com/rs/zerolog/log"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
@@ -58,13 +60,20 @@ type IPSetTimeout *uint32
 
 var zeroTimeout = IPSetTimeout(new(uint32))
 
+const ipsetBatchSize = 256
+
 type IPSet struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
 
+	nh        *Helper
 	ipsetName string
 	ipv4      bool
 	ipv6      bool
+}
+
+func (r *IPSet) nl() *netlink.Handle {
+	return r.nh.nl()
 }
 
 func (r *IPSet) AddIPv4Subnet(subnet IPv4Subnet, timeout IPSetTimeout) error {
@@ -74,12 +83,15 @@ func (r *IPSet) AddIPv4Subnet(subnet IPv4Subnet, timeout IPSetTimeout) error {
 	if !r.enabled.Load() || !r.ipv4 {
 		return nil
 	}
+	return r.addIPv4SubnetLocked(subnet, timeout)
+}
 
+func (r *IPSet) addIPv4SubnetLocked(subnet IPv4Subnet, timeout IPSetTimeout) error {
 	if timeout == nil {
 		timeout = zeroTimeout
 	}
 
-	err := netlink.IpsetAdd(r.ipsetName+"_4", &netlink.IPSetEntry{
+	err := r.nl().IpsetAdd(r.ipsetName+"_4", &netlink.IPSetEntry{
 		IP:      subnet.Address[:],
 		CIDR:    subnet.CIDR,
 		Timeout: timeout,
@@ -99,12 +111,15 @@ func (r *IPSet) AddIPv6Subnet(subnet IPv6Subnet, timeout IPSetTimeout) error {
 	if !r.enabled.Load() || !r.ipv6 {
 		return nil
 	}
+	return r.addIPv6SubnetLocked(subnet, timeout)
+}
 
+func (r *IPSet) addIPv6SubnetLocked(subnet IPv6Subnet, timeout IPSetTimeout) error {
 	if timeout == nil {
 		timeout = zeroTimeout
 	}
 
-	err := netlink.IpsetAdd(r.ipsetName+"_6", &netlink.IPSetEntry{
+	err := r.nl().IpsetAdd(r.ipsetName+"_6", &netlink.IPSetEntry{
 		IP:      subnet.Address[:],
 		CIDR:    subnet.CIDR,
 		Timeout: timeout,
@@ -117,6 +132,148 @@ func (r *IPSet) AddIPv6Subnet(subnet IPv6Subnet, timeout IPSetTimeout) error {
 	return nil
 }
 
+type ipsetBatchEntry struct {
+	ip      []byte
+	cidr    uint8
+	timeout uint32
+}
+
+// buildIpsetBatchAddRequest builds a single IPSET_CMD_ADD netlink message using
+// IPSET_ATTR_ADT so up to ipsetBatchSize entries are added in one kernel round-trip.
+func buildIpsetBatchAddRequest(setName string, ipAttrType int, entries []ipsetBatchEntry, sock *nl.SocketHandle) *nl.NetlinkRequest {
+	req := nl.NewNetlinkRequest(nl.IPSET_CMD_ADD|(unix.NFNL_SUBSYS_IPSET<<8), nl.GetIpsetFlags(nl.IPSET_CMD_ADD))
+	if sock != nil {
+		req.Sockets = map[int]*nl.SocketHandle{unix.NETLINK_NETFILTER: sock}
+	}
+	req.AddData(&nl.Nfgenmsg{
+		NfgenFamily: uint8(unix.AF_NETLINK),
+		Version:     nl.NFNETLINK_V0,
+		ResId:       0,
+	})
+	req.AddData(nl.NewRtAttr(nl.IPSET_ATTR_PROTOCOL, nl.Uint8Attr(nl.IPSET_PROTOCOL)))
+	req.AddData(nl.NewRtAttr(nl.IPSET_ATTR_SETNAME, nl.ZeroTerminated(setName)))
+	req.AddData(&nl.Uint32Attribute{Type: nl.IPSET_ATTR_LINENO | nl.NLA_F_NET_BYTEORDER, Value: 1})
+
+	adt := nl.NewRtAttr(nl.IPSET_ATTR_ADT|int(nl.NLA_F_NESTED), nil)
+	for i, e := range entries {
+		data := nl.NewRtAttr(nl.IPSET_ATTR_DATA|int(nl.NLA_F_NESTED), nil)
+		data.AddChild(&nl.Uint32Attribute{Type: nl.IPSET_ATTR_TIMEOUT | nl.NLA_F_NET_BYTEORDER, Value: e.timeout})
+		ipAttr := nl.NewRtAttr(ipAttrType|int(nl.NLA_F_NET_BYTEORDER), e.ip)
+		data.AddChild(nl.NewRtAttr(nl.IPSET_ATTR_IP|int(nl.NLA_F_NESTED), ipAttr.Serialize()))
+		if e.cidr != 0 {
+			data.AddChild(nl.NewRtAttr(nl.IPSET_ATTR_CIDR, nl.Uint8Attr(e.cidr)))
+		}
+		data.AddChild(&nl.Uint32Attribute{Type: nl.IPSET_ATTR_LINENO | nl.NLA_F_NET_BYTEORDER, Value: uint32(i + 1)})
+		adt.AddChild(data)
+	}
+	req.AddData(adt)
+	return req
+}
+
+func (r *IPSet) execIpsetBatchAdd(setName string, ipAttrType int, entries []ipsetBatchEntry) error {
+	var sock *nl.SocketHandle
+	if r.nh != nil {
+		sock = r.nh.ipsetSock
+	}
+	req := buildIpsetBatchAddRequest(setName, ipAttrType, entries, sock)
+	_, err := req.Execute(unix.NETLINK_NETFILTER, 0)
+	if err != nil {
+		if errno, ok := err.(syscall.Errno); ok && int(errno) >= nl.IPSET_ERR_PRIVATE {
+			return nl.IPSetError(uintptr(errno))
+		}
+	}
+	return err
+}
+
+// AddIPv4Subnets adds IPv4 entries in IPSET_ATTR_ADT batches, falling back
+// to per-entry adds on any batch error so valid entries still get installed.
+func (r *IPSet) AddIPv4Subnets(want map[IPv4Subnet]IPSetTimeout) error {
+	if !r.ipv4 {
+		return nil
+	}
+	return addSubnetsBatch(r, "_4", nl.IPSET_ATTR_IPADDR_IPV4, want,
+		func(s *IPv4Subnet) ([]byte, uint8) { return s.Address[:], s.CIDR },
+		r.addIPv4SubnetLocked,
+	)
+}
+
+// AddIPv6Subnets adds IPv6 entries in IPSET_ATTR_ADT batches, falling back
+// to per-entry adds on any batch error so valid entries still get installed.
+func (r *IPSet) AddIPv6Subnets(want map[IPv6Subnet]IPSetTimeout) error {
+	if !r.ipv6 {
+		return nil
+	}
+	return addSubnetsBatch(r, "_6", nl.IPSET_ATTR_IPADDR_IPV6, want,
+		func(s *IPv6Subnet) ([]byte, uint8) { return s.Address[:], s.CIDR },
+		r.addIPv6SubnetLocked,
+	)
+}
+
+func addSubnetsBatch[S interface {
+	comparable
+	fmt.Stringer
+}](
+	r *IPSet,
+	suffix string,
+	ipAttrType int,
+	want map[S]IPSetTimeout,
+	extract func(*S) ([]byte, uint8),
+	addOne func(S, IPSetTimeout) error,
+) error {
+	if len(want) == 0 || !r.enabled.Load() {
+		return nil
+	}
+	size := min(len(want), ipsetBatchSize)
+	batch := make([]S, 0, size)
+	ttls := make([]IPSetTimeout, 0, size)
+	encoded := make([]ipsetBatchEntry, 0, size)
+
+	var failed int
+	var first error
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		r.locker.Lock()
+		defer r.locker.Unlock()
+		if !r.enabled.Load() {
+			return
+		}
+		if err := r.execIpsetBatchAdd(r.ipsetName+suffix, ipAttrType, encoded); err != nil {
+			log.Debug().Err(err).Int("count", len(batch)).Str("set", r.ipsetName+suffix).Msg("ipset batch add failed, falling back to per-entry")
+			for i, subnet := range batch {
+				if addErr := addOne(subnet, ttls[i]); addErr != nil {
+					log.Error().Err(addErr).Str("subnet", subnet.String()).Msg("failed to add subnet")
+					if failed == 0 {
+						first = fmt.Errorf("failed to add %s: %w", subnet, addErr)
+					}
+					failed++
+				}
+			}
+		}
+	}
+
+	for subnet, ttl := range want {
+		t := uint32(0)
+		if ttl != nil {
+			t = *ttl
+		}
+		batch = append(batch, subnet)
+		ttls = append(ttls, ttl)
+		ip, cidr := extract(&batch[len(batch)-1])
+		encoded = append(encoded, ipsetBatchEntry{ip: ip, cidr: cidr, timeout: t})
+		if len(batch) == ipsetBatchSize {
+			flush()
+			batch, ttls, encoded = batch[:0], ttls[:0], encoded[:0]
+		}
+	}
+	flush()
+	if failed > 1 {
+		return fmt.Errorf("%w (and %d more)", first, failed-1)
+	}
+	return first
+}
+
 func (r *IPSet) DelIPv4Subnet(subnet IPv4Subnet) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -125,7 +282,7 @@ func (r *IPSet) DelIPv4Subnet(subnet IPv4Subnet) error {
 		return nil
 	}
 
-	err := netlink.IpsetDel(r.ipsetName+"_4", &netlink.IPSetEntry{
+	err := r.nl().IpsetDel(r.ipsetName+"_4", &netlink.IPSetEntry{
 		IP:   subnet.Address[:],
 		CIDR: subnet.CIDR,
 	})
@@ -144,7 +301,7 @@ func (r *IPSet) DelIPv6Subnet(subnet IPv6Subnet) error {
 		return nil
 	}
 
-	err := netlink.IpsetDel(r.ipsetName+"_6", &netlink.IPSetEntry{
+	err := r.nl().IpsetDel(r.ipsetName+"_6", &netlink.IPSetEntry{
 		IP:   subnet.Address[:],
 		CIDR: subnet.CIDR,
 	})
@@ -165,7 +322,7 @@ func (r *IPSet) ListIPv4Subnets() (map[IPv4Subnet]IPSetTimeout, error) {
 
 	addresses := make(map[IPv4Subnet]IPSetTimeout)
 
-	list, err := netlink.IpsetList(r.ipsetName + "_4")
+	list, err := r.nl().IpsetList(r.ipsetName + "_4")
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +354,7 @@ func (r *IPSet) ListIPv6Subnets() (map[IPv6Subnet]IPSetTimeout, error) {
 
 	addresses := make(map[IPv6Subnet]IPSetTimeout)
 
-	list, err := netlink.IpsetList(r.ipsetName + "_6")
+	list, err := r.nl().IpsetList(r.ipsetName + "_6")
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +378,7 @@ func (r *IPSet) ListIPv6Subnets() (map[IPv6Subnet]IPSetTimeout, error) {
 
 func (r *IPSet) ipsetCreate() error {
 	if r.ipv4 {
-		err := netlink.IpsetCreate(r.ipsetName+"_4", "hash:net", netlink.IpsetCreateOptions{
+		err := r.nl().IpsetCreate(r.ipsetName+"_4", "hash:net", netlink.IpsetCreateOptions{
 			Timeout: func(i uint32) *uint32 { return &i }(300),
 			Family:  unix.AF_INET,
 		})
@@ -231,7 +388,7 @@ func (r *IPSet) ipsetCreate() error {
 	}
 
 	if r.ipv6 {
-		err := netlink.IpsetCreate(r.ipsetName+"_6", "hash:net", netlink.IpsetCreateOptions{
+		err := r.nl().IpsetCreate(r.ipsetName+"_6", "hash:net", netlink.IpsetCreateOptions{
 			Timeout: func(i uint32) *uint32 { return &i }(300),
 			Family:  unix.AF_INET6,
 		})
@@ -246,13 +403,13 @@ func (r *IPSet) ipsetCreate() error {
 func (r *IPSet) ipsetDestroy() error {
 	var errs []error
 	if r.ipv4 {
-		err := netlink.IpsetDestroy(r.ipsetName + "_4")
+		err := r.nl().IpsetDestroy(r.ipsetName + "_4")
 		if err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)
 		}
 	}
 	if r.ipv6 {
-		err := netlink.IpsetDestroy(r.ipsetName + "_6")
+		err := r.nl().IpsetDestroy(r.ipsetName + "_6")
 		if err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)
 		}
@@ -334,14 +491,14 @@ func (r *IPSet) Swap(other *IPSet) error {
 		return errors.New("failed to swap ipsets: mismatched IP families")
 	}
 	if r.ipv4 {
-		if err := netlink.IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); err != nil {
+		if err := r.nl().IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); err != nil {
 			return fmt.Errorf("failed to swap ipv4 ipsets: %w", err)
 		}
 	}
 	if r.ipv6 {
-		if err := netlink.IpsetSwap(r.ipsetName+"_6", other.ipsetName+"_6"); err != nil {
+		if err := r.nl().IpsetSwap(r.ipsetName+"_6", other.ipsetName+"_6"); err != nil {
 			if r.ipv4 {
-				if backErr := netlink.IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); backErr != nil {
+				if backErr := r.nl().IpsetSwap(r.ipsetName+"_4", other.ipsetName+"_4"); backErr != nil {
 					err = errors.Join(err, fmt.Errorf("failed to swap ipv4 ipsets back: %w", backErr))
 				}
 			}
@@ -354,6 +511,7 @@ func (r *IPSet) Swap(other *IPSet) error {
 
 func (nh *Helper) IPSet(name string) *IPSet {
 	return &IPSet{
+		nh:        nh,
 		ipsetName: nh.IpsetPrefix + name,
 		ipv4:      nh.IPTables4 != nil,
 		ipv6:      nh.IPTables6 != nil,
@@ -379,7 +537,7 @@ func (nh *Helper) CleanIPSets() error {
 	if nh.IpsetPrefix == "" {
 		return errors.New("ipset prefix is empty, refusing to destroy every ipset")
 	}
-	sets, err := netlink.IpsetListAll()
+	sets, err := nh.nl().IpsetListAll()
 	if err != nil {
 		return fmt.Errorf("failed to list ipsets: %w", err)
 	}
@@ -388,7 +546,7 @@ func (nh *Helper) CleanIPSets() error {
 		if !isOwnIPSet(set.SetName, nh.IpsetPrefix) {
 			continue
 		}
-		if err := netlink.IpsetDestroy(set.SetName); err != nil && !os.IsNotExist(err) {
+		if err := nh.nl().IpsetDestroy(set.SetName); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("failed to destroy ipset %s: %w", set.SetName, err))
 		}
 	}
