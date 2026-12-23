@@ -107,22 +107,23 @@ func (r *Records) GetAliases(domainName string) []string {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
-	result := []string{domainName}
-	queue := []string{domainName}
-	seen := make(map[string]struct{})
+	direct := r.reverseAliases[domainName]
+	if len(direct) == 0 {
+		return []string{domainName}
+	}
+
+	result := make([]string, 1, 1+len(direct))
+	result[0] = domainName
+	seen := make(map[string]struct{}, 1+len(direct))
 	seen[domainName] = struct{}{}
 
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-
-		for _, pointing := range r.reverseAliases[current] {
+	for head := 0; head < len(result); head++ {
+		for _, pointing := range r.reverseAliases[result[head]] {
 			if _, ok := seen[pointing]; ok {
 				continue
 			}
 			seen[pointing] = struct{}{}
 			result = append(result, pointing)
-			queue = append(queue, pointing)
 		}
 	}
 
@@ -137,8 +138,7 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 	defer r.locker.RUnlock()
 
 	now := time.Now()
-	seen := make(map[string]struct{})
-	seen[domainName] = struct{}{}
+	var seen map[string]struct{}
 
 	for {
 		if addresses, ok := r.addresses[domainName]; ok && len(addresses) > 0 {
@@ -163,6 +163,9 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 		}
 
 		// Защита от циклов
+		if seen == nil {
+			seen = map[string]struct{}{domainName: {}}
+		}
 		if _, ok := seen[alias.Alias]; ok {
 			return nil
 		}
@@ -181,20 +184,30 @@ func (r *Records) GetTargets(domainName string) []string {
 	if len(r.addresses[domainName]) == 0 {
 		return nil
 	}
+	alias, ok := r.aliases[domainName]
+	if !ok {
+		return nil
+	}
 	now := time.Now()
-	seen := map[string]struct{}{domainName: {}}
-	var targets []string
+	if now.After(alias.Deadline) {
+		return nil
+	}
+	targets := []string{alias.Alias}
+	next, ok := r.aliases[alias.Alias]
+	if !ok || now.After(next.Deadline) || next.Alias == domainName || next.Alias == alias.Alias {
+		return targets
+	}
+	seen := map[string]struct{}{domainName: {}, alias.Alias: {}}
 	for {
-		alias, ok := r.aliases[domainName]
-		if !ok || now.After(alias.Deadline) {
+		if _, ok := seen[next.Alias]; ok {
 			return targets
 		}
-		domainName = alias.Alias
-		if _, ok := seen[domainName]; ok {
+		seen[next.Alias] = struct{}{}
+		targets = append(targets, next.Alias)
+		next, ok = r.aliases[next.Alias]
+		if !ok || now.After(next.Deadline) {
 			return targets
 		}
-		seen[domainName] = struct{}{}
-		targets = append(targets, domainName)
 	}
 }
 

@@ -355,3 +355,31 @@ func TestCaseInsensitiveDomains(t *testing.T) {
 		t.Fatalf("ListKnownDomains() = %v, want 2 canonical domains", r.ListKnownDomains())
 	}
 }
+
+func TestGetTargetsFastAndCyclePaths(t *testing.T) {
+	r := New()
+	r.AddAddress("direct.com", []byte{1, 1, 1, 1}, 60)
+	if got := r.GetTargets("direct.com"); got != nil {
+		t.Fatalf("GetTargets(direct.com) = %v, want nil", got)
+	}
+
+	r.AddAddress("onehop.com", []byte{1, 1, 1, 2}, 60)
+	r.AddAlias("onehop.com", "cdn.net", 60)
+	if got := r.GetTargets("onehop.com"); !slices.Equal(got, []string{"cdn.net"}) {
+		t.Fatalf("GetTargets(onehop.com) = %v, want [cdn.net]", got)
+	}
+
+	r.AddAddress("chain.com", []byte{1, 1, 1, 3}, 60)
+	r.AddAlias("chain.com", "mid.net", 60)
+	r.AddAlias("mid.net", "leaf.net", 60)
+	if got := r.GetTargets("chain.com"); !slices.Equal(got, []string{"mid.net", "leaf.net"}) {
+		t.Fatalf("GetTargets(chain.com) = %v, want [mid.net leaf.net]", got)
+	}
+
+	r.AddAddress("loop1.com", []byte{1, 1, 1, 4}, 60)
+	r.AddAlias("loop1.com", "loop2.com", 60)
+	r.AddAlias("loop2.com", "loop1.com", 60)
+	if got := r.GetTargets("loop1.com"); !slices.Equal(got, []string{"loop2.com"}) {
+		t.Fatalf("GetTargets(loop1.com) = %v, want [loop2.com]", got)
+	}
+}
