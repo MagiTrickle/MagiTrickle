@@ -5,6 +5,7 @@ package netfilterTools
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"magitrickle/utils/iptables"
@@ -42,13 +43,16 @@ func TestRouterHooksDispatchChain(t *testing.T) {
 	_, fake := newTestRouter(t)
 
 	for _, hook := range routerHooks {
-		want := [][]string{{"-j", "FOREIGN"}, {"-j", "MT_ROUTING"}}
+		want := [][]string{{"-j", "FOREIGN"}, append(slices.Clone(hook.args), "-j", "MT_ROUTING")}
 		if got := fake.GetRules(hook.table, hook.chain); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s %s = %v, want %v", hook.table, hook.chain, got, want)
 		}
 		if !fake.ChainExists(hook.table, "MT_ROUTING") {
 			t.Errorf("%s MT_ROUTING does not exist", hook.table)
 		}
+	}
+	if got := fake.GetRules("mangle", "PREROUTING")[1]; !reflect.DeepEqual(got, []string{"!", "-i", "lo", "-j", "MT_ROUTING"}) {
+		t.Errorf("mangle PREROUTING jump = %v, want [! -i lo -j MT_ROUTING]", got)
 	}
 }
 

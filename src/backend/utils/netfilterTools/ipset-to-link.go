@@ -114,14 +114,16 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 		return fmt.Errorf("failed to create chain: %w", err)
 	}
 
-	err = ipt.Append("nat", r.chainName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "MASQUERADE")
-	if err != nil {
-		return fmt.Errorf("failed to create rule: %w", err)
-	}
-	if r.nh.FakeIP {
-		err = ipt.Append("nat", r.chainName, append(slices.Clone(byMark), "-j", "MASQUERADE")...)
+	if r.ifaceName != Blackhole {
+		err = ipt.Append("nat", r.chainName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "MASQUERADE")
 		if err != nil {
 			return fmt.Errorf("failed to create rule: %w", err)
+		}
+		if r.nh.FakeIP {
+			err = ipt.Append("nat", r.chainName, append(slices.Clone(byMark), "-j", "MASQUERADE")...)
+			if err != nil {
+				return fmt.Errorf("failed to create rule: %w", err)
+			}
 		}
 	}
 

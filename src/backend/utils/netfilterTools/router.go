@@ -30,10 +30,15 @@ func (e *RouteError) Unwrap() error {
 }
 
 // Встроенные цепочки, из которых Router вызывает цепочки маршрутов.
-var routerHooks = []struct{ table, chain string }{
-	{"filter", "FORWARD"},
-	{"mangle", "PREROUTING"},
-	{"nat", "POSTROUTING"},
+// В mangle PREROUTING исключаем lo: локальный трафик роутера на 127.0.0.1/::1
+// не должен попадать в маршрутизацию, даже если этот адрес оказался в ipset.
+var routerHooks = []struct {
+	table, chain string
+	args         []string
+}{
+	{"filter", "FORWARD", nil},
+	{"mangle", "PREROUTING", []string{"!", "-i", "lo"}},
+	{"nat", "POSTROUTING", nil},
 }
 
 // RouteSpec описывает маршрут: трафик на адреса из ipset Name уходит в
@@ -547,7 +552,8 @@ func (rt *Router) hook(ipt *iptables.IPTables) error {
 		if err := ipt.RegisterChainOverride(hook.table, rt.chainName); err != nil {
 			return fmt.Errorf("failed to create chain: %w", err)
 		}
-		if err := ipt.Append(hook.table, hook.chain, "-j", rt.chainName); err != nil {
+		args := append(slices.Clone(hook.args), "-j", rt.chainName)
+		if err := ipt.Append(hook.table, hook.chain, args...); err != nil {
 			return fmt.Errorf("failed to link chain to %s %s: %w", hook.table, hook.chain, err)
 		}
 	}
@@ -560,7 +566,8 @@ func (rt *Router) hook(ipt *iptables.IPTables) error {
 func (rt *Router) unhook(ipt *iptables.IPTables) error {
 	var errs []error
 	for _, hook := range routerHooks {
-		if err := ipt.Delete(hook.table, hook.chain, "-j", rt.chainName); err != nil {
+		args := append(slices.Clone(hook.args), "-j", rt.chainName)
+		if err := ipt.Delete(hook.table, hook.chain, args...); err != nil {
 			errs = append(errs, fmt.Errorf("failed to unlink chain from %s %s: %w", hook.table, hook.chain, err))
 		}
 		if err := ipt.RegisterChainDelete(hook.table, rt.chainName); err != nil {
