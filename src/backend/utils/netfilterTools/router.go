@@ -69,6 +69,7 @@ type routeLink interface {
 	enable() error
 	disable() error
 	chainName() string
+	routeMark() uint32
 	setRouteGuard(enabled bool) error
 	linkUpHook(event netlink.LinkUpdate) error
 	addrChangeHook(event netlink.AddrUpdate) error
@@ -108,7 +109,8 @@ type netlinkLink struct{ *IPSetToLink }
 
 func (l netlinkLink) enable() error                  { return l.IPSetToLink.Enable() }
 func (l netlinkLink) disable() error                 { return l.IPSetToLink.Disable() }
-func (l netlinkLink) chainName() string              { return l.IPSetToLink.ChainName() }
+func (l netlinkLink) chainName() string                { return l.IPSetToLink.ChainName() }
+func (l netlinkLink) routeMark() uint32                { return l.IPSetToLink.Mark() }
 func (l netlinkLink) setRouteGuard(enabled bool) error { return l.IPSetToLink.SetRouteGuard(enabled) }
 func (l netlinkLink) linkUpHook(event netlink.LinkUpdate) error {
 	return l.IPSetToLink.LinkUpHook(event)
@@ -151,6 +153,9 @@ type Router struct {
 	prepared map[string]*Route // подняты Prepare и ждут Commit
 
 	policy PolicyScope
+
+	onMarksChanged func([]uint32)
+	lastMarks      []uint32
 
 	// dispatched — цепочки и политика, которые сейчас применяет диспетчер, если
 	// dispatchedValid; иначе состояние диспетчера неизвестно.
@@ -265,8 +270,56 @@ func (rt *Router) RefreshPolicy() error {
 	return rt.dispatch(rt.active)
 }
 
+// ActiveMarks returns sorted, deduplicated non-zero route marks currently dispatched by Router.
+func (rt *Router) ActiveMarks() []uint32 {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.activeMarksLocked()
+}
+
+// OnMarksChanged registers a callback invoked (outside Router's lock) whenever active route marks change.
+func (rt *Router) OnMarksChanged(fn func([]uint32)) {
+	rt.mu.Lock()
+	rt.onMarksChanged = fn
+	rt.mu.Unlock()
+}
+
+func (rt *Router) activeMarksLocked() []uint32 {
+	if len(rt.active) == 0 {
+		return nil
+	}
+	marks := make([]uint32, 0, len(rt.active))
+	for _, route := range rt.active {
+		if m := route.link.routeMark(); m != 0 {
+			marks = append(marks, m)
+		}
+	}
+	slices.Sort(marks)
+	return slices.Compact(marks)
+}
+
+func (rt *Router) prepareMarksNotifyLocked() func() {
+	marks := rt.activeMarksLocked()
+	if slices.Equal(marks, rt.lastMarks) {
+		return nil
+	}
+	rt.lastMarks = marks
+	cb := rt.onMarksChanged
+	if cb == nil {
+		return nil
+	}
+	arg := slices.Clone(marks)
+	return func() { cb(arg) }
+}
+
 // Disable снимает все маршруты и удаляет диспетчерские цепочки.
 func (rt *Router) Disable() error {
+	var notify func()
+	defer func() {
+		if notify != nil {
+			notify()
+		}
+	}()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
@@ -284,6 +337,7 @@ func (rt *Router) Disable() error {
 	rt.dispatched, rt.dispatchedValid = nil, false
 	rt.release(nil)
 	rt.active, rt.prepared = nil, make(map[string]*Route)
+	notify = rt.prepareMarksNotifyLocked()
 	return errors.Join(errs...)
 }
 
@@ -413,6 +467,12 @@ func instanceName(name string, slot int) string {
 // Если что-то не удалось, возвращается прежнее состояние. Ошибки снятия
 // лишнего только логируются: на трафик оно уже не влияет.
 func (rt *Router) Commit(routes []*Route) error {
+	var notify func()
+	defer func() {
+		if notify != nil {
+			notify()
+		}
+	}()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
@@ -459,6 +519,7 @@ func (rt *Router) Commit(routes []*Route) error {
 	}
 	rt.release(routes)
 	rt.active, rt.prepared = slices.Clone(routes), make(map[string]*Route)
+	notify = rt.prepareMarksNotifyLocked()
 	return nil
 }
 

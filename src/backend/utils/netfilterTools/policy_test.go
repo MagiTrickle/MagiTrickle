@@ -239,3 +239,86 @@ func TestDNSQueuePolicyGuards(t *testing.T) {
 		t.Fatalf("off MT_DNSQ len = %d, want 4", len(got))
 	}
 }
+
+func TestDNSQueueIncludeAcceptsActiveRouteMarks(t *testing.T) {
+	fake := iptables.NewFakeIPTables(iptables.ProtocolIPv4)
+	ipt := iptables.NewIPTables(fake)
+	_ = ipt.RegisterChainPatch("mangle", "POSTROUTING")
+	q := (&Helper{ChainPrefix: "MT_", IPTables4: ipt}).DNSQueue("DNSQ", 3553)
+	if err := q.Enable(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := q.SetPolicy(PolicyScope{Mode: PolicyTrafficInclude, Mark: 0xffffd00}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SetRouteMarks([]uint32{0x4d61676a, 0x4d616769, 0x4d616769, 0}); err != nil {
+		t.Fatal(err)
+	}
+
+	wantDispatch := [][]string{
+		{"-m", "connmark", "--mark", "0xffffd00/0xfffffff", "-g", "MT_DNSQ_Q"},
+		{"-m", "connmark", "--mark", "0x4d616769", "-g", "MT_DNSQ_Q"},
+		{"-m", "connmark", "--mark", "0x4d61676a", "-g", "MT_DNSQ_Q"},
+	}
+	if got := fake.GetRules("mangle", "MT_DNSQ"); !reflect.DeepEqual(got, wantDispatch) {
+		t.Fatalf("include dispatch MT_DNSQ = %v, want %v", got, wantDispatch)
+	}
+	if got := fake.GetRules("mangle", "MT_DNSQ_Q"); len(got) != 4 {
+		t.Fatalf("MT_DNSQ_Q len = %d, want 4", len(got))
+	}
+
+	// Switching to exclude must drop the subchain and keep the flat guard.
+	if err := q.SetPolicy(PolicyScope{Mode: PolicyTrafficExclude, Mark: 0xffffd00}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.ChainExists("mangle", "MT_DNSQ_Q") {
+		t.Fatal("MT_DNSQ_Q still exists after switching to exclude")
+	}
+	if got := fake.GetRules("mangle", "MT_DNSQ"); len(got) != 5 || !reflect.DeepEqual(got[0], []string{"-m", "connmark", "--mark", "0xffffd00/0xfffffff", "-j", "RETURN"}) {
+		t.Fatalf("exclude MT_DNSQ = %v", got)
+	}
+
+	// Re-enabling include re-creates the subchain with stored route marks; Disable cleans both chains.
+	if err := q.SetPolicy(PolicyScope{Mode: PolicyTrafficInclude, Mark: 0xffffd00}); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.ChainExists("mangle", "MT_DNSQ_Q") {
+		t.Fatal("MT_DNSQ_Q missing after returning to include")
+	}
+	if err := q.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if fake.ChainExists("mangle", "MT_DNSQ") || fake.ChainExists("mangle", "MT_DNSQ_Q") {
+		t.Fatal("MT_DNSQ or MT_DNSQ_Q still exists after Disable")
+	}
+}
+
+func TestRouterNotifiesRouteMarksOnCommitAndDisable(t *testing.T) {
+	kr := newKernelRouter(t)
+	nextMark := uint32(0x4d616769)
+	kr.Router.newLink = func(name, iface string) routeLink {
+		l := &fakeLink{chain: "MT_" + name, mark: nextMark}
+		nextMark++
+		kr.links[name] = l
+		return l
+	}
+
+	var observed [][]uint32
+	kr.OnMarksChanged(func(marks []uint32) {
+		observed = append(observed, marks)
+	})
+
+	if _, err := kr.apply(t, RouteSpec{Name: "a", Interface: "wg0"}, RouteSpec{Name: "b", Interface: "wg1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed) != 1 || !reflect.DeepEqual(observed[0], []uint32{0x4d616769, 0x4d61676a}) {
+		t.Fatalf("observed after apply = %v, want [[0x4d616769 0x4d61676a]]", observed)
+	}
+	if err := kr.Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed) != 2 || len(observed[1]) != 0 {
+		t.Fatalf("observed after Disable = %v, want second entry empty", observed)
+	}
+}

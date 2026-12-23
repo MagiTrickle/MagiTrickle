@@ -81,10 +81,17 @@ func computePolicyScope(cfg models.AppConfigKeeneticPolicy, res keeneticPolicyRe
 
 func (a *App) setRouter(rt *netfilterTools.Router) {
 	a.keeneticPolicy.mu.Lock()
-	defer a.keeneticPolicy.mu.Unlock()
 	a.router = rt
+	q := a.dnsQueue
+	var marks []uint32
 	if rt != nil {
+		rt.OnMarksChanged(a.onRouterMarksChanged)
 		_ = rt.SetPolicy(computePolicyScope(a.cfg().KeeneticPolicy, a.keeneticPolicy.resolution, a.keeneticPolicy.mark))
+		marks = rt.ActiveMarks()
+	}
+	a.keeneticPolicy.mu.Unlock()
+	if q != nil {
+		_ = q.SetRouteMarks(marks)
 	}
 }
 
@@ -93,7 +100,28 @@ func (a *App) setDNSQueue(q *netfilterTools.DNSQueue) {
 	defer a.keeneticPolicy.mu.Unlock()
 	a.dnsQueue = q
 	if q != nil {
+		if a.router != nil {
+			_ = q.SetRouteMarks(a.router.ActiveMarks())
+		}
 		_ = q.SetPolicy(computePolicyScope(a.cfg().KeeneticPolicy, a.keeneticPolicy.resolution, a.keeneticPolicy.mark))
+	}
+}
+
+func (a *App) onRouterMarksChanged(marks []uint32) {
+	a.keeneticPolicy.mu.Lock()
+	q := a.dnsQueue
+	a.keeneticPolicy.mu.Unlock()
+	if q == nil {
+		return
+	}
+	if err := q.SetRouteMarks(marks); err != nil {
+		a.keeneticPolicy.mu.Lock()
+		a.keeneticPolicy.applyErr = fmt.Errorf("dns queue route marks: %w", err)
+		a.keeneticPolicy.mu.Unlock()
+		if trigger := a.keeneticPolicy.requestRetry.Load(); trigger != nil && *trigger != nil {
+			(*trigger)()
+		}
+		log.Error().Err(err).Msg("failed to update DNS queue route marks")
 	}
 }
 

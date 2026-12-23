@@ -87,8 +87,11 @@ jobs:
         working-directory: .
         run: |
           make build_frontend
+          make build_frontend WEBUI_TARGET=magitrickle-keenetic
           make --no-print-directory _return_export_dynamic_env > .build/package.env
           . .build/package.env
-          export PW_PREVIEW_DIR="$PWD/.build/frontend" PW_PACKAGE_VERSION="$PKG_VERSION_DISPLAY"
+          export PW_PACKAGE_VERSION="$PKG_VERSION_DISPLAY"
+          ROOT="$PWD"
           cd src/frontend
-          bun run test:e2e:mt --workers=2
+          PW_PREVIEW_DIR="$ROOT/.build/frontend-magitrickle" bun run test:e2e:mt --workers=2
+          PW_PREVIEW_DIR="$ROOT/.build/frontend-magitrickle-keenetic" bun run test:e2e:mt:kn --workers=2

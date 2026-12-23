@@ -124,7 +124,9 @@ func TestKeeneticRouterSpecificAPIGetPolicies(t *testing.T) {
 			"Policy0": {"description": "VPN", "mark": "ffffd00"},
 			"Policy2": {"mark": 0},
 			"Policy3": {"description": "Unready"},
-			"Policy4": {"description": "", "mark": null}
+			"Policy4": {"description": "", "mark": null},
+			"Policy5": {"description": "Legacy32", "mark": "fffffd00"},
+			"Policy6": {"description": "LegacyInt32", "mark": 4294966529}
 		}`))
 	}))
 	defer server.Close()
@@ -134,8 +136,8 @@ func TestKeeneticRouterSpecificAPIGetPolicies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPolicies returned error: %v", err)
 	}
-	if len(policies) != 5 {
-		t.Fatalf("len(policies) = %d, want 5", len(policies))
+	if len(policies) != 7 {
+		t.Fatalf("len(policies) = %d, want 7", len(policies))
 	}
 
 	want := []struct {
@@ -148,6 +150,8 @@ func TestKeeneticRouterSpecificAPIGetPolicies(t *testing.T) {
 		{"Policy2", "Policy2", 0, true},
 		{"Policy3", "Unready", 0, false},
 		{"Policy4", "Policy4", 0, false},
+		{"Policy5", "Legacy32", 0x0ffffd00, true},
+		{"Policy6", "LegacyInt32", 0x0ffffd01, true},
 	}
 	for i, w := range want {
 		got := policies[i]
@@ -165,9 +169,11 @@ func TestParseKeeneticPoliciesEdgeCases(t *testing.T) {
 	invalid := map[string]string{
 		"empty":             ``,
 		"array":             `[]`,
-		"rci status error":  `{"status":[{"status":"error"}]}`,
-		"mark too large":    `{"Policy0":{"mark":"10000000"}}`,
-		"negative mark":     `{"Policy0":{"mark":-1}}`,
+		"rci status error":   `{"status":[{"status":"error"}]}`,
+		"empty policy bits":  `{"Policy0":{"mark":"10000000"}}`,
+		"mark over 32 bits":  `{"Policy0":{"mark":"100000000"}}`,
+		"int over 32 bits":   `{"Policy0":{"mark":4294967296}}`,
+		"negative mark":      `{"Policy0":{"mark":-1}}`,
 		"float mark":        `{"Policy0":{"mark":1.5}}`,
 		"bad hex":           `{"Policy0":{"mark":"xyz"}}`,
 		"non-object entry":  `{"Policy0":"bad"}`,

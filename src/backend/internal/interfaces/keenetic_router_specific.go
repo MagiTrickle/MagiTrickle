@@ -235,6 +235,10 @@ func parseKeeneticPolicyMark(raw json.RawMessage) (uint32, error) {
 	if len(trimmed) == 0 {
 		return 0, errors.New("empty mark")
 	}
+	var (
+		v   uint64
+		err error
+	)
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(trimmed, &s); err != nil {
@@ -244,21 +248,26 @@ func parseKeeneticPolicyMark(raw json.RawMessage) (uint32, error) {
 		if s == "" || len(s) > 8 {
 			return 0, fmt.Errorf("invalid hex mark %q", s)
 		}
-		v, err := strconv.ParseUint(s, 16, 32)
-		if err != nil || v > keeneticPolicyMarkMask {
+		v, err = strconv.ParseUint(s, 16, 32)
+		if err != nil {
 			return 0, fmt.Errorf("mark %q out of range", s)
 		}
-		return uint32(v), nil
+	} else {
+		// Accept non-negative integer JSON numbers without fractional part.
+		if trimmed[0] < '0' || trimmed[0] > '9' {
+			return 0, fmt.Errorf("invalid mark token %q", string(trimmed))
+		}
+		v, err = strconv.ParseUint(string(trimmed), 10, 32)
+		if err != nil {
+			return 0, fmt.Errorf("mark %q out of range", string(trimmed))
+		}
 	}
-	// Accept non-negative integer JSON numbers without fractional part.
-	if trimmed[0] < '0' || trimmed[0] > '9' {
-		return 0, fmt.Errorf("invalid mark token %q", string(trimmed))
+	// Keenetic CLI/RCI may report 32-bit marks (e.g. fffffd00) while policy matching uses the lower 28 bits.
+	masked := uint32(v) & keeneticPolicyMarkMask
+	if v != 0 && masked == 0 {
+		return 0, fmt.Errorf("mark %s has empty policy bits", string(trimmed))
 	}
-	v, err := strconv.ParseUint(string(trimmed), 10, 32)
-	if err != nil || v > keeneticPolicyMarkMask {
-		return 0, fmt.Errorf("mark %q out of range", string(trimmed))
-	}
-	return uint32(v), nil
+	return masked, nil
 }
 
 func (a *KeeneticRouterSpecificAPI) baseURL() string {

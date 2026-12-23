@@ -46,6 +46,13 @@ func (r *IPSetToLink) ChainName() string {
 	return r.chainName
 }
 
+// Mark возвращает fwmark/connmark, выделенный маршруту.
+func (r *IPSetToLink) Mark() uint32 {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	return r.mark
+}
+
 // SetRouteGuard включает/выключает проверку connmark маршрута в цепочках filter и nat,
 // чтобы исключённые политикой клиенты не попадали под ACCEPT/MASQUERADE общего ipset.
 // Изменения только ставятся в очередь; Commit вызывает Router.
