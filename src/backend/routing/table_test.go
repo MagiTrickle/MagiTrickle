@@ -285,10 +285,16 @@ func TestAddAddressesRoutesMatchingRuleSetsByAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	table.AddAddresses(
+	matches := table.AddAddresses(
 		[]string{"cdn.net", "www.example.com"},
 		[]Address{{IP: net.IPv4(4, 4, 4, 4).To4(), TTL: 60}, {IP: net.ParseIP("2001:db8::1"), TTL: 60}},
 	)
+	if want := table.Match([]string{"cdn.net", "www.example.com"}); !reflect.DeepEqual(matches, want) {
+		t.Errorf("AddAddresses matches = %+v, want %+v", matches, want)
+	}
+	if empty := table.AddAddresses([]string{"www.example.com"}, nil); empty != nil {
+		t.Errorf("AddAddresses with empty addresses returned %+v, want nil", empty)
+	}
 
 	sub := router.routes["00000009"]
 	if ttl := sub.v4[host4(4, 4, 4, 4)]; ttl == nil || *ttl != 60 {

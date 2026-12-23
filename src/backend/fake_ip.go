@@ -107,7 +107,7 @@ type fakeAnswer struct {
 //
 // Адреса записываются за именем из вопроса, а не из самой записи: разные домены на одном CDN часто указывают на одно
 // имя через CNAME, и по нему их не различить.
-func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, canModify bool) (reply dns.Msg, changed bool) {
+func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, canModify bool) (reply dns.Msg, changed bool, matched dnsMatchCache) {
 	cfg := a.cfg()
 	extraTTL := uint32(cfg.Netfilter.IPSet.AdditionalTTL.Seconds())
 	name := normalizeDomain(msg.Question[0].Name)
@@ -165,6 +165,16 @@ func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, can
 	}
 
 	table := a.routing.Load()
+	debugEnabled := log.Debug().Enabled()
+	var idStr, clientAddrStr string
+	if debugEnabled {
+		idStr = formatID(msg.Id)
+		clientAddrStr = addrString(clientAddr)
+	}
+	var routed []routing.Address
+	if table != nil && len(answers) > 0 {
+		routed = make([]routing.Address, 0, len(answers))
+	}
 	for _, answer := range answers {
 		if answer.drop {
 			continue
@@ -178,21 +188,30 @@ func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, can
 		if answer.fake.IsValid() {
 			address.IP, address.Real = answer.fake.AsSlice(), answer.real.AsSlice()
 		}
-		log.Debug().
-			Str("id", formatID(msg.Id)).
-			Str("name", name).
-			Str("address", address.IP.String()).
-			Str("realAddress", answer.real.String()).
-			Int("ttl", int(answer.rr.Header().Ttl)).
-			Str("clientAddr", addrString(clientAddr)).
-			Str("network", network).
-			Msg("processing address record")
+		if debugEnabled {
+			log.Debug().
+				Str("id", idStr).
+				Str("name", name).
+				Str("address", address.IP.String()).
+				Str("realAddress", answer.real.String()).
+				Int("ttl", int(answer.rr.Header().Ttl)).
+				Str("clientAddr", clientAddrStr).
+				Str("network", network).
+				Msg("processing address record")
+		}
 		a.recordsCache.AddFakeAddress(name, address.IP, address.Real, ttl)
 		if table != nil {
-			table.AddAddresses(names, []routing.Address{address})
+			routed = append(routed, address)
 		}
 	}
-	return msg, changed
+	if table != nil && len(routed) > 0 {
+		matched = dnsMatchCache{
+			valid:   true,
+			names:   names,
+			matches: table.AddAddresses(names, routed),
+		}
+	}
+	return msg, changed, matched
 }
 
 // assignFakes решает, какие адреса подменить и какие отбросить (MaxAddresses), и получает подменные из пула.

@@ -64,7 +64,7 @@ func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string
 // dnsResponseHook обрабатывает ответы, полученные прокси от upstream.
 func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.Msg, network string) (*dns.Msg, error) {
 	reply, changed := a.processResponse(respMsg, clientAddr, network, true)
-	if !changed && a.cfg().DNSProxy.DisableDropAAAA {
+	if !changed {
 		return nil, nil
 	}
 	return &reply, nil
@@ -79,12 +79,13 @@ func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, 
 		msg, dropped = withoutAAAA(msg)
 	}
 	faked := false
+	var matched dnsMatchCache
 	if a.fakeIP != nil && msg.Rcode == dns.RcodeSuccess && len(msg.Question) == 1 {
-		msg, faked = a.handleFakeIP(msg, clientAddr, network, canModify)
+		msg, faked, matched = a.handleFakeIP(msg, clientAddr, network, canModify)
 	} else {
-		a.handleMessage(msg, clientAddr, network)
+		matched = a.handleMessage(msg, clientAddr, network)
 	}
-	a.recordJournal(msg, clientAddr, network, dropped)
+	a.recordJournal(msg, clientAddr, network, dropped, matched)
 	return msg, dropped || faked
 }
 
@@ -101,6 +102,9 @@ func (a *App) dnsQueueHook(clientAddr net.Addr, msg *dns.Msg, network string, ca
 }
 
 func logQuestions(msg dns.Msg, clientAddr net.Addr, network string) {
+	if !log.Debug().Enabled() {
+		return
+	}
 	clientAddrStr := addrString(clientAddr)
 	idStr := formatID(msg.Id)
 
@@ -111,7 +115,7 @@ func logQuestions(msg dns.Msg, clientAddr net.Addr, network string) {
 		Msg("request received")
 
 	for _, q := range msg.Question {
-		log.Info().
+		log.Debug().
 			Str("id", idStr).
 			Str("name", q.Name).
 			Int("qtype", int(q.Qtype)).
@@ -151,23 +155,46 @@ func withoutAAAA(msg dns.Msg) (filtered dns.Msg, dropped bool) {
 	return msg, dropped
 }
 
-// handleMessage обрабатывает полученное DNS-сообщение
-func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) {
-	idStr := formatID(msg.Id)
-	var clientAddrStr string
-	if clientAddr != nil {
-		clientAddrStr = clientAddr.String()
-	}
+type domainAddressBatch struct {
+	name  string
+	addrs []routing.Address
+}
 
+func appendDomainAddress(batches []domainAddressBatch, domainName string, addr routing.Address) []domainAddressBatch {
+	for i := range batches {
+		if batches[i].name == domainName {
+			batches[i].addrs = append(batches[i].addrs, addr)
+			return batches
+		}
+	}
+	return append(batches, domainAddressBatch{
+		name:  domainName,
+		addrs: []routing.Address{addr},
+	})
+}
+
+// handleMessage обрабатывает полученное DNS-сообщение, батчируя адреса ответа
+// по домену-владельцу для одного прохода по правилам маршрутизации.
+func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) dnsMatchCache {
 	if msg.Rcode != dns.RcodeSuccess {
 		log.Warn().
-			Str("id", idStr).
-			Str("clientAddr", clientAddrStr).
+			Str("id", formatID(msg.Id)).
+			Str("clientAddr", addrString(clientAddr)).
 			Str("network", network).
 			Msg("unprocessable response")
-
-		return
+		return dnsMatchCache{}
 	}
+
+	debugEnabled := log.Debug().Enabled()
+	var idStr, clientAddrStr string
+	if debugEnabled {
+		idStr = formatID(msg.Id)
+		clientAddrStr = addrString(clientAddr)
+	}
+
+	extraTTL := uint32(a.cfg().Netfilter.IPSet.AdditionalTTL.Seconds())
+	table := a.routing.Load()
+	var batches []domainAddressBatch
 
 	for _, rr := range msg.Answer {
 		if rr == nil {
@@ -176,115 +203,112 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) {
 
 		switch v := rr.(type) {
 		case *dns.A:
-			a.processARecord(*v, idStr, clientAddrStr, network)
+			domainName := normalizeDomain(v.Hdr.Name)
+			if len(v.A) != net.IPv4len {
+				log.Warn().
+					Str("id", formatID(msg.Id)).
+					Str("name", domainName).
+					Str("address", v.A.String()).
+					Int("ttl", int(v.Hdr.Ttl)).
+					Str("clientAddr", addrString(clientAddr)).
+					Str("network", network).
+					Msg("unprocessable A response")
+				continue
+			}
+			if debugEnabled {
+				log.Debug().
+					Str("id", idStr).
+					Str("name", domainName).
+					Str("address", v.A.String()).
+					Int("ttl", int(v.Hdr.Ttl)).
+					Str("clientAddr", clientAddrStr).
+					Str("network", network).
+					Msg("processing A record")
+			}
+			ttlDuration := v.Hdr.Ttl + extraTTL
+			a.recordsCache.AddAddress(domainName, v.A, ttlDuration)
+			if table != nil {
+				batches = appendDomainAddress(batches, domainName, routing.Address{IP: v.A, TTL: ttlDuration})
+			}
+
 		case *dns.AAAA:
-			a.processAAAARecord(*v, idStr, clientAddrStr, network)
+			domainName := normalizeDomain(v.Hdr.Name)
+			if len(v.AAAA) != net.IPv6len {
+				log.Warn().
+					Str("id", formatID(msg.Id)).
+					Str("name", domainName).
+					Str("address", v.AAAA.String()).
+					Int("ttl", int(v.Hdr.Ttl)).
+					Str("clientAddr", addrString(clientAddr)).
+					Str("network", network).
+					Msg("unprocessable AAAA response")
+				continue
+			}
+			if debugEnabled {
+				log.Debug().
+					Str("id", idStr).
+					Str("name", domainName).
+					Str("address", v.AAAA.String()).
+					Int("ttl", int(v.Hdr.Ttl)).
+					Str("clientAddr", clientAddrStr).
+					Str("network", network).
+					Msg("processing AAAA record")
+			}
+			ttlDuration := v.Hdr.Ttl + extraTTL
+			a.recordsCache.AddAddress(domainName, v.AAAA, ttlDuration)
+			if table != nil {
+				batches = appendDomainAddress(batches, domainName, routing.Address{IP: v.AAAA, TTL: ttlDuration})
+			}
+
 		case *dns.CNAME:
-			a.processCNameRecord(*v, idStr, clientAddrStr, network)
+			domainName := normalizeDomain(v.Hdr.Name)
+			targetName := normalizeDomain(v.Target)
+			if debugEnabled {
+				log.Debug().
+					Str("id", idStr).
+					Str("name", domainName).
+					Str("cname", targetName).
+					Int("ttl", int(v.Hdr.Ttl)).
+					Str("clientAddr", clientAddrStr).
+					Str("network", network).
+					Msg("processing CNAME record")
+			}
+			ttlDuration := v.Hdr.Ttl + extraTTL
+			a.recordsCache.AddAlias(domainName, targetName, ttlDuration)
+			if table == nil {
+				continue
+			}
+			// Адреса цели уже могли быть в кэше: направляем их через группы,
+			// которые совпали с новым псевдонимом.
+			cached := a.recordsCache.GetAddresses(domainName)
+			if len(cached) == 0 {
+				continue
+			}
+			now := time.Now()
+			addresses := make([]routing.Address, 0, len(cached))
+			for _, address := range cached {
+				if ttl := address.Deadline.Sub(now).Seconds(); ttl > 0 {
+					addresses = append(addresses, routing.Address{IP: address.Address, TTL: uint32(ttl)})
+				}
+			}
+			if len(addresses) > 0 {
+				table.AddAddresses(a.recordsCache.GetAliases(domainName), addresses)
+			}
 		}
 	}
-}
 
-func (a *App) processARecord(aRecord dns.A, idStr, clientAddrStr, network string) {
-	domainName := normalizeDomain(aRecord.Hdr.Name)
-	addrStr := aRecord.A.String()
-
-	if len(aRecord.A) != 4 {
-		log.Warn().
-			Str("id", idStr).
-			Str("name", domainName).
-			Str("address", addrStr).
-			Int("ttl", int(aRecord.Hdr.Ttl)).
-			Str("clientAddr", clientAddrStr).
-			Str("network", network).
-			Msg("unprocessable A response")
-		return
+	if table == nil || len(batches) == 0 {
+		return dnsMatchCache{}
 	}
-
-	log.Debug().
-		Str("id", idStr).
-		Str("name", domainName).
-		Str("address", addrStr).
-		Int("ttl", int(aRecord.Hdr.Ttl)).
-		Str("clientAddr", clientAddrStr).
-		Str("network", network).
-		Msg("processing A record")
-
-	ttlDuration := aRecord.Hdr.Ttl + uint32(a.cfg().Netfilter.IPSet.AdditionalTTL.Seconds())
-
-	a.recordsCache.AddAddress(domainName, aRecord.A, ttlDuration)
-
-	if table := a.routing.Load(); table != nil {
-		table.AddAddresses(a.recordsCache.GetAliases(domainName), []routing.Address{{IP: aRecord.A, TTL: ttlDuration}})
-	}
-}
-
-func (a *App) processAAAARecord(aaaaRecord dns.AAAA, idStr, clientAddrStr, network string) {
-	domainName := normalizeDomain(aaaaRecord.Hdr.Name)
-	addrStr := aaaaRecord.AAAA.String()
-
-	if len(aaaaRecord.AAAA) != 16 {
-		log.Warn().
-			Str("id", idStr).
-			Str("name", domainName).
-			Str("address", addrStr).
-			Int("ttl", int(aaaaRecord.Hdr.Ttl)).
-			Str("clientAddr", clientAddrStr).
-			Str("network", network).
-			Msg("unprocessable AAAA response")
-		return
-	}
-
-	log.Debug().
-		Str("id", idStr).
-		Str("name", domainName).
-		Str("address", addrStr).
-		Int("ttl", int(aaaaRecord.Hdr.Ttl)).
-		Str("clientAddr", clientAddrStr).
-		Str("network", network).
-		Msg("processing AAAA record")
-
-	ttlDuration := aaaaRecord.Hdr.Ttl + uint32(a.cfg().Netfilter.IPSet.AdditionalTTL.Seconds())
-
-	a.recordsCache.AddAddress(domainName, aaaaRecord.AAAA, ttlDuration)
-
-	if table := a.routing.Load(); table != nil {
-		table.AddAddresses(a.recordsCache.GetAliases(domainName), []routing.Address{{IP: aaaaRecord.AAAA, TTL: ttlDuration}})
-	}
-}
-
-func (a *App) processCNameRecord(cNameRecord dns.CNAME, idStr, clientAddrStr, network string) {
-	domainName := normalizeDomain(cNameRecord.Hdr.Name)
-	targetName := normalizeDomain(cNameRecord.Target)
-
-	log.Debug().
-		Str("id", idStr).
-		Str("name", domainName).
-		Str("cname", targetName).
-		Int("ttl", int(cNameRecord.Hdr.Ttl)).
-		Str("clientAddr", clientAddrStr).
-		Str("network", network).
-		Msg("processing CNAME record")
-
-	ttlDuration := cNameRecord.Hdr.Ttl + uint32(a.cfg().Netfilter.IPSet.AdditionalTTL.Seconds())
-
-	a.recordsCache.AddAlias(domainName, targetName, ttlDuration)
-
-	table := a.routing.Load()
-	if table == nil {
-		return
-	}
-
-	// Адреса цели уже могли быть в кэше: направляем их через группы,
-	// которые совпали с новым псевдонимом.
-	now := time.Now()
-	var addresses []routing.Address
-	for _, address := range a.recordsCache.GetAddresses(domainName) {
-		if ttl := address.Deadline.Sub(now).Seconds(); ttl > 0 {
-			addresses = append(addresses, routing.Address{IP: address.Address, TTL: uint32(ttl)})
+	var cached dnsMatchCache
+	for _, b := range batches {
+		aliases := a.recordsCache.GetAliases(b.name)
+		matches := table.AddAddresses(aliases, b.addrs)
+		if len(batches) == 1 {
+			cached = dnsMatchCache{valid: true, names: aliases, matches: matches}
 		}
 	}
-	table.AddAddresses(a.recordsCache.GetAliases(domainName), addresses)
+	return cached
 }
 
 // addrString возвращает адрес клиента строкой; для nil — пустую.

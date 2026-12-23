@@ -301,16 +301,18 @@ func splitRouteErrors(err error) (byName map[string]error, rest error) {
 }
 
 // AddAddresses направляет адреса во все наборы правил, которые совпадают
-// хотя бы с одним из имён. names[0] — имя из DNS-ответа, остальные — его
-// псевдонимы.
-func (t *Table) AddAddresses(names []string, addresses []Address) {
-	if len(names) == 0 {
-		return
+// хотя бы с одним из имён, и возвращает совпавшие по доменным правилам наборы
+// в порядке применения (как Table.Match). names[0] — имя из DNS-ответа,
+// остальные — его псевдонимы.
+func (t *Table) AddAddresses(names []string, addresses []Address) []Match {
+	if len(names) == 0 || len(addresses) == 0 {
+		return nil
 	}
 
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
+	var matches []Match
 	for _, e := range t.entries {
 		if e.previous != nil {
 			for _, address := range matching(e.previous.ruleSet, names, addresses) {
@@ -323,18 +325,36 @@ func (t *Table) AddAddresses(names []string, addresses []Address) {
 			}
 		}
 
-		addresses := matching(e.ruleSet, names, addresses)
-		if len(addresses) == 0 {
+		matchedName, matchedRule, domainMatched := e.ruleSet.Find(names)
+		var routed []Address
+		if domainMatched {
+			routed = addresses
+			matches = append(matches, Match{
+				RuleSetID:    e.ruleSet.ID,
+				RuleSetName:  e.ruleSet.Name,
+				Subscription: e.ruleSet.Subscription,
+				Name:         matchedName,
+				Rule:         matchedRule,
+			})
+		} else {
+			for _, address := range addresses {
+				if containsReal(e.ruleSet, address.Real) {
+					routed = append(routed, address)
+				}
+			}
+		}
+		if len(routed) == 0 {
 			continue
 		}
-		log.Debug().
-			Strs("names", names).
-			Str("ruleSetId", e.ruleSet.Key()).
-			Str("ruleSetName", e.ruleSet.Name).
-			Int("addresses", len(addresses)).
-			Msg("matched rule set")
+		if ev := log.Debug(); ev.Enabled() {
+			ev.Strs("names", names).
+				Str("ruleSetId", e.ruleSet.Key()).
+				Str("ruleSetName", e.ruleSet.Name).
+				Int("addresses", len(routed)).
+				Msg("matched rule set")
+		}
 
-		for _, address := range addresses {
+		for _, address := range routed {
 			if isPermanentHost(e.ruleSet, address.IP) {
 				// Хост уже в маршруте бессрочно по subnet-правилу; временная
 				// запись из DNS заменила бы его и со временем истекла.
@@ -351,14 +371,16 @@ func (t *Table) AddAddresses(names []string, addresses []Address) {
 					Msg("failed to add address to routing")
 				continue
 			}
-			log.Info().
-				Str("name", names[0]).
-				Str("address", address.IP.String()).
-				Str("ruleSetId", e.ruleSet.Key()).
-				Str("ruleSetName", e.ruleSet.Name).
-				Msg("added to routing")
+			if ev := log.Debug(); ev.Enabled() {
+				ev.Str("name", names[0]).
+					Str("address", address.IP.String()).
+					Str("ruleSetId", e.ruleSet.Key()).
+					Str("ruleSetName", e.ruleSet.Name).
+					Msg("added to routing")
+			}
 		}
 	}
+	return matches
 }
 
 // matching возвращает адреса, подпадающие под набор: все, если совпало имя, иначе те, чей настоящий адрес входит в

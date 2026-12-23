@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"magitrickle/models"
+	"magitrickle/routing"
 	"magitrickle/utils/dnsJournal"
 	"magitrickle/utils/intID"
 	"magitrickle/utils/recordsCache"
@@ -71,10 +72,10 @@ func TestJournalRecordsWinningGroup(t *testing.T) {
 
 func TestJournalSkipsOtherQuestionTypes(t *testing.T) {
 	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
-	a.recordJournal(ptrResponse(), nil, "udp", false)
+	a.recordJournal(ptrResponse(), nil, "udp", false, dnsMatchCache{})
 	var txt dns.Msg
 	txt.SetQuestion("example.com.", dns.TypeTXT)
-	a.recordJournal(txt, nil, "udp", false)
+	a.recordJournal(txt, nil, "udp", false, dnsMatchCache{})
 	if got := a.dnsJournal.Since(0); len(got) != 0 {
 		t.Fatalf("journal recorded %d non-routing answers", len(got))
 	}
@@ -127,5 +128,26 @@ func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 	entries := a.dnsJournal.Since(0)
 	if len(entries) != 1 || entries[0].Name != "ya.ru" || len(entries[0].Matches) != 1 || entries[0].Matches[0].Rule != "ya.ru" {
 		t.Fatalf("unexpected journal entries: %+v", entries)
+	}
+}
+
+func TestCanReuseMatches(t *testing.T) {
+	noMatch := dnsMatchCache{valid: true, names: []string{"cdn.net", "a.com"}}
+	if !canReuseMatches([]string{"a.com", "cdn.net"}, noMatch) {
+		t.Error("unmatched superset should be reusable regardless of order")
+	}
+	if canReuseMatches([]string{"a.com", "other.net"}, noMatch) {
+		t.Error("name outside cached set must not reuse")
+	}
+
+	withMatch := dnsMatchCache{valid: true, names: []string{"cdn.net", "a.com"}, matches: make([]routing.Match, 1)}
+	if !canReuseMatches([]string{"cdn.net", "a.com"}, withMatch) {
+		t.Error("exact slice must reuse")
+	}
+	if canReuseMatches([]string{"a.com", "cdn.net"}, withMatch) {
+		t.Error("different order with matches must not reuse")
+	}
+	if canReuseMatches([]string{"cdn.net"}, dnsMatchCache{}) {
+		t.Error("invalid cache must not reuse")
 	}
 }
