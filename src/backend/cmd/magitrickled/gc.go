@@ -40,18 +40,14 @@ func configureGC() {
 	}
 
 	appliedGC := 0
-	if gcPercent > 0 {
-		if _, set := os.LookupEnv("GOGC"); !set {
-			debug.SetGCPercent(gcPercent)
-			appliedGC = gcPercent
-		}
+	if gcPercent > 0 && os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(gcPercent)
+		appliedGC = gcPercent
 	}
 	var appliedLimit int64
-	if memLimit > 0 {
-		if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
-			debug.SetMemoryLimit(memLimit)
-			appliedLimit = memLimit
-		}
+	if memLimit > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(memLimit)
+		appliedLimit = memLimit
 	}
 	if appliedGC > 0 || appliedLimit > 0 {
 		ev := log.Info().Uint64("totalRAMMiB", totalRAM/mib)

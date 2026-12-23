@@ -62,6 +62,7 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 
 func (nh *Helper) initNetlink() {
 	if h, err := netlink.NewHandle(unix.NETLINK_NETFILTER, unix.NETLINK_ROUTE); err == nil {
+		_ = h.SetSocketTimeout(netlink.GetSocketTimeout())
 		nh.nlHandle = h
 	} else {
 		log.Debug().Err(err).Msg("failed to open persistent netlink handle, falling back to per-call sockets")

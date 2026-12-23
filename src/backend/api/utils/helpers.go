@@ -9,25 +9,14 @@ import (
 )
 
 func WriteJson(w http.ResponseWriter, httpCode int, data interface{}) {
-	sw := &statusWriter{w: w, code: httpCode}
-	if err := json.NewEncoder(sw).Encode(data); err != nil && !sw.wrote {
+	buf, err := json.Marshal(data)
+	if err != nil {
 		WriteError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
-}
-
-type statusWriter struct {
-	w     http.ResponseWriter
-	code  int
-	wrote bool
-}
-
-func (s *statusWriter) Write(p []byte) (int, error) {
-	if !s.wrote {
-		s.wrote = true
-		s.w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		s.w.WriteHeader(s.code)
-	}
-	return s.w.Write(p)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(httpCode)
+	w.Write(buf)
 }
 
 func WriteError(w http.ResponseWriter, httpCode int, e string) {

@@ -432,6 +432,7 @@ func (r *IPSetToLink) enable() error {
 	return nil
 }
 
+// Enable raises ip rules/routes and stages iptables chains; caller (Router) commits iptables.
 func (r *IPSetToLink) Enable() error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -463,6 +464,7 @@ func (r *IPSetToLink) disable() error {
 	return errors.Join(errs...)
 }
 
+// Disable removes ip rules/routes and stages iptables chain deletions; caller (Router) commits iptables.
 func (r *IPSetToLink) Disable() error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
