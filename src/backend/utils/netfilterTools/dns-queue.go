@@ -15,13 +15,15 @@ import (
 // кроме lo: клиенты есть не только в Link (гостевые сети, VPN-серверы), а ответы через lo — запросы самого роутера.
 // С --queue-bypass пакеты идут мимо очереди без слушателя. Переход ставится в конец цепочки, чтобы правила ndm (TTL, IPsec) тоже применились.
 type DNSQueue struct {
-	// locker защищает enabled.
+	// locker защищает enabled, policy и policyApplied.
 	locker  sync.Mutex
 	enabled bool
 
-	chainName string
-	queueNum  uint16
-	nh        *Helper
+	chainName     string
+	queueNum      uint16
+	policy        PolicyScope
+	policyApplied bool
+	nh            *Helper
 }
 
 func (nh *Helper) DNSQueue(name string, queueNum uint16) *DNSQueue {
@@ -32,12 +34,44 @@ func (nh *Helper) DNSQueue(name string, queueNum uint16) *DNSQueue {
 	}
 }
 
+// SetPolicy updates the Keenetic policy connmark guard at the top of the DNSQueue chain.
+func (r *DNSQueue) SetPolicy(scope PolicyScope) error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if r.policy == scope && (!r.enabled || r.policyApplied) {
+		return nil
+	}
+	r.policy = scope
+	if !r.enabled {
+		return nil
+	}
+	r.policyApplied = false
+	var errs []error
+	for _, ipt := range r.nh.Enabled() {
+		errs = append(errs, r.commitChain(ipt))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	r.policyApplied = true
+	return nil
+}
+
 // rules возвращает правила цепочки. С byOrigPort добавляются правила по порту исходного запроса (conntrack): в mangle
 // POSTROUTING порт ответа ещё не возвращён из REDIRECT, и ответы на запросы, перенаправленные прошивкой (например,
 // политики Keenetic: 53 -> 41100), идут не с порта 53. Модуля conntrack может не быть, поэтому они необязательны.
 func (r *DNSQueue) rules(byOrigPort bool) [][]string {
-	queue := []string{"-j", "NFQUEUE", "--queue-num", strconv.Itoa(int(r.queueNum)), "--queue-bypass"}
+	if r.policy.Mode == PolicyTrafficNone {
+		return [][]string{{"-j", "RETURN"}}
+	}
 	var rules [][]string
+	// DNS replies in mangle POSTROUTING carry the client's Keenetic policy mark in conntrack mark
+	// (saved by Keenetic's _NDM_HOTSPOT_PREROUTING_MANGLE on the DNS query).
+	if guard, ok := policyMarkRule(r.policy, true); ok {
+		rules = append(rules, guard)
+	}
+	queue := []string{"-j", "NFQUEUE", "--queue-num", strconv.Itoa(int(r.queueNum)), "--queue-bypass"}
 	for _, proto := range []string{"udp", "tcp"} {
 		rules = append(rules, append([]string{"!", "-o", "lo", "-p", proto, "--sport", "53"}, queue...))
 	}
@@ -51,6 +85,28 @@ func (r *DNSQueue) rules(byOrigPort bool) [][]string {
 	return rules
 }
 
+func (r *DNSQueue) commitChain(ipt *iptables.IPTables) error {
+	if err := ipt.SetChain("mangle", r.chainName, r.rules(true)); err != nil {
+		return fmt.Errorf("failed to create chain: %w", err)
+	}
+	err := ipt.Commit()
+	if err == nil {
+		return nil
+	}
+	if r.policy.Mode == PolicyTrafficNone {
+		return fmt.Errorf("failed to commit iptables rules: %w", err)
+	}
+	// Скорее всего, ядро без conntrack: остаются только правила по порту ответа (policy guard сохраняется).
+	log.Warn().Err(err).Msg("NFQUEUE rules by original port failed, retrying without them")
+	if err := ipt.SetChain("mangle", r.chainName, r.rules(false)); err != nil {
+		return fmt.Errorf("failed to create chain: %w", err)
+	}
+	if err := ipt.Commit(); err != nil {
+		return fmt.Errorf("failed to commit iptables rules: %w", err)
+	}
+	return nil
+}
+
 func (r *DNSQueue) insertIPTablesRules(ipt *iptables.IPTables) error {
 	if err := ipt.SetChain("mangle", r.chainName, r.rules(true)); err != nil {
 		return fmt.Errorf("failed to create chain: %w", err)
@@ -61,6 +117,9 @@ func (r *DNSQueue) insertIPTablesRules(ipt *iptables.IPTables) error {
 	err := ipt.Commit()
 	if err == nil {
 		return nil
+	}
+	if r.policy.Mode == PolicyTrafficNone {
+		return fmt.Errorf("failed to commit iptables rules: %w", err)
 	}
 	// Скорее всего, ядро без conntrack: остаются только правила по порту ответа.
 	log.Warn().Err(err).Msg("NFQUEUE rules by original port failed, retrying without them")
@@ -102,6 +161,7 @@ func (r *DNSQueue) Enable() error {
 			return err
 		}
 	}
+	r.policyApplied = true
 	return nil
 }
 

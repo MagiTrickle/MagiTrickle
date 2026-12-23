@@ -149,8 +149,11 @@ func (a *App) handleLink(events *interfaceEvents, event netlink.LinkUpdate) {
 
 // handleAddr разбирает событие изменения IP-адресов интерфейса и ставит
 // интерфейс в очередь. Router здесь не вызывается.
-func (a *App) handleAddr(events *interfaceEvents, event netlink.AddrUpdate) {
+func (a *App) handleAddr(events *interfaceEvents, event netlink.AddrUpdate, onRemove func()) {
 	if !event.NewAddr {
+		if onRemove != nil {
+			onRemove()
+		}
 		return
 	}
 

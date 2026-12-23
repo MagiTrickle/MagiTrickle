@@ -3,7 +3,6 @@ package netfilterTools
 import (
 	"errors"
 	"fmt"
-	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -17,11 +16,64 @@ type PortRemap struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
 
-	chainName string
-	addresses []netlink.Addr
-	from      uint16
-	to        uint16
-	nh        *Helper
+	chainName     string
+	addresses     []netlink.Addr
+	from          uint16
+	to            uint16
+	policy        PolicyScope
+	policyApplied bool
+	nh            *Helper
+}
+
+// SetPolicy updates the Keenetic policy guard at the top of the PortRemap chain.
+func (r *PortRemap) SetPolicy(scope PolicyScope) error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if r.policy == scope && (!r.enabled.Load() || r.policyApplied) {
+		return nil
+	}
+	r.policy = scope
+	if !r.enabled.Load() {
+		return nil
+	}
+	r.policyApplied = false
+	var errs []error
+	for _, ipt := range r.nh.Enabled() {
+		if err := ipt.SetChain("nat", r.chainName, r.rules(ipt)); err != nil {
+			errs = append(errs, fmt.Errorf("failed to update port remap chain: %w", err))
+			continue
+		}
+		if err := ipt.Commit(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	r.policyApplied = true
+	return nil
+}
+
+func (r *PortRemap) rules(ipt *iptables.IPTables) [][]string {
+	if r.policy.Mode == PolicyTrafficNone {
+		return [][]string{{"-j", "RETURN"}}
+	}
+	var out [][]string
+	if guard, ok := policyMarkRule(r.policy, false); ok {
+		out = append(out, guard)
+	}
+	for _, addr := range r.addresses {
+		isV4 := addr.IP.To4() != nil
+		if (ipt.Proto() == iptables.ProtocolIPv4) != isV4 {
+			continue
+		}
+		out = append(out,
+			[]string{"-p", "tcp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
+			[]string{"-p", "udp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
+		)
+	}
+	return out
 }
 
 func (r *PortRemap) insertIPTablesRules(ipt *iptables.IPTables) error {
@@ -29,28 +81,11 @@ func (r *PortRemap) insertIPTablesRules(ipt *iptables.IPTables) error {
 		return nil
 	}
 
-	err := ipt.RegisterChainOverride("nat", r.chainName)
-	if err != nil {
+	if err := ipt.SetChain("nat", r.chainName, r.rules(ipt)); err != nil {
 		return fmt.Errorf("failed to create chain: %w", err)
 	}
 
-	for _, addr := range r.addresses {
-		if !((ipt.Proto() == iptables.ProtocolIPv4 && len(addr.IP) == net.IPv4len) || (ipt.Proto() == iptables.ProtocolIPv6 && len(addr.IP) == net.IPv6len)) {
-			continue
-		}
-
-		for _, iptablesArgs := range [][]string{
-			{"-p", "tcp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
-			{"-p", "udp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
-		} {
-			err = ipt.Append("nat", r.chainName, iptablesArgs...)
-			if err != nil {
-				return fmt.Errorf("failed to append rule: %w", err)
-			}
-		}
-	}
-
-	err = ipt.Insert("nat", "PREROUTING", 1, "-j", r.chainName)
+	err := ipt.Insert("nat", "PREROUTING", 1, "-j", r.chainName)
 	if err != nil {
 		return fmt.Errorf("failed to linking chain: %w", err)
 	}
@@ -100,6 +135,7 @@ func (r *PortRemap) enable() error {
 		return err
 	}
 
+	r.policyApplied = true
 	return nil
 }
 

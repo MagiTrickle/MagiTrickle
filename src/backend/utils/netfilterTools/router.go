@@ -3,6 +3,7 @@ package netfilterTools
 import (
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"sync"
 
@@ -68,6 +69,7 @@ type routeLink interface {
 	enable() error
 	disable() error
 	chainName() string
+	setRouteGuard(enabled bool) error
 	linkUpHook(event netlink.LinkUpdate) error
 	addrChangeHook(event netlink.AddrUpdate) error
 	refresh() error
@@ -104,9 +106,10 @@ func (s netlinkSet) swap(other routeSet) error {
 // запусков здесь не чистятся: цепочки убирает CleanIPTables при старте.
 type netlinkLink struct{ *IPSetToLink }
 
-func (l netlinkLink) enable() error     { return l.IPSetToLink.Enable() }
-func (l netlinkLink) disable() error    { return l.IPSetToLink.Disable() }
-func (l netlinkLink) chainName() string { return l.IPSetToLink.ChainName() }
+func (l netlinkLink) enable() error                  { return l.IPSetToLink.Enable() }
+func (l netlinkLink) disable() error                 { return l.IPSetToLink.Disable() }
+func (l netlinkLink) chainName() string              { return l.IPSetToLink.ChainName() }
+func (l netlinkLink) setRouteGuard(enabled bool) error { return l.IPSetToLink.SetRouteGuard(enabled) }
 func (l netlinkLink) linkUpHook(event netlink.LinkUpdate) error {
 	return l.IPSetToLink.LinkUpHook(event)
 }
@@ -136,20 +139,25 @@ func (l netlinkLink) refresh() error { return l.IPSetToLink.Refresh() }
 // Так трафик не видит ни частично наполненных ipset'ов, ни промежутка без
 // маршрута, а неудавшийся Commit оставляет всё как было.
 type Router struct {
-	mu        sync.Mutex
-	nh        *Helper
-	chainName string
-	enabled   bool
-	newSet    func(name string) routeSet
-	newLink   func(name, iface string) routeLink
+	mu         sync.Mutex
+	nh         *Helper
+	chainName  string
+	enabled    bool
+	newSet     func(name string) routeSet
+	newLink    func(name, iface string) routeLink
+	localAddrs func() ([]net.Addr, error)
 
 	active   []*Route          // в диспетчере, в его порядке
 	prepared map[string]*Route // подняты Prepare и ждут Commit
 
-	// dispatched — цепочки, которые сейчас вызывает диспетчер, если
+	policy PolicyScope
+
+	// dispatched — цепочки и политика, которые сейчас применяет диспетчер, если
 	// dispatchedValid; иначе состояние диспетчера неизвестно.
-	dispatched      []string
-	dispatchedValid bool
+	dispatched           []string
+	dispatchedPolicy     PolicyScope
+	dispatchedLocalAddrs [2][]string
+	dispatchedValid      bool
 }
 
 func (nh *Helper) Router(name string) *Router {
@@ -185,8 +193,76 @@ func (rt *Router) Enable() error {
 		}
 	}
 	rt.enabled = true
-	rt.dispatched, rt.dispatchedValid = nil, true
+	if !rt.policy.Active() {
+		rt.dispatched, rt.dispatchedPolicy, rt.dispatchedValid = nil, rt.policy, true
+		return nil
+	}
+	rt.dispatched, rt.dispatchedValid = nil, false
+	if err := rt.dispatch(nil); err != nil {
+		rt.enabled = false
+		for _, ipt := range rt.nh.Enabled() {
+			_ = rt.unhook(ipt)
+		}
+		return err
+	}
 	return nil
+}
+
+// SetPolicy sets the Keenetic policy traffic scope on the router dispatcher and route chains.
+func (rt *Router) SetPolicy(scope PolicyScope) error {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	if rt.policy == scope && (!rt.enabled || rt.dispatchedValid) {
+		return nil
+	}
+	prevActive := rt.policy.Active()
+	rt.policy = scope
+	if !rt.enabled {
+		return nil
+	}
+	if scope.Active() != prevActive {
+		if err := rt.eachLink(func(*Route) bool { return true }, func(link routeLink) error {
+			return link.setRouteGuard(scope.Active())
+		}); err != nil {
+			rt.dispatchedValid = false
+			return err
+		}
+	}
+	rt.dispatchedValid = false
+	return rt.dispatch(rt.active)
+}
+
+// RefreshPolicy re-checks local router addresses when policy filtering is active and
+// updates mangle MT_ROUTING only if the address set changed or a previous apply failed.
+func (rt *Router) RefreshPolicy() error {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	if !rt.enabled || !rt.policy.Active() {
+		return nil
+	}
+	if rt.dispatchedValid && rt.dispatchedPolicy == rt.policy {
+		if rt.policy.Mode == PolicyTrafficNone {
+			return nil
+		}
+		changed := false
+		for _, ipt := range rt.nh.Enabled() {
+			cidrs, err := localAddrCIDRs(ipt.Proto(), rt.localAddrs)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(cidrs, rt.dispatchedLocalAddrs[ipt.Proto()]) {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return nil
+		}
+	}
+	rt.dispatchedValid = false
+	return rt.dispatch(rt.active)
 }
 
 // Disable снимает все маршруты и удаляет диспетчерские цепочки.
@@ -302,6 +378,10 @@ func (rt *Router) bringUp(spec RouteSpec, current *Route) (*Route, error) {
 		return nil, fmt.Errorf("failed to initialize ipset: %w", err)
 	}
 	link := rt.newLink(name, spec.Interface)
+	if err := link.setRouteGuard(rt.policy.Active()); err != nil {
+		_ = set.disable()
+		return nil, fmt.Errorf("failed to configure route guard: %w", err)
+	}
 	if err := link.enable(); err != nil {
 		_ = link.disable()
 		_ = set.disable()
@@ -506,45 +586,85 @@ func (rt *Router) commitIPTables() error {
 }
 
 // dispatch переписывает диспетчерские цепочки так, чтобы они вызывали
-// цепочки routes в заданном порядке. Если порядок уже такой, ничего не делает.
+// цепочки routes в заданном порядке с учётом активной политики Keenetic.
 func (rt *Router) dispatch(routes []*Route) error {
 	chains := make([]string, len(routes))
 	for i, route := range routes {
 		chains[i] = route.link.chainName()
 	}
-	if rt.dispatchedValid && slices.Equal(chains, rt.dispatched) {
+	if rt.dispatchedValid && rt.dispatchedPolicy == rt.policy && slices.Equal(chains, rt.dispatched) {
 		return nil
 	}
 
 	rt.dispatchedValid = false
+	var localByProto [2][]string
 	var errs []error
 	for _, ipt := range rt.nh.Enabled() {
-		errs = append(errs, rt.dispatchTo(ipt, chains))
+		cidrs, err := rt.dispatchTo(ipt, chains)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		localByProto[ipt.Proto()] = cidrs
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	rt.dispatched, rt.dispatchedValid = chains, true
+	rt.dispatched, rt.dispatchedPolicy, rt.dispatchedLocalAddrs, rt.dispatchedValid = chains, rt.policy, localByProto, true
 	return nil
 }
 
-func (rt *Router) dispatchTo(ipt *iptables.IPTables, chains []string) error {
+func (rt *Router) dispatchTo(ipt *iptables.IPTables, chains []string) ([]string, error) {
 	jumps := make([][]string, len(chains))
 	for i, chain := range chains {
 		jumps[i] = []string{"-j", chain}
 	}
+
+	var localCIDRs []string
+	var mangleRules [][]string
+	if rt.policy.Mode == PolicyTrafficNone {
+		mangleRules = [][]string{{"-j", "RETURN"}}
+	} else if rt.policy.Active() {
+		var err error
+		localCIDRs, err = localAddrCIDRs(ipt.Proto(), rt.localAddrs)
+		if err != nil {
+			return nil, err
+		}
+		mangleRules = make([][]string, 0, 2+len(localCIDRs)+len(jumps))
+		mangleRules = append(mangleRules, []string{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"})
+		// Preserve original Keenetic policy mark on router-bound traffic (e.g. DNS) so nat PREROUTING sees it.
+		for _, cidr := range localCIDRs {
+			mangleRules = append(mangleRules, []string{"-d", cidr, "-j", "RETURN"})
+		}
+		if guard, ok := policyMarkRule(rt.policy, false); ok {
+			mangleRules = append(mangleRules, guard)
+		}
+		mangleRules = append(mangleRules, jumps...)
+	} else {
+		mangleRules = jumps
+	}
+
+	otherRules := jumps
+	if rt.policy.Mode == PolicyTrafficNone {
+		otherRules = [][]string{{"-j", "RETURN"}}
+	}
+
 	// Диспетчер — одна цепочка на весь трафик, поэтому содержимое меняется
 	// атомарно: параллельный Commit (например, из хука netfilter.d) не должен
 	// увидеть её пустой.
 	for _, hook := range routerHooks {
-		if err := ipt.SetChain(hook.table, rt.chainName, jumps); err != nil {
-			return fmt.Errorf("failed to set chain: %w", err)
+		rules := otherRules
+		if hook.table == "mangle" {
+			rules = mangleRules
+		}
+		if err := ipt.SetChain(hook.table, rt.chainName, rules); err != nil {
+			return nil, fmt.Errorf("failed to set chain: %w", err)
 		}
 	}
 	if err := ipt.Commit(); err != nil {
-		return fmt.Errorf("failed to commit iptables rules: %w", err)
+		return nil, fmt.Errorf("failed to commit iptables rules: %w", err)
 	}
-	return nil
+	return localCIDRs, nil
 }
 
 func (rt *Router) hook(ipt *iptables.IPTables) error {

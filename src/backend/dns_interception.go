@@ -46,10 +46,12 @@ func (a *App) startDNSQueue(ctx context.Context, errChan chan error) (stop func(
 	}
 	// Очередь слушается раньше правил: с --queue-bypass первые ответы иначе прошли бы мимо.
 	queue := a.nfHelper.DNSQueue("DNSQ", cfg.DNSProxy.NFQueue.QueueNum)
+	_ = queue.SetPolicy(a.currentPolicyScope())
 	if err := queue.Enable(); err != nil {
 		_ = interceptor.Close()
 		return nil, fmt.Errorf("failed to add NFQUEUE rules: %w", err)
 	}
+	a.setDNSQueue(queue)
 
 	// Приём остановился — перехвата нет, Start завершается.
 	go func() {
@@ -65,6 +67,7 @@ func (a *App) startDNSQueue(ctx context.Context, errChan chan error) (stop func(
 
 	return func() {
 		// Сначала правила, потом очередь: ни один пакет не ждёт в очереди без слушателя.
+		a.setDNSQueue(nil)
 		_ = queue.Disable()
 		_ = interceptor.Close()
 	}, nil
@@ -79,11 +82,14 @@ func (a *App) startDNSProxy(ctx context.Context, errChan chan error, interfaceAd
 	if cfg.DisableRemap53 {
 		return func() {}, nil
 	}
-	a.dnsOverrider = a.nfHelper.PortRemap("DNSOR", 53, cfg.Host.Port, interfaceAddrs)
-	if err := a.dnsOverrider.Enable(); err != nil {
+	overrider := a.nfHelper.PortRemap("DNSOR", 53, cfg.Host.Port, interfaceAddrs)
+	_ = overrider.SetPolicy(a.currentPolicyScope())
+	if err := overrider.Enable(); err != nil {
 		return nil, fmt.Errorf("failed to override DNS: %v", err)
 	}
+	a.setDNSOverrider(overrider)
 	return func() {
-		_ = a.dnsOverrider.Disable()
+		a.setDNSOverrider(nil)
+		_ = overrider.Disable()
 	}, nil
 }

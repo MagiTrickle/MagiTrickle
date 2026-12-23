@@ -28,21 +28,42 @@ type IPSetToLink struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
 
-	chainName string
-	ifaceName string
-	startIdx  uint32
-	ipsetName string
-	nh        *Helper
-	mark      uint32
-	table     int
-	ipRules   []*netlink.Rule
-	ip4Route  [2]*netlink.Route
-	ip6Route  [2]*netlink.Route
+	chainName  string
+	ifaceName  string
+	startIdx   uint32
+	ipsetName  string
+	nh         *Helper
+	mark       uint32
+	table      int
+	routeGuard bool
+	ipRules    []*netlink.Rule
+	ip4Route   [2]*netlink.Route
+	ip6Route   [2]*netlink.Route
 }
 
 // ChainName возвращает имя цепочек маршрута (одинаковое в filter, mangle и nat).
 func (r *IPSetToLink) ChainName() string {
 	return r.chainName
+}
+
+// SetRouteGuard включает/выключает проверку connmark маршрута в цепочках filter и nat,
+// чтобы исключённые политикой клиенты не попадали под ACCEPT/MASQUERADE общего ipset.
+// Изменения только ставятся в очередь; Commit вызывает Router.
+func (r *IPSetToLink) SetRouteGuard(enabled bool) error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if r.routeGuard == enabled {
+		return nil
+	}
+	r.routeGuard = enabled
+	if !r.enabled.Load() {
+		return nil
+	}
+	return errors.Join(
+		r.insertIPTablesRules(r.nh.IPTables4),
+		r.insertIPTablesRules(r.nh.IPTables6),
+	)
 }
 
 // insertIPTablesRules регистрирует цепочки маршрута без вызова Commit:
@@ -53,7 +74,10 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 	}
 
 	// После DNAT пакет несёт настоящий адрес, которого в ipset нет, — маршрут узнаётся по метке.
-	byMark := []string{"-m", "mark", "--mark", fmt.Sprintf("0x%x", r.mark)}
+	markHex := fmt.Sprintf("0x%x", r.mark)
+	byMark := []string{"-m", "mark", "--mark", markHex}
+	// Полные 32 бита: startMarkTableIndex по умолчанию 0x4D616769 (занимает биты выше 0x0fffffff).
+	connmarkGuard := []string{"-m", "connmark", "!", "--mark", markHex, "-j", "RETURN"}
 
 	ipsetName := r.ipsetName
 	if ipt.Proto() == iptables.ProtocolIPv4 {
@@ -66,65 +90,50 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 		Filter
 	*/
 
-	err := ipt.RegisterChainOverride("filter", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to create chain: %w", err)
-	}
-
+	var filterRules [][]string
 	if r.ifaceName != Blackhole {
-		err = ipt.Append("filter", r.chainName, "-o", r.ifaceName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "ACCEPT")
-		if err != nil {
-			return fmt.Errorf("failed to fix protect for IPv4: %w", err)
+		if r.routeGuard {
+			filterRules = append(filterRules, connmarkGuard)
 		}
+		filterRules = append(filterRules, []string{"-o", r.ifaceName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "ACCEPT"})
 		if r.nh.FakeIP {
-			err = ipt.Append("filter", r.chainName, append(append([]string{"-o", r.ifaceName}, byMark...), "-j", "ACCEPT")...)
-			if err != nil {
-				return fmt.Errorf("failed to create rule: %w", err)
-			}
+			filterRules = append(filterRules, append(append([]string{"-o", r.ifaceName}, byMark...), "-j", "ACCEPT"))
 		}
+	}
+	if err := ipt.SetChain("filter", r.chainName, filterRules); err != nil {
+		return fmt.Errorf("failed to set filter chain: %w", err)
 	}
 
 	/*
 		Mangle
 	*/
 
-	err = ipt.RegisterChainOverride("mangle", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to create chain: %w", err)
-	}
-
 	markStr := strconv.Itoa(int(r.mark))
-	for _, iptablesArgs := range [][]string{
+	mangleRules := [][]string{
 		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
 		{"-m", "set", "--match-set", ipsetName, "dst", "-j", "MARK", "--set-mark", markStr},
 		{"-m", "set", "--match-set", ipsetName, "dst", "-j", "CONNMARK", "--save-mark"}, // Without this rule, routing on Keenetic routers did not work; DO NOT REMOVE!
-	} {
-		err = ipt.Append("mangle", r.chainName, iptablesArgs...)
-		if err != nil {
-			return fmt.Errorf("failed to append rule: %w", err)
-		}
+	}
+	if err := ipt.SetChain("mangle", r.chainName, mangleRules); err != nil {
+		return fmt.Errorf("failed to set mangle chain: %w", err)
 	}
 
 	/*
 		NAT
 	*/
 
-	err = ipt.RegisterChainOverride("nat", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to create chain: %w", err)
-	}
-
+	var natRules [][]string
 	if r.ifaceName != Blackhole {
-		err = ipt.Append("nat", r.chainName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "MASQUERADE")
-		if err != nil {
-			return fmt.Errorf("failed to create rule: %w", err)
+		if r.routeGuard {
+			natRules = append(natRules, slices.Clone(connmarkGuard))
 		}
+		natRules = append(natRules, []string{"-m", "set", "--match-set", ipsetName, "dst", "-j", "MASQUERADE"})
 		if r.nh.FakeIP {
-			err = ipt.Append("nat", r.chainName, append(slices.Clone(byMark), "-j", "MASQUERADE")...)
-			if err != nil {
-				return fmt.Errorf("failed to create rule: %w", err)
-			}
+			natRules = append(natRules, append(slices.Clone(byMark), "-j", "MASQUERADE"))
 		}
+	}
+	if err := ipt.SetChain("nat", r.chainName, natRules); err != nil {
+		return fmt.Errorf("failed to set nat chain: %w", err)
 	}
 
 	return nil

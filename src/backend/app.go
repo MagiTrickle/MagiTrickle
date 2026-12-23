@@ -66,11 +66,13 @@ type App struct {
 	// routing существует, пока приложение запущено.
 	routing atomic.Pointer[routing.Table]
 
-	dnsMITM      *dnsMITMProxy.DNSMITMProxy
-	nfHelper     *netfilterTools.Helper
-	router       *netfilterTools.Router
-	recordsCache *recordsCache.Records
-	dnsOverrider *netfilterTools.PortRemap
+	dnsMITM        *dnsMITMProxy.DNSMITMProxy
+	nfHelper       *netfilterTools.Helper
+	router         *netfilterTools.Router
+	recordsCache   *recordsCache.Records
+	dnsOverrider   *netfilterTools.PortRemap
+	dnsQueue       *netfilterTools.DNSQueue
+	keeneticPolicy keeneticPolicyState
 	// fakeIP выдаёт подменные адреса; nil, если подмена выключена.
 	fakeIP *fakeIP.Pool
 
