@@ -64,6 +64,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("netfilter helper init fail: %w", err)
 	}
+	defer nfh.Close()
 	a.nfHelper = nfh
 
 	for _, ipt := range []*iptables.IPTables{a.nfHelper.IPTables4, a.nfHelper.IPTables6} {
@@ -90,7 +91,11 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 
 	newCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var watchers sync.WaitGroup
+	defer func() {
+		cancel()
+		watchers.Wait()
+	}()
 
 	// События netlink читаются с самого начала и в своих горутинах: запуск и применение маршрутов могут занять время, а
 	// непрочитанные события переполнили бы сокет. Здесь они только копятся, Router'у их передаёт горутина ниже.
@@ -106,30 +111,58 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	go watchUpdates(newCtx, linkUpdates, linkDone, subscribeLinkUpdates,
-		func(event netlink.LinkUpdate) { a.handleLink(events, event) }, requestRetry)
+	watchers.Add(1)
+	go func() {
+		defer watchers.Done()
+		watchUpdates(newCtx, linkUpdates, linkDone, subscribeLinkUpdates,
+			func(event netlink.LinkUpdate) { a.handleLink(events, event) }, requestRetry)
+	}()
 	addrUpdates, addrDone, err := subscribeAddrUpdates()
 	if err != nil {
 		return err
 	}
-	go watchUpdates(newCtx, addrUpdates, addrDone, subscribeAddrUpdates,
-		func(event netlink.AddrUpdate) { a.handleAddr(events, event) }, requestRetry)
+	watchers.Add(1)
+	go func() {
+		defer watchers.Done()
+		watchUpdates(newCtx, addrUpdates, addrDone, subscribeAddrUpdates,
+			func(event netlink.AddrUpdate) { a.handleAddr(events, event) }, requestRetry)
+	}()
 
 	errChan := make(chan error)
 
-	httpServer, err := api.SetupHTTP(a, errChan)
+	apiCtx, stopAPI := context.WithCancel(newCtx)
+	httpServer, err := api.SetupHTTP(apiCtx, a, errChan)
 	if err != nil {
+		stopAPI()
 		return fmt.Errorf("setup http fail: %w", err)
 	}
-	if httpServer != nil {
-		defer httpServer.Close()
-	}
 
-	unixServer, err := api.SetupUnixSocket(a, errChan)
+	unixServer, err := api.SetupUnixSocket(apiCtx, a, errChan)
 	if err != nil {
+		stopAPI()
+		if httpServer != nil {
+			_ = httpServer.Close()
+		}
 		return fmt.Errorf("setup unix socket fail: %w", err)
 	}
-	defer unixServer.Close()
+
+	var stopAPIServersOnce sync.Once
+	stopAPIServers := func() {
+		stopAPIServersOnce.Do(func() {
+			stopAPI()
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if httpServer != nil {
+				if err := httpServer.Shutdown(shutdownCtx); err != nil {
+					_ = httpServer.Close()
+				}
+			}
+			if err := unixServer.Shutdown(shutdownCtx); err != nil {
+				_ = unixServer.Close()
+			}
+		})
+	}
+	defer stopAPIServers()
 
 	// Отсутствующий интерфейс из Link — ошибка запуска при любом режиме.
 	interfaceAddrs, err := linkAddrs(a.cfg().Link)
@@ -176,11 +209,13 @@ func (a *App) Start(ctx context.Context) (err error) {
 		log.Error().Err(commitErr).Msg("some rule sets failed to apply")
 	}
 
-	go a.StartSubscriptionAutoUpdate(newCtx)
-
 	workersCtx, stopWorkers := context.WithCancel(newCtx)
 	var workers sync.WaitGroup
-	workers.Add(2)
+	workers.Add(3)
+	go func() {
+		defer workers.Done()
+		a.StartSubscriptionAutoUpdate(workersCtx)
+	}()
 	go func() {
 		defer workers.Done()
 		for {
@@ -201,10 +236,14 @@ func (a *App) Start(ctx context.Context) (err error) {
 			a.retryRouting()
 		})
 	}()
-	// Останавливаем их раньше, чем снимется маршрутизация.
+	// Останавливаем API, фоновые воркеры и watcher'ы netlink раньше, чем снимется маршрутизация и закроется netlink.
+	// cancel() здесь нужен для выхода по ошибке из errChan: при отмене родительского ctx newCtx уже отменён.
 	defer func() {
+		stopAPIServers()
 		stopWorkers()
 		workers.Wait()
+		cancel()
+		watchers.Wait()
 	}()
 	log.Info().Msg("service started")
 

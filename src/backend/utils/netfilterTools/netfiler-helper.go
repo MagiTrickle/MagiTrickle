@@ -2,10 +2,14 @@ package netfilterTools
 
 import (
 	"fmt"
+	"sync"
 
 	"magitrickle/utils/iptables"
 
 	"github.com/rs/zerolog/log"
+	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
+	"golang.org/x/sys/unix"
 )
 
 // Metrics of the routes in the routing table of every IPSetToLink. The device route wins while the interface is up;
@@ -19,6 +23,8 @@ const (
 // with the prefix, so an empty or very short one would take foreign chains and sets with it.
 const minPrefixLen = 3
 
+var defaultNetlinkHandle = &netlink.Handle{}
+
 type Helper struct {
 	ChainPrefix string
 	IpsetPrefix string
@@ -29,6 +35,10 @@ type Helper struct {
 
 	// FakeIP — адрес назначения меняется DNAT'ом уже после выбора маршрута (см. FakeNAT). Задаётся до создания маршрутов.
 	FakeIP bool
+
+	nlMu      sync.RWMutex
+	nlHandle  *netlink.Handle
+	ipsetSock *nl.SocketHandle
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
@@ -42,7 +52,68 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 		ipt6 = iptables.NewIPTables(iptables.NewRealIP6Tables())
 	}
 
-	return newHelper(chainPrefix, ipsetPrefix, ipt4, ipt6, startIdx)
+	nh, err := newHelper(chainPrefix, ipsetPrefix, ipt4, ipt6, startIdx)
+	if err != nil {
+		return nil, err
+	}
+	nh.initNetlink()
+	return nh, nil
+}
+
+func (nh *Helper) initNetlink() {
+	if h, err := netlink.NewHandle(unix.NETLINK_NETFILTER, unix.NETLINK_ROUTE); err == nil {
+		_ = h.SetSocketTimeout(netlink.GetSocketTimeout())
+		nh.nlHandle = h
+	} else {
+		log.Debug().Err(err).Msg("failed to open persistent netlink handle, falling back to per-call sockets")
+	}
+	// -1 == netns.None(): open in current network namespace without importing netns directly.
+	if s, err := nl.GetNetlinkSocketAt(-1, -1, unix.NETLINK_NETFILTER); err == nil {
+		_ = s.SetSendTimeout(&nl.SocketTimeoutTv)
+		_ = s.SetReceiveTimeout(&nl.SocketTimeoutTv)
+		nh.ipsetSock = &nl.SocketHandle{Socket: s}
+	} else {
+		log.Debug().Err(err).Msg("failed to open persistent ipset batch socket")
+	}
+}
+
+// Close releases persistent netlink sockets held by the helper.
+func (nh *Helper) Close() {
+	if nh == nil {
+		return
+	}
+	nh.nlMu.Lock()
+	defer nh.nlMu.Unlock()
+	if nh.nlHandle != nil {
+		nh.nlHandle.Close()
+		nh.nlHandle = nil
+	}
+	if nh.ipsetSock != nil {
+		nh.ipsetSock.Close()
+		nh.ipsetSock = nil
+	}
+}
+
+// nl returns the netlink handle and a release func; Close waits until release is called. Do not call nl or batchSock
+// again before release: a nested RLock deadlocks once Close is waiting for the lock.
+func (nh *Helper) nl() (*netlink.Handle, func()) {
+	if nh == nil {
+		return defaultNetlinkHandle, func() {}
+	}
+	nh.nlMu.RLock()
+	if nh.nlHandle != nil {
+		return nh.nlHandle, nh.nlMu.RUnlock
+	}
+	return defaultNetlinkHandle, nh.nlMu.RUnlock
+}
+
+// batchSock is like nl for the ipset batch socket; nil means a per-call socket.
+func (nh *Helper) batchSock() (*nl.SocketHandle, func()) {
+	if nh == nil {
+		return nil, func() {}
+	}
+	nh.nlMu.RLock()
+	return nh.ipsetSock, nh.nlMu.RUnlock
 }
 
 func newHelper(chainPrefix, ipsetPrefix string, ipt4, ipt6 *iptables.IPTables, startIdx uint32) (*Helper, error) {

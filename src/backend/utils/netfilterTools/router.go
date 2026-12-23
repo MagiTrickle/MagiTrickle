@@ -30,10 +30,15 @@ func (e *RouteError) Unwrap() error {
 }
 
 // Встроенные цепочки, из которых Router вызывает цепочки маршрутов.
-var routerHooks = []struct{ table, chain string }{
-	{"filter", "FORWARD"},
-	{"mangle", "PREROUTING"},
-	{"nat", "POSTROUTING"},
+// В mangle PREROUTING исключаем lo: локальный трафик роутера на 127.0.0.1/::1
+// не должен попадать в маршрутизацию, даже если этот адрес оказался в ipset.
+var routerHooks = []struct {
+	table, chain string
+	args         []string
+}{
+	{"filter", "FORWARD", nil},
+	{"mangle", "PREROUTING", []string{"!", "-i", "lo"}},
+	{"nat", "POSTROUTING", nil},
 }
 
 // RouteSpec описывает маршрут: трафик на адреса из ipset Name уходит в
@@ -48,6 +53,8 @@ type RouteSpec struct {
 type routeSet interface {
 	AddIPv4Subnet(subnet IPv4Subnet, ttl IPSetTimeout) error
 	AddIPv6Subnet(subnet IPv6Subnet, ttl IPSetTimeout) error
+	AddIPv4Subnets(want map[IPv4Subnet]IPSetTimeout) error
+	AddIPv6Subnets(want map[IPv6Subnet]IPSetTimeout) error
 
 	enable() error
 	disable() error
@@ -236,6 +243,7 @@ func (rt *Router) Prepare(specs []RouteSpec, refill map[string]bool) ([]*Route, 
 
 	active := rt.activeByName()
 	result := make([]*Route, len(specs))
+	var broughtUp []int
 	var errs []error
 	for i, spec := range specs {
 		current := active[spec.Name]
@@ -249,6 +257,9 @@ func (rt *Router) Prepare(specs []RouteSpec, refill map[string]bool) ([]*Route, 
 			route, err = rt.stage(current)
 		default:
 			route, err = rt.bringUp(spec, current)
+			if err == nil {
+				broughtUp = append(broughtUp, i)
+			}
 		}
 		if err != nil {
 			errs = append(errs, &RouteError{Name: spec.Name, Err: err})
@@ -256,6 +267,25 @@ func (rt *Router) Prepare(specs []RouteSpec, refill map[string]bool) ([]*Route, 
 		}
 		rt.prepared[spec.Name] = route
 		result[i] = route
+	}
+
+	if len(broughtUp) > 0 {
+		if err := rt.commitIPTables(); err != nil {
+			rolledBack := make([]*Route, 0, len(broughtUp))
+			for _, idx := range broughtUp {
+				route := result[idx]
+				delete(rt.prepared, specs[idx].Name)
+				result[idx] = nil
+				rolledBack = append(rolledBack, route)
+				_ = route.link.disable()
+				errs = append(errs, &RouteError{Name: specs[idx].Name, Err: err})
+			}
+			_ = rt.commitIPTables()
+			for _, route := range rolledBack {
+				// ipsets are destroyed only after staged chain deletions are committed.
+				_ = route.disable()
+			}
+		}
 	}
 	return result, errors.Join(errs...)
 }
@@ -427,7 +457,9 @@ func (rt *Router) activeByName() map[string]*Route {
 }
 
 // release снимает все маршруты, кроме keep. Привязку к интерфейсу, общую с
-// маршрутом из keep, оставляет.
+// маршрутом из keep, оставляет. Удаление цепочек iptables коммитится один раз
+// для всей пачки до уничтожения ipset'ов (ядро не даст удалить ipset, пока на
+// него ссылается цепочка).
 func (rt *Router) release(keep []*Route) {
 	kept := make(map[*Route]struct{}, len(keep))
 	done := make(map[routeLink]struct{}, len(keep))
@@ -435,20 +467,42 @@ func (rt *Router) release(keep []*Route) {
 		kept[route] = struct{}{}
 		done[route.link] = struct{}{}
 	}
+
+	var toDestroy []*Route
+	unlinked := false
 	for _, route := range rt.all() {
 		if _, ok := kept[route]; ok {
 			continue
 		}
+		toDestroy = append(toDestroy, route)
 		if _, ok := done[route.link]; !ok {
 			done[route.link] = struct{}{}
+			unlinked = true
 			if err := route.link.disable(); err != nil {
 				log.Error().Err(err).Str("route", route.spec.Name).Int("slot", route.slot).Msg("failed to unlink route from interface")
 			}
 		}
+	}
+	if unlinked {
+		if err := rt.commitIPTables(); err != nil {
+			log.Error().Err(err).Msg("failed to commit iptables deletions for released routes")
+		}
+	}
+	for _, route := range toDestroy {
 		if err := route.disable(); err != nil {
 			log.Error().Err(err).Str("route", route.spec.Name).Int("slot", route.slot).Msg("failed to destroy route ipset")
 		}
 	}
+}
+
+func (rt *Router) commitIPTables() error {
+	var errs []error
+	for _, ipt := range rt.nh.Enabled() {
+		if err := ipt.Commit(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // dispatch переписывает диспетчерские цепочки так, чтобы они вызывали
@@ -498,7 +552,8 @@ func (rt *Router) hook(ipt *iptables.IPTables) error {
 		if err := ipt.RegisterChainOverride(hook.table, rt.chainName); err != nil {
 			return fmt.Errorf("failed to create chain: %w", err)
 		}
-		if err := ipt.Append(hook.table, hook.chain, "-j", rt.chainName); err != nil {
+		args := append(slices.Clone(hook.args), "-j", rt.chainName)
+		if err := ipt.Append(hook.table, hook.chain, args...); err != nil {
 			return fmt.Errorf("failed to link chain to %s %s: %w", hook.table, hook.chain, err)
 		}
 	}
@@ -511,7 +566,8 @@ func (rt *Router) hook(ipt *iptables.IPTables) error {
 func (rt *Router) unhook(ipt *iptables.IPTables) error {
 	var errs []error
 	for _, hook := range routerHooks {
-		if err := ipt.Delete(hook.table, hook.chain, "-j", rt.chainName); err != nil {
+		args := append(slices.Clone(hook.args), "-j", rt.chainName)
+		if err := ipt.Delete(hook.table, hook.chain, args...); err != nil {
 			errs = append(errs, fmt.Errorf("failed to unlink chain from %s %s: %w", hook.table, hook.chain, err))
 		}
 		if err := ipt.RegisterChainDelete(hook.table, rt.chainName); err != nil {

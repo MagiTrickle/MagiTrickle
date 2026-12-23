@@ -1,94 +1,134 @@
 package subscriptions
 
 import (
+	"bufio"
+	"bytes"
+	"io"
 	"strings"
 
 	"magitrickle/models"
 	"magitrickle/utils/intID"
 )
 
-func ParseRules(list string) []*models.SubscriptionRule {
-	rules := make([]*models.SubscriptionRule, 0)
-	lines := strings.FieldsFunc(list, func(r rune) bool {
-		return r == '\n' || r == '\r'
-	})
-	seenRules := make(map[string]struct{}, len(lines))
-	usedRuleIDs := make(map[[4]byte]struct{}, len(lines))
+const maxFetchBytes = 32 * 1024 * 1024
 
-	for _, rawLine := range lines {
-		trimmedLine := strings.TrimSpace(rawLine)
-		if trimmedLine == "" || strings.HasPrefix(trimmedLine, "#") {
+type ruleKey struct {
+	ruleType string
+	rule     string
+}
+
+func ParseRules(list string) []*models.SubscriptionRule {
+	rules, _, _ := parseAndRefresh(strings.NewReader(list), nil)
+	return rules
+}
+
+func RefreshRules(list string, existing []*models.SubscriptionRule) []*models.SubscriptionRule {
+	rules, _, _ := parseAndRefresh(strings.NewReader(list), existing)
+	return rules
+}
+
+// scanLinesCRorLF splits input on either '\n' or '\r', matching strings.FieldsFunc(list, r=='\n'||r=='\r').
+func scanLinesCRorLF(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule) ([]*models.SubscriptionRule, bool, error) {
+	var existingByRule map[string]*models.SubscriptionRule
+	if len(existing) > 0 {
+		existingByRule = make(map[string]*models.SubscriptionRule, len(existing))
+		for _, rule := range existing {
+			if rule == nil || rule.Rule == "" {
+				continue
+			}
+			if _, exists := existingByRule[rule.Rule]; !exists {
+				existingByRule[rule.Rule] = rule
+			}
+		}
+	}
+
+	rules := make([]*models.SubscriptionRule, 0, len(existing))
+	seenRules := make(map[ruleKey]struct{}, len(existing))
+	usedRuleIDs := make(map[[4]byte]struct{}, len(existing))
+	var needID []*models.SubscriptionRule
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), maxFetchBytes)
+	scanner.Split(scanLinesCRorLF)
+
+	for scanner.Scan() {
+		trimmedLine := bytes.TrimSpace(scanner.Bytes())
+		if len(trimmedLine) == 0 || trimmedLine[0] == '#' {
 			continue
 		}
 
-		for rest := trimmedLine; rest != ""; {
-			var part string
-			part, rest, _ = strings.Cut(rest, ",")
-			line := strings.TrimSpace(part)
-			if line == "" || strings.HasPrefix(line, "#") {
+		for rest := trimmedLine; len(rest) > 0; {
+			var part []byte
+			if idx := bytes.IndexByte(rest, ','); idx >= 0 {
+				part, rest = rest[:idx], rest[idx+1:]
+			} else {
+				part, rest = rest, nil
+			}
+			part = bytes.TrimSpace(part)
+			if len(part) == 0 || part[0] == '#' {
 				continue
 			}
 
+			line := string(part)
 			ruleType := detectSubscriptionRuleType(line)
 			if ruleType == "" {
 				continue
 			}
-			key := ruleType + "|" + line
+			key := ruleKey{ruleType: ruleType, rule: line}
 			if _, exists := seenRules[key]; exists {
 				continue
 			}
 			seenRules[key] = struct{}{}
 
-			rules = append(rules, &models.SubscriptionRule{
-				ID:     nextUniqueRuleID(usedRuleIDs),
-				Rule:   line,
-				Type:   ruleType,
-				Enable: true,
-			})
-		}
-	}
-
-	return rules
-}
-
-func RefreshRules(list string, existing []*models.SubscriptionRule) []*models.SubscriptionRule {
-	parsed := ParseRules(list)
-	if len(parsed) == 0 {
-		return parsed
-	}
-
-	existingByRule := make(map[string]*models.SubscriptionRule, len(existing))
-	for _, rule := range existing {
-		if rule == nil || rule.Rule == "" {
-			continue
-		}
-		if _, exists := existingByRule[rule.Rule]; exists {
-			continue
-		}
-		existingByRule[rule.Rule] = rule
-	}
-
-	usedRuleIDs := make(map[[4]byte]struct{}, len(parsed))
-	for _, rule := range parsed {
-		if current := existingByRule[rule.Rule]; current != nil {
-			rule.ID = current.ID
-			rule.Enable = current.Enable
-			if current.Type != "" {
-				rule.Type = current.Type
+			current := existingByRule[line]
+			if current != nil && !current.ID.IsZero() && current.Type != "" {
+				if _, dup := usedRuleIDs[current.ID]; !dup {
+					usedRuleIDs[current.ID] = struct{}{}
+					rules = append(rules, current)
+					continue
+				}
 			}
+
+			rule := &models.SubscriptionRule{Rule: line, Type: ruleType, Enable: true}
+			if current != nil {
+				rule.Enable = current.Enable
+				if current.Type != "" {
+					rule.Type = current.Type
+				}
+				if !current.ID.IsZero() {
+					if _, dup := usedRuleIDs[current.ID]; !dup {
+						usedRuleIDs[current.ID] = struct{}{}
+						rule.ID = current.ID
+					}
+				}
+			}
+			if rule.ID.IsZero() {
+				needID = append(needID, rule)
+			}
+			rules = append(rules, rule)
 		}
-		if rule.ID.IsZero() {
-			rule.ID = nextUniqueRuleID(usedRuleIDs)
-			continue
-		}
-		if _, exists := usedRuleIDs[rule.ID]; exists {
-			rule.ID = nextUniqueRuleID(usedRuleIDs)
-			continue
-		}
-		usedRuleIDs[rule.ID] = struct{}{}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, false, err
 	}
 
-	return parsed
+	for _, rule := range needID {
+		rule.ID = nextUniqueRuleID(usedRuleIDs)
+	}
+	return rules, !sameRules(existing, rules), nil
 }
 
 type subscriptionRuleState struct {
@@ -97,9 +137,9 @@ type subscriptionRuleState struct {
 	Count  int
 }
 
-func sameRulesKey(rule *models.SubscriptionRule) string {
+func sameRulesKey(rule *models.SubscriptionRule) ruleKey {
 	if rule == nil {
-		return ""
+		return ruleKey{}
 	}
 
 	ruleType := rule.Type
@@ -107,7 +147,7 @@ func sameRulesKey(rule *models.SubscriptionRule) string {
 		ruleType = detectSubscriptionRuleType(rule.Rule)
 	}
 
-	return ruleType + "|" + rule.Rule
+	return ruleKey{ruleType: ruleType, rule: rule.Rule}
 }
 
 func sameRules(left, right []*models.SubscriptionRule) bool {
@@ -118,7 +158,7 @@ func sameRules(left, right []*models.SubscriptionRule) bool {
 		return true
 	}
 
-	states := make(map[string]subscriptionRuleState, len(left))
+	states := make(map[ruleKey]subscriptionRuleState, len(left))
 	leftNilCount := 0
 	for _, rule := range left {
 		if rule == nil {
@@ -167,22 +207,19 @@ func detectSubscriptionRuleType(pattern string) string {
 	p := strings.TrimSpace(pattern)
 
 	if isValidSubnet6(p) {
-		return "subnet6"
+		return models.RuleTypeSubnet6
 	}
 	if isValidSubnet(p) {
-		return "subnet"
+		return models.RuleTypeSubnet
 	}
 	if isValidNamespace(p) {
-		return "namespace"
-	}
-	if isValidDomain(p) {
-		return "domain"
+		return models.RuleTypeNamespace
 	}
 	if isValidWildcard(p) {
-		return "wildcard"
+		return models.RuleTypeWildcard
 	}
 	if isValidRegex(p) {
-		return "regex"
+		return models.RuleTypeRegEx
 	}
 
 	return ""
@@ -199,6 +236,9 @@ func EnsureUniqueRuleIDs(rules []*models.SubscriptionRule) (result []*models.Sub
 func nextUniqueRuleID(used map[[4]byte]struct{}) intID.ID {
 	for {
 		candidate := intID.RandomID()
+		if candidate.IsZero() {
+			continue
+		}
 		if _, exists := used[candidate]; exists {
 			continue
 		}

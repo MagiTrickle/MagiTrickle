@@ -181,7 +181,7 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, changed, err := h.app.SyncSubscriptionByID(id, time.Now(), req.URL, req.FetchInterface)
+	target, changed, err := h.app.SyncSubscriptionByID(r.Context(), id, time.Now(), req.URL, req.FetchInterface)
 	if err != nil {
 		switch {
 		case errors.Is(err, app.ErrSubscriptionNotFound):

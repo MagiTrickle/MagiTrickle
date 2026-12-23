@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -16,7 +17,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-func SetupUnixSocket(a app.Main, errChan chan error) (*http.Server, error) {
+func SetupUnixSocket(ctx context.Context, a app.Main, errChan chan error) (*http.Server, error) {
 	if err := os.Remove(constant.SockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("failed to remove existing UNIX socket: %w", err)
 	}
@@ -31,7 +32,8 @@ func SetupUnixSocket(a app.Main, errChan chan error) (*http.Server, error) {
 	r.Mount("/api/v1", v1.NewRouter(a))
 
 	srv := &http.Server{
-		Handler: r,
+		Handler:     r,
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 
 	log.Info().Msgf("Starting UNIX socket on %s", constant.SockPath)

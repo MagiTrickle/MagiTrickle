@@ -5,6 +5,7 @@ package netfilterTools
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"magitrickle/utils/iptables"
@@ -42,13 +43,16 @@ func TestRouterHooksDispatchChain(t *testing.T) {
 	_, fake := newTestRouter(t)
 
 	for _, hook := range routerHooks {
-		want := [][]string{{"-j", "FOREIGN"}, {"-j", "MT_ROUTING"}}
+		want := [][]string{{"-j", "FOREIGN"}, append(slices.Clone(hook.args), "-j", "MT_ROUTING")}
 		if got := fake.GetRules(hook.table, hook.chain); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s %s = %v, want %v", hook.table, hook.chain, got, want)
 		}
 		if !fake.ChainExists(hook.table, "MT_ROUTING") {
 			t.Errorf("%s MT_ROUTING does not exist", hook.table)
 		}
+	}
+	if got := fake.GetRules("mangle", "PREROUTING")[1]; !reflect.DeepEqual(got, []string{"!", "-i", "lo", "-j", "MT_ROUTING"}) {
+		t.Errorf("mangle PREROUTING jump = %v, want [! -i lo -j MT_ROUTING]", got)
 	}
 }
 
@@ -220,6 +224,13 @@ func (s *fakeSet) AddIPv4Subnet(subnet IPv4Subnet, ttl IPSetTimeout) error {
 	return nil
 }
 func (s *fakeSet) AddIPv6Subnet(IPv6Subnet, IPSetTimeout) error { return nil }
+func (s *fakeSet) AddIPv4Subnets(want map[IPv4Subnet]IPSetTimeout) error {
+	for subnet, ttl := range want {
+		s.content[subnet] = ttl
+	}
+	return nil
+}
+func (s *fakeSet) AddIPv6Subnets(map[IPv6Subnet]IPSetTimeout) error { return nil }
 
 func (s *fakeSet) enable() error {
 	if s.failEnable {
@@ -632,6 +643,126 @@ func TestRouterDisableRemovesDispatcherBeforeRoutes(t *testing.T) {
 	for name, set := range kr.sets {
 		if set.enabled {
 			t.Errorf("ipset %s is still up", name)
+		}
+	}
+}
+
+// stagedLink имитирует IPSetToLink.Enable/Disable: регистрирует изменения
+// цепочек в iptables без вызова Commit.
+type stagedLink struct {
+	ipt     *iptables.IPTables
+	chain   string
+	enabled bool
+}
+
+func (l *stagedLink) chainName() string                       { return l.chain }
+func (l *stagedLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
+func (l *stagedLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
+func (l *stagedLink) refresh() error                          { return nil }
+
+func (l *stagedLink) enable() error {
+	for _, hook := range routerHooks {
+		if err := l.ipt.RegisterChainOverride(hook.table, l.chain); err != nil {
+			return err
+		}
+		if err := l.ipt.Append(hook.table, l.chain, "-j", "RETURN"); err != nil {
+			return err
+		}
+	}
+	l.enabled = true
+	return nil
+}
+
+func (l *stagedLink) disable() error {
+	for _, hook := range routerHooks {
+		if err := l.ipt.RegisterChainDelete(hook.table, l.chain); err != nil {
+			return err
+		}
+	}
+	l.enabled = false
+	return nil
+}
+
+func TestRouterBatchesIPTablesCommitAcrossManyRoutes(t *testing.T) {
+	ipt, exec := newCountingIPTables(t, iptables.ProtocolIPv4)
+	router := (&Helper{ChainPrefix: "MT_", IPTables4: ipt}).Router("ROUTING")
+	if err := router.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	sets := map[string]*fakeSet{}
+	links := map[string]*stagedLink{}
+	router.newSet = func(name string) routeSet { s := newFakeSet(name); sets[name] = s; return s }
+	router.newLink = func(name, iface string) routeLink {
+		l := &stagedLink{ipt: ipt, chain: "MT_" + name}
+		links[name] = l
+		return l
+	}
+
+	specs := make([]RouteSpec, 10)
+	for i := range specs {
+		specs[i] = RouteSpec{Name: "r" + string(rune('a'+i)), Interface: "wg0"}
+	}
+
+	beforePrepare := exec.restores
+	routes, err := router.Prepare(specs, nil)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if got := exec.restores - beforePrepare; got != 1 {
+		t.Fatalf("Prepare for 10 routes caused %d iptables-restore calls, want 1", got)
+	}
+	if err := router.Commit(routes); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	// Removing all 10 routes: 1 restore in dispatch (empty MT_ROUTING) + 1 batched restore in release.
+	beforeRemove := exec.restores
+	if err := router.Commit(nil); err != nil {
+		t.Fatalf("Commit(nil): %v", err)
+	}
+	if got := exec.restores - beforeRemove; got != 2 {
+		t.Fatalf("removing 10 routes caused %d iptables-restore calls, want 2 (dispatch + batched release)", got)
+	}
+	for name, s := range sets {
+		if s.enabled {
+			t.Errorf("ipset %s still enabled after release", name)
+		}
+	}
+}
+
+func TestRouterPrepareRollsBackAllRoutesOnBatchCommitFailure(t *testing.T) {
+	ipt, exec := newCountingIPTables(t, iptables.ProtocolIPv4)
+	router := (&Helper{ChainPrefix: "MT_", IPTables4: ipt}).Router("ROUTING")
+	if err := router.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	sets := map[string]*fakeSet{}
+	links := map[string]*stagedLink{}
+	router.newSet = func(name string) routeSet { s := newFakeSet(name); sets[name] = s; return s }
+	router.newLink = func(name, iface string) routeLink {
+		l := &stagedLink{ipt: ipt, chain: "MT_" + name}
+		links[name] = l
+		return l
+	}
+
+	exec.fail = true
+	routes, err := router.Prepare([]RouteSpec{{Name: "a", Interface: "wg0"}, {Name: "b", Interface: "wg0"}}, nil)
+	if err == nil {
+		t.Fatal("Prepare error = nil, want commit failure")
+	}
+	for i, r := range routes {
+		if r != nil {
+			t.Errorf("routes[%d] != nil after failed batch commit", i)
+		}
+	}
+	for name, s := range sets {
+		if s.enabled {
+			t.Errorf("ipset %s was not disabled after failed batch commit", name)
+		}
+	}
+	for name, l := range links {
+		if l.enabled {
+			t.Errorf("link %s was not disabled after failed batch commit", name)
 		}
 	}
 }

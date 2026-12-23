@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"mime"
@@ -33,7 +34,7 @@ func init() {
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
 }
 
-func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
+func SetupHTTP(ctx context.Context, a app.Main, errChan chan error) (*http.Server, error) {
 	if !a.Config().HTTPWeb.Enabled {
 		log.Info().Msg("HTTP WebUI disabled by configuration")
 		return nil, nil
@@ -68,7 +69,10 @@ func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
 	r.Get("/*", skinHandler)
 	r.Head("/*", skinHandler)
 
-	srv := &http.Server{Handler: r}
+	srv := &http.Server{
+		Handler:     r,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
 
 	log.Info().Msgf("Starting HTTP server on %s", addr)
 	go func() {

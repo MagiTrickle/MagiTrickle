@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"strings"
 	"time"
 
 	"magitrickle/models"
@@ -18,7 +19,6 @@ func IsDue(sub *models.Subscription, now time.Time) bool {
 }
 
 func PlanRefresh(currentRules []*models.SubscriptionRule, list string) (refreshed []*models.SubscriptionRule, changed bool) {
-	refreshed = RefreshRules(list, currentRules)
-	changed = !sameRules(currentRules, refreshed)
+	refreshed, changed, _ = parseAndRefresh(strings.NewReader(list), currentRules)
 	return refreshed, changed
 }

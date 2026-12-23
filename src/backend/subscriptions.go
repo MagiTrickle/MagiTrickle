@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"time"
 
@@ -28,7 +29,7 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 		return
 	}
 
-	if _, err := a.SyncDueSubscriptions(time.Now()); err != nil {
+	if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil && ctx.Err() == nil {
 		log.Error().Err(err).Msg("failed to sync subscriptions")
 	}
 
@@ -40,19 +41,32 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := a.SyncDueSubscriptions(time.Now()); err != nil {
+			if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil && ctx.Err() == nil {
 				log.Error().Err(err).Msg("failed to sync subscriptions")
 			}
 		}
 	}
 }
 
+func (a *App) lockSubscriptionSync(ctx context.Context) (func(), error) {
+	a.subscriptionSyncInit.Do(func() { a.subscriptionSyncLock = make(chan struct{}, 1) })
+	select {
+	case a.subscriptionSyncLock <- struct{}{}:
+		return func() { <-a.subscriptionSyncLock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // SyncSubscriptionByID скачивает подписку и обновляет её правила. urlOverride
 // сохраняется в подписку; fetchInterfaceOverride (nil — как в подписке)
 // действует только на это скачивание.
-func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride string, fetchInterfaceOverride *string) (app.SubscriptionSyncResult, bool, error) {
-	a.subscriptionSyncMu.Lock()
-	defer a.subscriptionSyncMu.Unlock()
+func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Time, urlOverride string, fetchInterfaceOverride *string) (app.SubscriptionSyncResult, bool, error) {
+	unlock, err := a.lockSubscriptionSync(ctx)
+	if err != nil {
+		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %w", app.ErrSubscriptionFetch, err)
+	}
+	defer unlock()
 
 	a.stateMu.RLock()
 	idx := subscriptionIndex(a.subscriptions, id)
@@ -76,23 +90,23 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionInvalid
 	}
 
-	list, err := subscriptions.FetchList(fetchURL, fetchInterface)
+	refreshed, rulesChanged, err := subscriptions.FetchAndRefresh(ctx, fetchURL, fetchInterface, existingRules)
 	if err != nil {
-		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %v", app.ErrSubscriptionFetch, err)
+		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %w", app.ErrSubscriptionFetch, err)
 	}
 
-	refreshed, rulesChanged := subscriptions.PlanRefresh(existingRules, list)
 	nowSeconds := uint32(now.Unix())
 
 	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
 
 	idx = subscriptionIndex(a.subscriptions, id)
 	if idx < 0 {
+		a.stateMu.Unlock()
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionNotFound
 	}
 	current := a.subscriptions[idx]
 	if !sameFetchInput(current, sub) {
+		a.stateMu.Unlock()
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionChanged
 	}
 	urlChanged := current.URL != fetchURL
@@ -110,19 +124,33 @@ func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride strin
 	next[idx] = updated
 
 	if err := a.publishSubscriptionsLocked(next, rulesChanged); err != nil {
+		a.stateMu.Unlock()
 		return app.SubscriptionSyncResult{}, true, err
 	}
 	delete(a.subscriptionRetryAt, id)
-	return app.SubscriptionSyncResult{
+	res := app.SubscriptionSyncResult{
 		URL:        updated.URL,
 		LastUpdate: updated.CheckedAt(),
 		Rules:      updated.Rules,
-	}, urlChanged || rulesChanged, nil
+	}
+	a.stateMu.Unlock()
+
+	if rulesChanged {
+		debug.FreeOSMemory()
+	}
+	return res, urlChanged || rulesChanged, nil
 }
 
 func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
-	a.subscriptionSyncMu.Lock()
-	defer a.subscriptionSyncMu.Unlock()
+	return a.syncDueSubscriptions(context.Background(), now)
+}
+
+func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, error) {
+	unlock, err := a.lockSubscriptionSync(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 
 	a.stateMu.RLock()
 	var due []*models.Subscription
@@ -141,69 +169,65 @@ func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
 		return false, nil
 	}
 
-	plans := make([]subscriptionPlan, 0, len(due))
+	nowSeconds := uint32(now.Unix())
+	var errs []error
+	anyChanged := false
+
+	// Обрабатываем подписки по одной: не держим в памяти одновременно все
+	// скачанные списки и откатываем сбойную подписку независимо от остальных.
 	for _, sub := range due {
-		list, err := subscriptions.FetchList(sub.URL, sub.FetchInterface)
+		if ctx.Err() != nil {
+			break
+		}
+		refreshed, changed, err := subscriptions.FetchAndRefresh(ctx, sub.URL, sub.FetchInterface, sub.Rules)
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			log.Error().Err(err).Str("subscription", sub.ID.String()).Msg("failed to fetch subscription")
 			continue
 		}
-		refreshed, changed := subscriptions.PlanRefresh(sub.Rules, list)
-		plans = append(plans, subscriptionPlan{
-			fetched:   sub,
-			id:        sub.ID,
-			refreshed: refreshed,
-			changed:   changed,
-		})
-	}
 
-	if len(plans) == 0 {
-		return false, nil
-	}
-
-	nowSeconds := uint32(now.Unix())
-
-	a.stateMu.Lock()
-	var errs []error
-	anyChanged := false
-	for _, p := range plans {
-		idx := subscriptionIndex(a.subscriptions, p.id)
+		a.stateMu.Lock()
+		idx := subscriptionIndex(a.subscriptions, sub.ID)
 		if idx < 0 {
-			delete(a.subscriptionRetryAt, p.id)
+			delete(a.subscriptionRetryAt, sub.ID)
+			a.stateMu.Unlock()
 			continue
 		}
-		if !sameFetchInput(a.subscriptions[idx], p.fetched) {
+		if !sameFetchInput(a.subscriptions[idx], sub) {
 			// Пока скачивали, подписку изменили; обновим её на следующем тике.
-			log.Debug().Str("subscription", p.id.String()).Msg("subscription changed while it was being fetched, skipping")
+			log.Debug().Str("subscription", sub.ID.String()).Msg("subscription changed while it was being fetched, skipping")
+			a.stateMu.Unlock()
 			continue
 		}
 		updated := a.subscriptions[idx].Clone()
 		updated.LastCheck = nowSeconds
-		if p.changed {
-			updated.Rules = p.refreshed
+		if changed {
+			updated.Rules = refreshed
 			updated.LastUpdate = nowSeconds
 		}
 		next := slices.Clone(a.subscriptions)
 		next[idx] = updated
 
-		// Подписки независимы: применяем по одной, чтобы сбой одной не
-		// откатывал уже применённые остальные.
-		if err := a.publishSubscriptionsLocked(next, p.changed); err != nil {
-			errs = append(errs, fmt.Errorf("subscription %s: %w", p.id, err))
+		if err := a.publishSubscriptionsLocked(next, changed); err != nil {
+			errs = append(errs, fmt.Errorf("subscription %s: %w", sub.ID, err))
 			// Правила откатились, и LastCheck вместе с ними: проверка не
 			// удалась. Повторяем не каждую минуту, но и не через весь интервал.
-			a.scheduleRetry(p.id, updated.Interval, now)
+			a.scheduleRetry(sub.ID, updated.Interval, now)
+			a.stateMu.Unlock()
 			continue
 		}
-		delete(a.subscriptionRetryAt, p.id)
-		anyChanged = anyChanged || p.changed
+		delete(a.subscriptionRetryAt, sub.ID)
+		anyChanged = anyChanged || changed
+		a.stateMu.Unlock()
 	}
-	a.stateMu.Unlock()
 
 	if anyChanged {
 		if err := a.SaveConfig(); err != nil {
 			log.Error().Err(err).Msg("failed to save config file")
 		}
+		debug.FreeOSMemory()
 	}
 	return anyChanged, errors.Join(errs...)
 }
@@ -227,16 +251,6 @@ func (a *App) publishSubscriptionsLocked(subscriptions []*models.Subscription, r
 	}
 	a.subscriptions = subscriptions
 	return nil
-}
-
-// subscriptionPlan — результат скачивания подписки: новые правила и
-// изменились ли они.
-type subscriptionPlan struct {
-	// fetched — версия подписки, по которой скачивали.
-	fetched   *models.Subscription
-	id        intID.ID
-	refreshed []*models.SubscriptionRule
-	changed   bool
 }
 
 // sameFetchInput сообщает, что результат скачивания подписки fetched ещё

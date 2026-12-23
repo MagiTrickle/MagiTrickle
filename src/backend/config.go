@@ -1,12 +1,14 @@
 package magitrickle
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +44,7 @@ func (a *App) LoadConfig() error {
 	err := a.loadConfig()
 	if err == nil {
 		a.configLoaded.Store(true)
+		debug.FreeOSMemory()
 	} else if !a.configLoaded.Load() {
 		a.configErr.Store(&err)
 	}
@@ -53,19 +56,21 @@ func (a *App) loadConfig() error {
 }
 
 func (a *App) loadConfigFile(path string) error {
-	cfgFile, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("failed to read config file: %w", err)
 	}
+	defer f.Close()
+
 	// Decode into a copy and take it over only when the whole file is fine: a type error in the middle of the file
 	// must not leave a reload half applied.
 	next := *a.cfg()
 	cfg := models.Config{App: &next}
-	err = yaml.Unmarshal(cfgFile, &cfg)
-	if err != nil {
+	err = yaml.NewDecoder(bufio.NewReaderSize(f, 64*1024)).Decode(&cfg)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("failed to unmarshal config file: %w", err)
 	}
 

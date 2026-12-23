@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -9,27 +10,54 @@ import (
 	"syscall"
 	"time"
 
+	"magitrickle/models"
+
 	"golang.org/x/sys/unix"
 )
 
-const fetchTimeout = 15 * time.Second
-const maxFetchRedirects = 5
+const (
+	fetchTimeout      = 15 * time.Second
+	maxFetchRedirects = 5
+)
 
 // FetchList скачивает список по URL. Непустой iface привязывает соединения
 // к этому интерфейсу (SO_BINDTODEVICE, как curl --interface); имя хоста при
 // этом разрешается как обычно, через системный DNS.
 func FetchList(rawURL, iface string) (string, error) {
+	var data []byte
+	err := fetchStream(context.Background(), rawURL, iface, maxFetchBytes, func(r io.Reader) error {
+		var readErr error
+		data, readErr = io.ReadAll(r)
+		return readErr
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// FetchAndRefresh скачивает список по URL и потоково обновляет правила подписки.
+func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule) (refreshed []*models.SubscriptionRule, changed bool, err error) {
+	err = fetchStream(ctx, rawURL, iface, maxFetchBytes, func(r io.Reader) error {
+		var parseErr error
+		refreshed, changed, parseErr = parseAndRefresh(r, existing)
+		return parseErr
+	})
+	return refreshed, changed, err
+}
+
+func fetchStream(ctx context.Context, rawURL, iface string, maxBytes int64, consume func(io.Reader) error) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("invalid url")
+		return fmt.Errorf("invalid url")
 	}
 	if !isSupportedFetchURL(parsed) {
-		return "", fmt.Errorf("unsupported url scheme")
+		return fmt.Errorf("unsupported url scheme")
 	}
 
 	transport, err := fetchTransport(iface)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer transport.CloseIdleConnections()
 
@@ -43,28 +71,32 @@ func FetchList(rawURL, iface string) (string, error) {
 	visited := map[string]struct{}{parsed.String(): {}}
 
 	for redirects := 0; ; redirects++ {
-		resp, err := client.Get(parsed.String())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 		if err != nil {
-			return "", err
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
 		}
 
 		if resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusFound {
 			location, err := resp.Location()
 			resp.Body.Close()
 			if err != nil {
-				return "", fmt.Errorf("bad redirect location: %w", err)
+				return fmt.Errorf("bad redirect location: %w", err)
 			}
 			if !location.IsAbs() {
 				location = parsed.ResolveReference(location)
 			}
 			if !isSupportedFetchURL(location) {
-				return "", fmt.Errorf("unsupported redirect url")
+				return fmt.Errorf("unsupported redirect url")
 			}
 			if _, exists := visited[location.String()]; exists {
-				return "", fmt.Errorf("redirect loop detected")
+				return fmt.Errorf("redirect loop detected")
 			}
 			if redirects >= maxFetchRedirects {
-				return "", fmt.Errorf("too many redirects")
+				return fmt.Errorf("too many redirects")
 			}
 			visited[location.String()] = struct{}{}
 			parsed = location
@@ -73,14 +105,17 @@ func FetchList(rawURL, iface string) (string, error) {
 
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("bad response status: %d", resp.StatusCode)
+			return fmt.Errorf("bad response status: %d", resp.StatusCode)
 		}
 
-		data, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return "", err
+		limited := &io.LimitedReader{R: resp.Body, N: maxBytes + 1}
+		if err := consume(limited); err != nil {
+			return err
 		}
-		return string(data), nil
+		if limited.N == 0 {
+			return fmt.Errorf("subscription list exceeds %d bytes", maxBytes)
+		}
+		return nil
 	}
 }
 

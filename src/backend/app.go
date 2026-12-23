@@ -47,11 +47,13 @@ type App struct {
 	// месте — только заменяются новыми объектами, поэтому снимки из Groups
 	// и Subscriptions можно читать без блокировки.
 	stateMu sync.RWMutex
-	// subscriptionSyncMu не даёт обновлениям подписок идти параллельно. На
-	// время скачивания держится только он, а не stateMu, поэтому остальные
-	// изменения медленного источника не ждут.
-	subscriptionSyncMu sync.Mutex
-	configSaveMu       sync.Mutex // serializes SaveConfig
+	// subscriptionSyncLock не даёт обновлениям подписок идти параллельно и
+	// позволяет прервать ожидание при отмене контекста. На время скачивания
+	// держится только он, а не stateMu, поэтому остальные изменения медленного
+	// источника не ждут.
+	subscriptionSyncInit sync.Once
+	subscriptionSyncLock chan struct{}
+	configSaveMu         sync.Mutex // serializes SaveConfig
 	// subscriptionRetryAt — когда повторить обновление подписки, новые
 	// правила которой не удалось применить; защищён stateMu.
 	subscriptionRetryAt map[intID.ID]time.Time

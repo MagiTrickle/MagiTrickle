@@ -53,3 +53,17 @@ func TestDNSResponseHookProcessesAAAAWhenNotDropped(t *testing.T) {
 		t.Errorf("AAAA record not processed: %v", got)
 	}
 }
+
+func TestDNSResponseHookLeavesUnchangedResponseWithDropEnabled(t *testing.T) {
+	app := &App{recordsCache: recordsCache.New()}
+	msg := aaaaResponse()
+	msg.Answer = msg.Answer[:1] // A only: nothing dropped
+
+	resp, err := app.dnsResponseHook(nil, dns.Msg{}, msg, "udp")
+	if err != nil || resp != nil {
+		t.Fatalf("unchanged response must return (nil, nil) to avoid repacking, got (%v, %v)", resp, err)
+	}
+	if got := app.recordsCache.GetAddresses("v4.example"); len(got) != 1 {
+		t.Errorf("A record not processed: %v", got)
+	}
+}

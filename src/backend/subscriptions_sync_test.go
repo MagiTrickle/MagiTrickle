@@ -1,6 +1,7 @@
 package magitrickle
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -46,7 +47,7 @@ func TestSyncSubscriptionByIDUsesOverrideURLAndPersistsURL(t *testing.T) {
 
 	before := app.Subscriptions()[0]
 
-	updated, changed, err := app.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), server.URL+"/new", nil)
+	updated, changed, err := app.SyncSubscriptionByID(context.Background(), subID, time.Unix(1800000000, 0), server.URL+"/new", nil)
 	if err != nil {
 		t.Fatalf("SyncSubscriptionByID returned error: %v", err)
 	}
@@ -219,7 +220,7 @@ func TestSlowFetchDoesNotBlockEditsAndIsDroppedIfStale(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := a.SyncSubscriptionByID(intID.ID{1}, time.Unix(1800000000, 0), "", nil)
+		_, _, err := a.SyncSubscriptionByID(context.Background(), intID.ID{1}, time.Unix(1800000000, 0), "", nil)
 		done <- err
 	}()
 	<-fetching
@@ -256,7 +257,7 @@ func TestFetchSurvivesEditThatKeepsURLAndRules(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := a.SyncSubscriptionByID(intID.ID{1}, time.Unix(1800000000, 0), "", nil)
+		_, _, err := a.SyncSubscriptionByID(context.Background(), intID.ID{1}, time.Unix(1800000000, 0), "", nil)
 		done <- err
 	}()
 	<-fetching
@@ -278,6 +279,50 @@ func TestFetchSurvivesEditThatKeepsURLAndRules(t *testing.T) {
 	}
 }
 
+func TestSyncSubscriptionByIDStopsOnContextCancel(t *testing.T) {
+	fetching := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetching <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+
+	a := &App{subscriptions: []*models.Subscription{dueSubscription(1, "wg0", server.URL)}}
+	startSync := func(ctx context.Context) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := a.SyncSubscriptionByID(ctx, intID.ID{1}, time.Unix(1800000000, 0), "", nil)
+			done <- err
+		}()
+		return done
+	}
+	waitCanceled := func(name string, done <-chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s: err = %v, want context.Canceled", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: sync did not stop after cancel", name)
+		}
+	}
+
+	fetchCtx, cancelFetch := context.WithCancel(context.Background())
+	defer cancelFetch()
+	fetchDone := startSync(fetchCtx)
+	<-fetching
+
+	// Второй ждёт блокировку, занятую зависшим скачиванием, и отменяется, не дожидаясь его.
+	waitCtx, cancelWait := context.WithCancel(context.Background())
+	waitDone := startSync(waitCtx)
+	cancelWait()
+	waitCanceled("waiting for lock", waitDone)
+
+	cancelFetch()
+	waitCanceled("fetching", fetchDone)
+}
+
 func TestSyncSubscriptionByIDUsesFetchInterface(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("example.com\n"))
@@ -291,12 +336,12 @@ func TestSyncSubscriptionByIDUsesFetchInterface(t *testing.T) {
 		},
 	}
 
-	if _, _, err := a.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), "", nil); !errors.Is(err, app.ErrSubscriptionFetch) {
+	if _, _, err := a.SyncSubscriptionByID(context.Background(), subID, time.Unix(1800000000, 0), "", nil); !errors.Is(err, app.ErrSubscriptionFetch) {
 		t.Fatalf("sync through a missing interface: err = %v, want ErrSubscriptionFetch", err)
 	}
 
 	override := "lo"
-	if _, _, err := a.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), "", &override); err != nil {
+	if _, _, err := a.SyncSubscriptionByID(context.Background(), subID, time.Unix(1800000000, 0), "", &override); err != nil {
 		t.Fatalf("sync through lo: %v", err)
 	}
 	if got := a.Subscriptions()[0].FetchInterface; got != "mt-no-such0" {
@@ -331,7 +376,7 @@ func TestSyncUnchangedListReportsLastCheckWithoutUpdatingLastUpdate(t *testing.T
 		},
 	}
 
-	res, changed, err := a.SyncSubscriptionByID(subID, time.Unix(1700000500, 0), "", nil)
+	res, changed, err := a.SyncSubscriptionByID(context.Background(), subID, time.Unix(1700000500, 0), "", nil)
 	if err != nil {
 		t.Fatalf("SyncSubscriptionByID: %v", err)
 	}
@@ -348,7 +393,7 @@ func TestSyncUnchangedListReportsLastCheckWithoutUpdatingLastUpdate(t *testing.T
 
 	// Сбой скачивания не сдвигает время последней проверки.
 	failFetch = true
-	if _, _, err := a.SyncSubscriptionByID(subID, time.Unix(1700000900, 0), "", nil); !errors.Is(err, app.ErrSubscriptionFetch) {
+	if _, _, err := a.SyncSubscriptionByID(context.Background(), subID, time.Unix(1700000900, 0), "", nil); !errors.Is(err, app.ErrSubscriptionFetch) {
 		t.Fatalf("failed sync err = %v, want ErrSubscriptionFetch", err)
 	}
 	if got := a.Subscriptions()[0].CheckedAt(); got != 1700000500 {

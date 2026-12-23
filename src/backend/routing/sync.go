@@ -60,16 +60,25 @@ func (t *Table) fill(entries []entry) map[string]error {
 
 	failed := make(map[string]error)
 	for i, e := range entries {
-		err := errors.Join(
-			write(wants[i].v4, e.route.AddIPv4Subnet),
-			write(wants[i].v6, e.route.AddIPv6Subnet),
-			t.replayJournal(e.route),
-		)
+		var addV4Err, addV6Err error
+		if batch, ok := e.route.(batchRoute); ok {
+			addV4Err = batch.AddIPv4Subnets(wants[i].v4)
+			addV6Err = batch.AddIPv6Subnets(wants[i].v6)
+		} else {
+			addV4Err = write(wants[i].v4, e.route.AddIPv4Subnet)
+			addV6Err = write(wants[i].v6, e.route.AddIPv6Subnet)
+		}
+		err := errors.Join(addV4Err, addV6Err, t.replayJournal(e.route))
 		if err != nil {
 			failed[e.ruleSet.Key()] = err
 		}
 	}
 	return failed
+}
+
+type batchRoute interface {
+	AddIPv4Subnets(want map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout) error
+	AddIPv6Subnets(want map[netfilterTools.IPv6Subnet]netfilterTools.IPSetTimeout) error
 }
 
 // replayJournal проигрывает журнал маршрута, пока он не опустеет: DNS-ответ,

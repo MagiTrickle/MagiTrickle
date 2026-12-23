@@ -58,11 +58,14 @@ func count(lines []string, sub string) int {
 	return n
 }
 
-// jumps counts `-A <parent> -j <chain>` rules.
+// jumps counts `-A <parent> ... -j <chain>` rules.
 func jumps(lines []string, parent, chain string) int {
+	prefix := "-A " + parent + " "
+	suffix := " -j " + chain
 	n := 0
 	for _, l := range lines {
-		if strings.TrimSpace(l) == "-A "+parent+" -j "+chain {
+		s := strings.TrimSpace(l)
+		if strings.HasPrefix(s, prefix) && strings.HasSuffix(s, suffix) {
 			n++
 		}
 	}
@@ -88,7 +91,7 @@ func TestNetfilterLayout(t *testing.T) {
 			"-A MT_ROUTING -j " + chain,
 			fmt.Sprintf("-A %s -o nwg5 -m set --match-set %s dst -j ACCEPT", chain, set4)}},
 		{"mangle4", s.mangle4, []string{
-			"-A PREROUTING -j MT_ROUTING",
+			"-A PREROUTING ! -i lo -j MT_ROUTING",
 			"-A MT_ROUTING -j " + chain,
 			"-A " + chain + " -m conntrack --ctdir REPLY -j RETURN",
 			fmt.Sprintf("-A %s -m set --match-set %s dst -j MARK --set-xmark 0x%x/0xffffffff", chain, set4, firstMark),

@@ -50,6 +50,9 @@ func TestBlackholeGroup(t *testing.T) {
 	if containsLine(s.filter4, "ACCEPT") {
 		t.Errorf("blackhole group accepts forwarded traffic: %v", s.filter4)
 	}
+	if containsLine(s.nat4, "MASQUERADE") {
+		t.Errorf("blackhole group masquerades traffic: %v", s.nat4)
+	}
 	if !containsLine(s.mangle4, "--set-xmark") {
 		t.Errorf("blackhole group does not mark traffic: %v", s.mangle4)
 	}

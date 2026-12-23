@@ -151,3 +151,56 @@ func TestParseRulesWildcardBeforeRegexAndSkipsGarbage(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanRefreshReusesUnchangedRulesAndHandlesLineEndings(t *testing.T) {
+	first := &models.SubscriptionRule{ID: intID.ID{1, 2, 3, 4}, Rule: "1password.com", Type: models.RuleTypeNamespace, Enable: true}
+	second := &models.SubscriptionRule{ID: intID.ID{5, 6, 7, 8}, Rule: "192.168.1.0/24", Type: models.RuleTypeSubnet, Enable: false}
+	existing := []*models.SubscriptionRule{first, second}
+
+	// Reordered with mixed \r and \r\n endings: unchanged content must report changed=false and reuse pointers.
+	refreshed, changed := PlanRefresh(existing, "192.168.1.0/24\r1password.com\r\n")
+	if changed {
+		t.Fatal("PlanRefresh changed = true for reordered identical list, want false")
+	}
+	if len(refreshed) != 2 || refreshed[0] != second || refreshed[1] != first {
+		t.Fatalf("expected existing rule pointers to be reused, got %#v", refreshed)
+	}
+
+	// Adding a new rule keeps existing pointers and assigns a fresh non-zero unique ID to the new rule.
+	refreshed, changed = PlanRefresh(existing, "new.example.com\n1password.com\n192.168.1.0/24\n")
+	if !changed {
+		t.Fatal("PlanRefresh changed = false after adding a rule")
+	}
+	if len(refreshed) != 3 || refreshed[1] != first || refreshed[2] != second {
+		t.Fatalf("existing rules were not preserved: %#v", refreshed)
+	}
+	if refreshed[0].ID.IsZero() || refreshed[0].ID == first.ID || refreshed[0].ID == second.ID {
+		t.Fatalf("invalid generated ID for new rule: %s", refreshed[0].ID)
+	}
+}
+
+func TestDetectSubscriptionRuleTypeEdgeCases(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"1password.com", models.RuleTypeNamespace},
+		{"192.168.1.1", models.RuleTypeSubnet},
+		{"192.168.1.0/24", models.RuleTypeSubnet},
+		{"256.1.1.1", models.RuleTypeNamespace}, // invalid IPv4 octet, valid domain characters
+		{"192.168.1.0/33", ""},                  // slash is rejected by domain/wildcard/regex
+		{"2001:db8::/32", models.RuleTypeSubnet6},
+		{"2001:db8::1", models.RuleTypeSubnet6},
+		{"2001:db8::/129", ""},
+		{"a..b.com", models.RuleTypeRegEx}, // invalid domain/wildcard, valid regex
+		{"a**b.com", ""},                   // invalid wildcard and invalid regex
+	}
+	for _, tt := range tests {
+		if got := detectSubscriptionRuleType(tt.input); got != tt.want {
+			t.Errorf("detectSubscriptionRuleType(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+	if isValidDomain("a..b.com") || isValidWildcard("a..b.com") || isValidWildcard("a**b.com") {
+		t.Fatal("invalid domain/wildcard patterns were accepted")
+	}
+}

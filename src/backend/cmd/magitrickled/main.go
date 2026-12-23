@@ -11,18 +11,17 @@ import (
 	"magitrickle"
 	"magitrickle/constant"
 
-	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
 func main() {
-	// Настройка zerolog
-	consoleLogger := zerolog.ConsoleWriter{Out: os.Stdout}
-
-	log.Logger = log.Output(consoleLogger)
+	// Настройка zerolog: ConsoleWriter только для интерактивного TTY.
+	log.Logger = log.Output(newLogWriter(os.Stdout))
 	log.Info().
 		Str("version", constant.Version).
 		Msg("starting MagiTrickle daemon")
+
+	configureGC()
 
 	pidFile, err := acquirePIDFile(constant.PIDPath)
 	if err != nil {

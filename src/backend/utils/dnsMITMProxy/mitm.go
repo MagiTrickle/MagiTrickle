@@ -18,7 +18,6 @@ import (
 
 const (
 	maxTCPMsgSize = 65535
-	acceptTimeout = 1 * time.Second
 
 	// tcpConnsPerSlot is how many client TCP connections may be open per concurrent request slot. A connection waits
 	// for its next query without holding a slot, but the number of connections still needs a ceiling.
@@ -323,26 +322,15 @@ func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 	defer func() { _ = listener.Close() }()
 
 	// Close listener when context is cancelled
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-	}()
+	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer stop()
 
 	for {
-		// Set deadline for periodic context check
-		_ = listener.SetDeadline(time.Now().Add(acceptTimeout))
-
 		conn, err := listener.Accept()
 		if err != nil {
 			// Check if context is done
 			if ctx.Err() != nil {
 				return nil
-			}
-
-			// Check if it's a timeout (expected for deadline)
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
-				continue
 			}
 
 			log.Error().Err(err).Msg("tcp connection error")
@@ -514,20 +502,10 @@ func isIPv6Unsupported(err error) bool {
 func (p *DNSMITMProxy) serveUDP(ctx context.Context, conn *net.UDPConn, read udpReader, write udpWriter) {
 	defer func() { _ = conn.Close() }()
 
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-done:
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	for {
-		// Set deadline for periodic context check
-		_ = conn.SetReadDeadline(time.Now().Add(acceptTimeout))
-
 		bufPtr := p.bufferPool.Get().(*[]byte)
 		buf := *bufPtr
 
@@ -538,12 +516,6 @@ func (p *DNSMITMProxy) serveUDP(ctx context.Context, conn *net.UDPConn, read udp
 			// Check if context is done
 			if ctx.Err() != nil {
 				return
-			}
-
-			// Check if it's a timeout (expected for deadline)
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
-				continue
 			}
 
 			log.Error().Err(err).Msg("failed to read udp request")

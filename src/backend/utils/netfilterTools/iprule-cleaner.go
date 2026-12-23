@@ -15,7 +15,9 @@ import (
 // that route are touched: the indexes are not contiguous, and a rule that merely looks similar may belong to
 // other software.
 func (nh *Helper) CleanIPRules() error {
-	rules, err := netlink.RuleList(nl.FAMILY_ALL)
+	nlh, release := nh.nl()
+	defer release()
+	rules, err := nlh.RuleList(nl.FAMILY_ALL)
 	if err != nil {
 		return fmt.Errorf("error while getting rules: %w", err)
 	}
@@ -31,7 +33,7 @@ func (nh *Helper) CleanIPRules() error {
 
 		isOurs, seen := ours[rule.Table]
 		if !seen {
-			routes, err := netlink.RouteListFiltered(nl.FAMILY_ALL, &netlink.Route{Table: rule.Table}, netlink.RT_FILTER_TABLE)
+			routes, err := nlh.RouteListFiltered(nl.FAMILY_ALL, &netlink.Route{Table: rule.Table}, netlink.RT_FILTER_TABLE)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("error while listing routes of table %d: %w", rule.Table, err))
 				ours[rule.Table] = false
@@ -44,7 +46,7 @@ func (nh *Helper) CleanIPRules() error {
 			continue
 		}
 
-		if err := netlink.RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
+		if err := nlh.RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
 			errs = append(errs, fmt.Errorf("error while deleting stale rule: %w", err))
 		}
 	}
@@ -55,7 +57,7 @@ func (nh *Helper) CleanIPRules() error {
 		if rule.Table != unix.RT_TABLE_MAIN || rule.IifName == "" || !ours[int(rule.Mark)] {
 			continue
 		}
-		if err := netlink.RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
+		if err := nlh.RuleDel(rule); err != nil && !errors.Is(err, unix.ENOENT) {
 			errs = append(errs, fmt.Errorf("error while deleting stale rule: %w", err))
 		}
 	}
@@ -66,7 +68,7 @@ func (nh *Helper) CleanIPRules() error {
 			continue
 		}
 		for j := range routes {
-			if err := netlink.RouteDel(&routes[j]); err != nil && !errors.Is(err, unix.ESRCH) {
+			if err := nlh.RouteDel(&routes[j]); err != nil && !errors.Is(err, unix.ESRCH) {
 				errs = append(errs, fmt.Errorf("error while deleting stale route: %w", err))
 			}
 		}

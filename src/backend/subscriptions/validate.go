@@ -1,44 +1,55 @@
 package subscriptions
 
 import (
+	"net/netip"
 	"strings"
 	"unicode"
 
 	"github.com/dlclark/regexp2"
 )
 
-var (
-	domainCharRe   = regexp2.MustCompile(`^[a-zA-Z0-9-.]+$`, 0)
-	wildcardCharRe = regexp2.MustCompile(`^[a-zA-Z0-9\-.*?]+$`, 0)
-	subnetRe       = regexp2.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$`, 0)
-)
+func isDomainChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'
+}
 
 func isValidWildcard(pattern string) bool {
-	if pattern == "" {
+	if len(pattern) == 0 || pattern[0] == '.' || pattern[len(pattern)-1] == '.' {
 		return false
 	}
-	if strings.HasPrefix(pattern, ".") || strings.HasSuffix(pattern, ".") {
-		return false
+	var prev byte
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if (c == '.' && prev == '.') || (c == '*' && prev == '*') {
+			return false
+		}
+		if !isDomainChar(c) && c != '.' && c != '*' && c != '?' {
+			return false
+		}
+		prev = c
 	}
-	if strings.Contains(pattern, "..") || strings.Contains(pattern, "**") {
-		return false
-	}
-	ok, _ := wildcardCharRe.MatchString(pattern)
-	return ok
+	return true
 }
 
 func isValidDomain(pattern string) bool {
-	if pattern == "" {
+	if len(pattern) == 0 || pattern[0] == '.' || pattern[len(pattern)-1] == '.' {
 		return false
 	}
-	if strings.HasPrefix(pattern, ".") || strings.HasSuffix(pattern, ".") {
-		return false
+	prevDot := false
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if c == '.' {
+			if prevDot {
+				return false
+			}
+			prevDot = true
+			continue
+		}
+		prevDot = false
+		if !isDomainChar(c) {
+			return false
+		}
 	}
-	if strings.Contains(pattern, "..") {
-		return false
-	}
-	ok, _ := domainCharRe.MatchString(pattern)
-	return ok
+	return true
 }
 
 func isValidNamespace(pattern string) bool {
@@ -46,50 +57,38 @@ func isValidNamespace(pattern string) bool {
 }
 
 func isValidSubnet(pattern string) bool {
-	match, _ := subnetRe.FindStringMatch(pattern)
-	if match == nil {
+	if len(pattern) < 7 || pattern[0] < '0' || pattern[0] > '9' {
 		return false
 	}
-
-	groups := match.Groups()
-	if len(groups) < 5 {
-		return false
+	if strings.IndexByte(pattern, '/') >= 0 {
+		prefix, err := netip.ParsePrefix(pattern)
+		return err == nil && prefix.Addr().Is4()
 	}
-
-	for i := 1; i <= 4; i++ {
-		if n := toInt(groups[i].String()); n < 0 || n > 255 {
-			return false
-		}
-	}
-	if len(groups) > 5 && groups[5].String() != "" {
-		if n := toInt(groups[5].String()); n < 0 || n > 32 {
-			return false
-		}
-	}
-	return true
+	addr, err := netip.ParseAddr(pattern)
+	return err == nil && addr.Is4()
 }
 
 func isValidSubnet6(pattern string) bool {
-	parts := strings.Split(pattern, "/")
-	if len(parts) == 1 {
-		return isValidIPv6(parts[0])
-	}
-	if len(parts) != 2 {
+	if strings.IndexByte(pattern, ':') < 0 {
 		return false
 	}
-	prefix := toInt(parts[1])
-	if prefix < 0 || prefix > 128 {
-		return false
+	ip, mask, hasMask := strings.Cut(pattern, "/")
+	if hasMask {
+		prefix := toInt(mask)
+		if prefix < 0 || prefix > 128 {
+			return false
+		}
 	}
-	return isValidIPv6(parts[0])
+	return isValidIPv6(ip)
 }
 
 func isValidIPv6(ip string) bool {
-	if !strings.Contains(ip, ":") {
+	if strings.IndexByte(ip, ':') < 0 {
 		return false
 	}
-	for _, r := range ip {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' || r == ':') {
+	for i := 0; i < len(ip); i++ {
+		c := ip[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == ':') {
 			return false
 		}
 	}
@@ -118,7 +117,7 @@ func isValidRegex(pattern string) bool {
 }
 
 func toInt(s string) int {
-	if s == "" {
+	if s == "" || len(s) > 4 {
 		return -1
 	}
 	var n int
