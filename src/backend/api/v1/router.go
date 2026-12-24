@@ -65,6 +65,9 @@ func NewRouter(a app.Main) chi.Router {
 	r.Get("/dns/journal", h.DNSJournal)
 	r.Route("/system", func(r chi.Router) {
 		r.Get("/interfaces", h.ListInterfaces)
+		r.Get("/update", h.GetUpdateInfo)
+		r.Get("/update/status", h.GetUpdateStatus)
+		r.Post("/update/install", h.InstallUpdate)
 		r.Route("/config", func(r chi.Router) {
 			r.Post("/save", h.SaveConfig)
 		})

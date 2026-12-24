@@ -13,7 +13,7 @@ PKG_URL := https://magitrickle.dev
 PKG_MAINTAINER := Vladimir Avtsenov <vladimir.lsk.cool@gmail.com>
 
 ifeq ($(strip $(PKG_VERSION)),)
-	TAG := $(shell git describe --tags --abbrev=0 2> /dev/null)
+	TAG := $(shell git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*' 2> /dev/null)
 	COMMITS_SINCE_TAG := $(shell [ -n "$(TAG)" ] && git rev-list $(TAG)..HEAD --count 2>/dev/null || echo 0)
 
 	ifneq ($(strip $(TAG)),)
@@ -106,7 +106,7 @@ GO_FLAGS := \
 	$(if $(GOARM),GOARM="$(GOARM)") \
 	$(if $(GO386),GO386="$(GO386)") \
 
-GO_PARAMS = -v -trimpath -ldflags="-X 'magitrickle/constant.Version=$(PKG_VERSION)' -w -s" $(if $(GO_TAGS),-tags "$(GO_TAGS)")
+GO_PARAMS = -v -trimpath -ldflags="-X 'magitrickle/constant.Version=$(PKG_VERSION)' -X 'magitrickle/constant.BuildTarget=$(TARGET)' -X 'magitrickle/constant.PackageRevision=$(PKG_REVISION)' -w -s" $(if $(GO_TAGS),-tags "$(GO_TAGS)")
 
 ifeq ($(shell id -u),0)
 	ROOT_WRAP :=
@@ -119,7 +119,7 @@ endif
 BACKEND_DEPENDENCIES := ./src/backend/go.mod ./src/backend/go.sum
 BACKEND_SOURCES := $(shell find ./src/backend -type f -name '*.go' 2>/dev/null)
 BACKEND_SOURCES += $(BACKEND_DEPENDENCIES)
-BACKEND_BUILD_PROPERTIES := CGO_ENABLED=0 PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" GOOS=\"$(GOOS)\" GOARCH=\"$(GOARCH)\" GOMIPS=\"$(GOMIPS)\" GOARM=\"$(GOARM)\" GO386=\"$(GO386)\" GO_TAGS=\"$(GO_TAGS)\" PKG_VERSION=\"$(PKG_VERSION)\"
+BACKEND_BUILD_PROPERTIES := CGO_ENABLED=0 PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" GOOS=\"$(GOOS)\" GOARCH=\"$(GOARCH)\" GOMIPS=\"$(GOMIPS)\" GOARM=\"$(GOARM)\" GO386=\"$(GO386)\" GO_TAGS=\"$(GO_TAGS)\" PKG_VERSION=\"$(PKG_VERSION)\" PKG_REVISION=\"$(PKG_REVISION)\"
 
 FRONTEND_DIR := $(or $(PREBUILT_WEBUI),$(BUILDS_DIR)/frontend)
 

@@ -240,6 +240,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	// cancel() здесь нужен для выхода по ошибке из errChan: при отмене родительского ctx newCtx уже отменён.
 	defer func() {
 		stopAPIServers()
+		a.updater.Shutdown()
 		stopWorkers()
 		workers.Wait()
 		cancel()

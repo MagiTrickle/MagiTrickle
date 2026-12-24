@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"magitrickle/models"
+	"magitrickle/updater"
 	"magitrickle/utils/dnsJournal"
 	"magitrickle/utils/intID"
 )
@@ -54,6 +55,7 @@ type Main interface {
 	ListInterfaces() ([]models.InterfaceInfo, error)
 	LoadConfig() error
 	SaveConfig() error
+	Updater() *updater.Manager
 	ForceCommitIPTables() error
 	Start(ctx context.Context) (err error)
 }

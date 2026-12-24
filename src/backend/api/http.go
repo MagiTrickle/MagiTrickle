@@ -108,6 +108,9 @@ func serveSkin(skinsDir, skin string, w http.ResponseWriter, r *http.Request) {
 		serveSkinNotFound(w, r, reqPath)
 		return
 	}
+	if stat.Name() == "index.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	http.ServeContent(w, r, stat.Name(), stat.ModTime(), f)
 }
 
