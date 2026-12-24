@@ -131,9 +131,6 @@ func ParseVersion(text string, defaultRevision uint32) (Version, bool) {
 			return Version{}, false
 		}
 		out.Revision = uint32(rev)
-		out.Base = m[1]
-	} else {
-		out.Base = text
 	}
 	if m[3] != "" {
 		out.Development = true
@@ -141,11 +138,11 @@ func ParseVersion(text string, defaultRevision uint32) (Version, bool) {
 		// so asset versions match the installed ~git version string.
 		if strings.HasPrefix(m[3], ".git") {
 			out.PreTag = "~" + m[3][1:]
-			out.Base = m[1] + out.PreTag
 		} else {
 			out.PreTag = m[3]
 		}
 	}
+	out.Base = core + out.PreTag
 	out.APKBase = gitSnapRe.ReplaceAllString(out.Base, "_pre$1")
 	return out, true
 }

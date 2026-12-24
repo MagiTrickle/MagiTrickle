@@ -33,6 +33,7 @@ func TestParseAndCompareVersions(t *testing.T) {
 		want int
 	}{
 		{"0.9.4", "0.9.3", 1, 1, 1},
+		{"v0.9.4", "0.9.4", 1, 1, 0},
 		{"0.9.10", "0.9.9", 1, 1, 1},
 		{"0.9.3-rev2", "0.9.3", 1, 1, 1},
 		{"0.9.3", "0.9.3", 1, 2, -1},
@@ -108,6 +109,21 @@ func TestResolveUpgradeAndChannelSwitch(t *testing.T) {
 	// Pre-release rejected on stable channel
 	if _, errKey = Resolve(payload, false, devTag, 11, suffix, "0.9.2", 1); errKey != "Release changed; check again" {
 		t.Fatalf("expected Release changed, got %q", errKey)
+	}
+
+	// v-prefixed tag resolves against unprefixed package asset name
+	vPayload := makeReleaseJSON(t, []map[string]any{
+		{
+			"id":           12,
+			"tag_name":     "v0.9.5",
+			"published_at": "2026-12-25T12:00:00Z",
+			"draft":        false,
+			"prerelease":   false,
+			"assets":       []any{makeAsset("v0.9.5", "magitrickle_0.9.5-1_"+suffix)},
+		},
+	})
+	if asset, errKey = Resolve(vPayload, false, "v0.9.5", 12, suffix, "0.9.4", 1); errKey != "" || asset.Version != "0.9.5" {
+		t.Fatalf("v-prefixed tag resolve: asset=%+v err=%q", asset, errKey)
 	}
 }
 
