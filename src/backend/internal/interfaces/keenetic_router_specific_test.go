@@ -3,9 +3,12 @@
 package interfaces
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -108,5 +111,109 @@ func TestKeeneticRouterSpecificAPIPrefersDescriptionOverPortLabel(t *testing.T) 
 		if aliases["eth3"] != "Broadband connection" {
 			t.Fatalf("eth3 alias = %q", aliases["eth3"])
 		}
+	}
+}
+
+func TestKeeneticRouterSpecificAPIGetPolicies(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rci/show/ip/policy" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{
+			"Policy1": {"description": "  Gaming  ", "mark": "0xFFFFD01"},
+			"Policy0": {"description": "VPN", "mark": "ffffd00"},
+			"Policy2": {"mark": 0},
+			"Policy3": {"description": "Unready"},
+			"Policy4": {"description": "", "mark": null},
+			"Policy5": {"description": "Legacy32", "mark": "fffffd00"},
+			"Policy6": {"description": "LegacyInt32", "mark": 4294966529}
+		}`))
+	}))
+	defer server.Close()
+
+	api := &KeeneticRouterSpecificAPI{BaseURL: server.URL, Client: server.Client()}
+	policies, err := api.GetPolicies(context.Background())
+	if err != nil {
+		t.Fatalf("GetPolicies returned error: %v", err)
+	}
+	if len(policies) != 7 {
+		t.Fatalf("len(policies) = %d, want 7", len(policies))
+	}
+
+	want := []struct {
+		id, name  string
+		mark      uint32
+		available bool
+	}{
+		{"Policy0", "VPN", 0xffffd00, true},
+		{"Policy1", "Gaming", 0xffffd01, true},
+		{"Policy2", "Policy2", 0, true},
+		{"Policy3", "Unready", 0, false},
+		{"Policy4", "Policy4", 0, false},
+		{"Policy5", "Legacy32", 0x0ffffd00, true},
+		{"Policy6", "LegacyInt32", 0x0ffffd01, true},
+	}
+	for i, w := range want {
+		got := policies[i]
+		if got.ID != w.id || got.Name != w.name || got.Mark != w.mark || got.Available != w.available {
+			t.Errorf("policies[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+}
+
+func TestParseKeeneticPoliciesEdgeCases(t *testing.T) {
+	if list, err := ParseKeeneticPolicies([]byte(`{}`)); err != nil || len(list) != 0 {
+		t.Fatalf("empty object: list=%v, err=%v", list, err)
+	}
+
+	invalid := map[string]string{
+		"empty":             ``,
+		"array":             `[]`,
+		"rci status error":   `{"status":[{"status":"error"}]}`,
+		"empty policy bits":  `{"Policy0":{"mark":"10000000"}}`,
+		"mark over 32 bits":  `{"Policy0":{"mark":"100000000"}}`,
+		"int over 32 bits":   `{"Policy0":{"mark":4294967296}}`,
+		"negative mark":      `{"Policy0":{"mark":-1}}`,
+		"float mark":        `{"Policy0":{"mark":1.5}}`,
+		"bad hex":           `{"Policy0":{"mark":"xyz"}}`,
+		"non-object entry":  `{"Policy0":"bad"}`,
+		"control char id":   "{\"Policy\x01\":{\"mark\":\"1\"}}",
+		"bad description":   `{"Policy0":{"description":123}}`,
+	}
+	for name, body := range invalid {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseKeeneticPolicies([]byte(body)); err == nil {
+				t.Fatalf("expected error for %s", name)
+			}
+		})
+	}
+
+	// Over policy count limit.
+	var sb strings.Builder
+	sb.WriteByte('{')
+	for i := 0; i < keeneticPolicyListLimit+1; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(&sb, `"Policy%d":{"mark":"1"}`, i)
+	}
+	sb.WriteByte('}')
+	if _, err := ParseKeeneticPolicies([]byte(sb.String())); err == nil {
+		t.Fatal("expected error for too many policies")
+	}
+}
+
+func TestKeeneticRouterSpecificAPIGetPoliciesHTTPErrors(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(code)
+			}))
+			defer server.Close()
+			api := &KeeneticRouterSpecificAPI{BaseURL: server.URL, Client: server.Client()}
+			if _, err := api.GetPolicies(context.Background()); err == nil {
+				t.Fatalf("expected error for HTTP %d", code)
+			}
+		})
 	}
 }

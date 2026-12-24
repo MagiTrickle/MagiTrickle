@@ -67,6 +67,8 @@ LIB_DIR := $(ROOT_DIR)/lib
 USRSHARE_DIR := $(ROOT_DIR)/usr/share
 STATE_DIR := $(ROOT_DIR)/var/lib/magitrickle
 
+WEBUI_TARGET := magitrickle
+
 ifeq ($(PLATFORM),entware)
 	BIN_DIR := $(ROOT_DIR)/opt/bin
 	ETC_DIR := $(ROOT_DIR)/opt/etc
@@ -77,6 +79,7 @@ ifeq ($(PLATFORM),entware)
 	GO_TAGS += entware
 	ifeq ($(filter %_kn,$(TARGET)),$(TARGET))
 		GO_TAGS += entware_kn
+		WEBUI_TARGET := magitrickle-keenetic
 	endif
 endif
 
@@ -121,7 +124,7 @@ BACKEND_SOURCES := $(shell find ./src/backend -type f -name '*.go' 2>/dev/null)
 BACKEND_SOURCES += $(BACKEND_DEPENDENCIES)
 BACKEND_BUILD_PROPERTIES := CGO_ENABLED=0 PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" GOOS=\"$(GOOS)\" GOARCH=\"$(GOARCH)\" GOMIPS=\"$(GOMIPS)\" GOARM=\"$(GOARM)\" GO386=\"$(GO386)\" GO_TAGS=\"$(GO_TAGS)\" PKG_VERSION=\"$(PKG_VERSION)\" PKG_REVISION=\"$(PKG_REVISION)\"
 
-FRONTEND_DIR := $(or $(PREBUILT_WEBUI),$(BUILDS_DIR)/frontend)
+FRONTEND_DIR := $(or $(PREBUILT_WEBUI),$(BUILDS_DIR)/frontend-$(WEBUI_TARGET))
 
 # Packaging data
 
@@ -147,7 +150,7 @@ _return_export_dynamic_env:
 	@bash -c 'printf "TAG=%q\n" "$(TAG)"'
 
 clear:
-	rm -rf "$(BUILDS_DIR)/frontend"
+	rm -rf "$(BUILDS_DIR)/frontend" "$(BUILDS_DIR)/frontend-$(WEBUI_TARGET)"
 	rm -rf "$(BUILD_DIR)"
 
 clean:
@@ -203,7 +206,7 @@ ifndef PREBUILT_WEBUI
 FRONTEND_DEPENDENCIES := src/frontend/package.json $(wildcard src/frontend/bun.lock src/frontend/bunfig.toml)
 FRONTEND_SOURCES := $(shell find src/frontend/src src/frontend/static/magitrickle src/frontend/tools -type f 2>/dev/null)
 FRONTEND_SOURCES += $(wildcard src/frontend/index.html src/frontend/vite.config.ts src/frontend/svelte.config.js src/frontend/tsconfig.json)
-FRONTEND_BUILD_PROPERTIES = $(shell git -C src/frontend rev-parse HEAD) $(PKG_VERSION_DISPLAY) $(PKG_VERSION_PRERELEASE)
+FRONTEND_BUILD_PROPERTIES = $(shell git -C src/frontend rev-parse HEAD) $(WEBUI_TARGET) $(PKG_VERSION_DISPLAY) $(PKG_VERSION_PRERELEASE)
 
 src/frontend/package.json:
 	git submodule update --init -- src/frontend
@@ -220,16 +223,16 @@ redownload_frontend:
 	@rm -f "$(STAMPS_DIR)/download-frontend"
 	$(MAKE) download_frontend
 
-$(STAMPS_DIR)/build-properties-frontend: FORCE | src/frontend/package.json
+$(STAMPS_DIR)/build-properties-frontend-$(WEBUI_TARGET): FORCE | src/frontend/package.json
 	@mkdir -p $(STAMPS_DIR)
 	@echo "$(FRONTEND_BUILD_PROPERTIES)" | cmp -s - $@ || echo "$(FRONTEND_BUILD_PROPERTIES)" > $@
 
-$(FRONTEND_DIR)/index.html: $(STAMPS_DIR)/download-frontend $(FRONTEND_SOURCES) $(STAMPS_DIR)/build-properties-frontend
-	cd src/frontend && bun run build:mt --outDir "$(abspath $(FRONTEND_DIR))"
+$(FRONTEND_DIR)/index.html: $(STAMPS_DIR)/download-frontend $(FRONTEND_SOURCES) $(STAMPS_DIR)/build-properties-frontend-$(WEBUI_TARGET)
+	cd src/frontend && WEBUI_TARGET="$(WEBUI_TARGET)" bun run build --outDir "$(abspath $(FRONTEND_DIR))"
 	sh src/frontend/tools/set-version.sh "$(FRONTEND_DIR)"
 
 rebuild_frontend:
-	@rm -f "$(STAMPS_DIR)/build-properties-frontend"
+	@rm -f "$(STAMPS_DIR)/build-properties-frontend-$(WEBUI_TARGET)"
 	$(MAKE) build_frontend
 endif
 

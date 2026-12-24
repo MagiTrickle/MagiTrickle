@@ -4,17 +4,29 @@ package interfaces
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"magitrickle/models"
 )
 
 const (
-	keeneticRCIBaseURL = "http://127.0.0.1:79"
-	keeneticRCITimeout = 2 * time.Second
+	keeneticRCIBaseURL        = "http://127.0.0.1:79"
+	keeneticRCIDialTimeout    = 500 * time.Millisecond
+	keeneticRCITimeout        = 2 * time.Second
+	keeneticPolicyBodyLimit   = 1 << 20 // 1 MiB
+	keeneticPolicyListLimit   = 256
+	keeneticPolicyMarkMask    = 0x0fffffff
+	keeneticPolicyMaxNameSize = 256
 )
 
 type KeeneticRouterSpecificAPI struct {
@@ -45,10 +57,23 @@ type keeneticInterfaceSystemNameResponse struct {
 	} `json:"show"`
 }
 
+func newKeeneticHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: keeneticRCITimeout,
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{Timeout: keeneticRCIDialTimeout}).DialContext,
+			Proxy:       nil, // never route local RCI through HTTP_PROXY
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func NewKeeneticRouterSpecificAPI() *KeeneticRouterSpecificAPI {
 	return &KeeneticRouterSpecificAPI{
 		BaseURL: keeneticRCIBaseURL,
-		Client:  &http.Client{Timeout: keeneticRCITimeout},
+		Client:  newKeeneticHTTPClient(),
 	}
 }
 
@@ -106,7 +131,143 @@ func (a *KeeneticRouterSpecificAPI) httpClient() *http.Client {
 	if a != nil && a.Client != nil {
 		return a.Client
 	}
-	return &http.Client{Timeout: keeneticRCITimeout}
+	return newKeeneticHTTPClient()
+}
+
+// GetPolicies queries Keenetic RCI (/rci/show/ip/policy) and returns normalized policies sorted by ID.
+func (a *KeeneticRouterSpecificAPI) GetPolicies(ctx context.Context) ([]models.KeeneticPolicy, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL()+"/rci/show/ip/policy", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build policy request: %w", err)
+	}
+	resp, err := a.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected policy list status: %s", resp.Status)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, keeneticPolicyBodyLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read policy list: %w", err)
+	}
+	if len(body) > keeneticPolicyBodyLimit {
+		return nil, fmt.Errorf("policy list response exceeds %d bytes", keeneticPolicyBodyLimit)
+	}
+	return ParseKeeneticPolicies(body)
+}
+
+// ParseKeeneticPolicies parses and validates the JSON payload of /rci/show/ip/policy.
+func ParseKeeneticPolicies(data []byte) ([]models.KeeneticPolicy, error) {
+	if len(data) == 0 {
+		return nil, errors.New("empty policy response")
+	}
+	if len(data) > keeneticPolicyBodyLimit {
+		return nil, fmt.Errorf("policy response exceeds %d bytes", keeneticPolicyBodyLimit)
+	}
+
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("decode policy list: %w", err)
+	}
+	if root == nil {
+		return nil, errors.New("policy response is not a JSON object")
+	}
+	if _, hasStatus := root["status"]; hasStatus {
+		return nil, errors.New("RCI returned error status")
+	}
+	if len(root) > keeneticPolicyListLimit {
+		return nil, fmt.Errorf("policy list exceeds %d entries", keeneticPolicyListLimit)
+	}
+
+	policies := make([]models.KeeneticPolicy, 0, len(root))
+	for id, raw := range root {
+		if err := models.ValidateKeeneticPolicyID(id, true); err != nil {
+			return nil, fmt.Errorf("invalid policy id %q: %w", id, err)
+		}
+		var item map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &item); err != nil || item == nil {
+			return nil, fmt.Errorf("policy %q is not a JSON object", id)
+		}
+
+		name := id
+		if rawDesc, ok := item["description"]; ok && !bytes.Equal(bytes.TrimSpace(rawDesc), []byte("null")) {
+			var desc string
+			if err := json.Unmarshal(rawDesc, &desc); err != nil {
+				return nil, fmt.Errorf("policy %q has invalid description: %w", id, err)
+			}
+			desc = strings.TrimSpace(desc)
+			if len(desc) > keeneticPolicyMaxNameSize {
+				return nil, fmt.Errorf("policy %q description exceeds %d bytes", id, keeneticPolicyMaxNameSize)
+			}
+			if desc != "" {
+				name = desc
+			}
+		}
+
+		policy := models.KeeneticPolicy{ID: id, Name: name}
+		if rawMark, ok := item["mark"]; ok && !bytes.Equal(bytes.TrimSpace(rawMark), []byte("null")) {
+			mark, err := parseKeeneticPolicyMark(rawMark)
+			if err != nil {
+				return nil, fmt.Errorf("policy %q has invalid mark: %w", id, err)
+			}
+			policy.Mark = mark
+			policy.Available = true
+		}
+
+		policies = append(policies, policy)
+	}
+
+	sort.Slice(policies, func(i, j int) bool {
+		return policies[i].ID < policies[j].ID
+	})
+	return policies, nil
+}
+
+func parseKeeneticPolicyMark(raw json.RawMessage) (uint32, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, errors.New("empty mark")
+	}
+	var (
+		v   uint64
+		err error
+	)
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return 0, err
+		}
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if s == "" || len(s) > 8 {
+			return 0, fmt.Errorf("invalid hex mark %q", s)
+		}
+		v, err = strconv.ParseUint(s, 16, 32)
+		if err != nil {
+			return 0, fmt.Errorf("mark %q out of range", s)
+		}
+	} else {
+		// Accept non-negative integer JSON numbers without fractional part.
+		if trimmed[0] < '0' || trimmed[0] > '9' {
+			return 0, fmt.Errorf("invalid mark token %q", string(trimmed))
+		}
+		v, err = strconv.ParseUint(string(trimmed), 10, 32)
+		if err != nil {
+			return 0, fmt.Errorf("mark %q out of range", string(trimmed))
+		}
+	}
+	// Keenetic CLI/RCI may report 32-bit marks (e.g. fffffd00) while policy matching uses the lower 28 bits.
+	masked := uint32(v) & keeneticPolicyMarkMask
+	if v != 0 && masked == 0 {
+		return 0, fmt.Errorf("mark %s has empty policy bits", string(trimmed))
+	}
+	return masked, nil
 }
 
 func (a *KeeneticRouterSpecificAPI) baseURL() string {

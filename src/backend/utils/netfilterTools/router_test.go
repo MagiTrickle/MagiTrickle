@@ -262,6 +262,7 @@ func (s *fakeSet) has(subnet IPv4Subnet) bool {
 // fakeLink — привязка к интерфейсу без ядра: только состояние и управляемые сбои.
 type fakeLink struct {
 	chain       string
+	mark        uint32
 	enabled     bool
 	failEnable  bool
 	failDisable bool
@@ -270,6 +271,8 @@ type fakeLink struct {
 }
 
 func (l *fakeLink) chainName() string                       { return l.chain }
+func (l *fakeLink) routeMark() uint32                       { return l.mark }
+func (l *fakeLink) setRouteGuard(bool) error                { return nil }
 func (l *fakeLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
 func (l *fakeLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
 func (l *fakeLink) refresh() error                          { return nil }
@@ -656,6 +659,8 @@ type stagedLink struct {
 }
 
 func (l *stagedLink) chainName() string                       { return l.chain }
+func (l *stagedLink) routeMark() uint32                       { return 0 }
+func (l *stagedLink) setRouteGuard(bool) error                { return nil }
 func (l *stagedLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
 func (l *stagedLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
 func (l *stagedLink) refresh() error                          { return nil }

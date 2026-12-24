@@ -125,8 +125,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 	go func() {
 		defer watchers.Done()
 		watchUpdates(newCtx, addrUpdates, addrDone, subscribeAddrUpdates,
-			func(event netlink.AddrUpdate) { a.handleAddr(events, event) }, requestRetry)
+			func(event netlink.AddrUpdate) { a.handleAddr(events, event, requestRetry) }, requestRetry)
 	}()
+
+	a.initKeeneticPolicyForStart(requestRetry)
 
 	errChan := make(chan error)
 
@@ -181,12 +183,15 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 	defer stopDNS()
 
-	a.router = a.nfHelper.Router("ROUTING")
-	if err := a.router.Enable(); err != nil {
+	router := a.nfHelper.Router("ROUTING")
+	_ = router.SetPolicy(a.currentPolicyScope())
+	if err := router.Enable(); err != nil {
 		return fmt.Errorf("failed to enable router: %w", err)
 	}
+	a.setRouter(router)
 	defer func() {
-		_ = a.router.Disable()
+		a.setRouter(nil)
+		_ = router.Disable()
 	}()
 
 	a.stateMu.Lock()
@@ -231,8 +236,11 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 	go func() {
 		defer workers.Done()
+		a.syncKeeneticPolicy(workersCtx, true)
 		retryLoop(workersCtx, retryRequests, routingRetryInterval, retryRoutingDebounce, func() {
 			a.refreshLinks()
+			a.refreshPolicyLocalAddrs()
+			a.syncKeeneticPolicy(workersCtx, false)
 			a.retryRouting()
 		})
 	}()
@@ -306,6 +314,7 @@ func (a *App) ForceCommitIPTables() error {
 		}
 	}
 
+	a.requestKeeneticPolicySync()
 	return nil
 }
 
