@@ -62,5 +62,7 @@ var DefaultAppConfig = models.AppConfig{
 const DNSJournalMaxSubscribers = 16
 
 var (
-	Version = "unattached"
+	Version         = "unattached"
+	BuildTarget     = ""
+	PackageRevision = "1"
 )

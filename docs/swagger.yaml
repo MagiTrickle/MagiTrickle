@@ -432,6 +432,45 @@ definitions:
           $ref: '#/definitions/types.SubscriptionRes'
         type: array
     type: object
+  updater.Info:
+    properties:
+      asset_suffix:
+        type: string
+      can_install:
+        type: boolean
+      installed_revision:
+        type: integer
+      installed_version:
+        type: string
+      reason:
+        type: string
+    type: object
+  updater.InstallRequest:
+    properties:
+      preview:
+        type: boolean
+      release_id:
+        type: integer
+      tag:
+        type: string
+    type: object
+  updater.Status:
+    properties:
+      error:
+        type: string
+      external:
+        type: boolean
+      job_id:
+        type: string
+      stage:
+        type: string
+      tag:
+        type: string
+      target_revision:
+        type: integer
+      target_version:
+        type: string
+    type: object
 info:
   contact: {}
   title: MagiTrickle API
@@ -1276,4 +1315,73 @@ paths:
       summary: Получить список интерфейсов
       tags:
       - config
+  /api/v1/system/update:
+    get:
+      description: Возвращает текущую версию, ревизию, суффикс пакета и возможность
+        обновления из WebUI
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/updater.Info'
+      summary: Получить информацию об установленной сборке
+      tags:
+      - system
+  /api/v1/system/update/install:
+    post:
+      consumes:
+      - application/json
+      description: Проверяет релиз на GitHub, скачивает и устанавливает пакет
+      parameters:
+      - description: Параметры релиза
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/updater.InstallRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/updater.Status'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Запустить установку обновления
+      tags:
+      - system
+  /api/v1/system/update/status:
+    get:
+      description: Возвращает текущую стадию или сохранённый результат обновления
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/updater.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Получить статус обновления
+      tags:
+      - system
 swagger: "2.0"

@@ -14,6 +14,7 @@ import (
 	"magitrickle/models"
 	"magitrickle/routing"
 	"magitrickle/rulesets"
+	"magitrickle/updater"
 	"magitrickle/utils/dnsJournal"
 	"magitrickle/utils/dnsMITMProxy"
 	"magitrickle/utils/fakeIP"
@@ -79,12 +80,16 @@ type App struct {
 	// dnsJournal живёт дольше одного Start: страница журнала не должна
 	// терять записи при перезапуске ядра.
 	dnsJournal *dnsJournal.Journal
+	updater    *updater.Manager
 }
 
 // New создаёт новый экземпляр App. Если конфиг существует, но не читается, не разбирается или имеет неподдерживаемую
 // версию, возвращается ошибка: запуск с настройками по умолчанию затёр бы пользовательский конфиг при первом сохранении.
 func New() (*App, error) {
-	a := &App{dnsJournal: dnsJournal.New(0, constant.DNSJournalMaxSubscribers)}
+	a := &App{
+		dnsJournal: dnsJournal.New(0, constant.DNSJournalMaxSubscribers),
+		updater:    updater.New(),
+	}
 	defaults := constant.DefaultAppConfig
 	a.config.Store(&defaults)
 	if err := a.LoadConfig(); err != nil {
@@ -96,6 +101,10 @@ func New() (*App, error) {
 // Config возвращает конфигурацию
 func (a *App) Config() models.AppConfig {
 	return *a.cfg()
+}
+
+func (a *App) Updater() *updater.Manager {
+	return a.updater
 }
 
 // cfg возвращает текущие настройки. Снимок только для чтения.
