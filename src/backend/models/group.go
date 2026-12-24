@@ -12,6 +12,7 @@ type Group struct {
 	Color     string   `yaml:"color"`
 	Interface string   `yaml:"interface"`
 	Enable    bool     `yaml:"enable"`
+	Priority  uint16   `yaml:"priority"`
 	Rules     []*Rule  `yaml:"rules"`
 }
 

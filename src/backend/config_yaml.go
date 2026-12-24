@@ -209,6 +209,8 @@ func (w *yamlWriter) writeGroups(groups []*models.Group) {
 		w.writeScalar(group.Interface)
 		w.writeString("\n  enable: ")
 		w.writeBool(group.Enable)
+		w.writeString("\n  priority: ")
+		w.writeUint32(uint32(group.Priority))
 		if len(group.Rules) == 0 {
 			w.writeString("\n  rules: []\n")
 			continue
@@ -255,6 +257,8 @@ func (w *yamlWriter) writeSubscriptions(subs []*models.Subscription) {
 		}
 		w.writeString("\n  enable: ")
 		w.writeBool(sub.Enable)
+		w.writeString("\n  priority: ")
+		w.writeUint32(uint32(sub.Priority))
 		w.writeString("\n  url: ")
 		w.writeScalar(sub.URL)
 		w.writeString("\n  interval: ")

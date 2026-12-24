@@ -220,9 +220,9 @@ func parseFakeIPPool(pool []string) ([]netip.Prefix, error) {
 
 // repairConfig чинит в загруженном конфиге то, из-за чего не стоит
 // отказываться от него целиком (обычно это следы правки руками): пустые
-// записи и пустые или повторяющиеся ID правил. ID групп и подписок не
-// чинятся — по ним именуются маршруты и адресуется API, так что их
-// конфликт остаётся ошибкой загрузки.
+// записи, пустые или повторяющиеся ID правил и приоритеты вне границ. ID
+// групп и подписок не чинятся — по ним именуются маршруты и адресуется API,
+// так что их конфликт остаётся ошибкой загрузки.
 func repairConfig(groups []*models.Group, subscriptions []*models.Subscription) ([]*models.Group, []*models.Subscription) {
 	groups = slices.DeleteFunc(groups, func(group *models.Group) bool { return group == nil })
 	for _, group := range groups {
@@ -234,6 +234,13 @@ func repairConfig(groups []*models.Group, subscriptions []*models.Subscription) 
 		if fixed > 0 {
 			log.Warn().Str("group", group.ID.String()).Int("rules", fixed).Msg("assigned new IDs to group rules with missing or duplicate IDs")
 		}
+		if err := models.ValidatePriority(group.Priority); err != nil {
+			// Ноль — приоритет не задан: конфиг сохранён прежней версией.
+			if group.Priority != 0 {
+				log.Warn().Err(err).Str("group", group.ID.String()).Msg("group priority is reset to default")
+			}
+			group.Priority = models.DefaultGroupPriority
+		}
 	}
 
 	subscriptions = slices.DeleteFunc(subscriptions, func(sub *models.Subscription) bool { return sub == nil })
@@ -242,6 +249,12 @@ func repairConfig(groups []*models.Group, subscriptions []*models.Subscription) 
 		var fixed int
 		if sub.Rules, fixed = subscriptionsPkg.EnsureUniqueRuleIDs(sub.Rules); fixed > 0 {
 			log.Warn().Str("subscription", sub.ID.String()).Int("rules", fixed).Msg("assigned new IDs to subscription rules with missing or duplicate IDs")
+		}
+		if err := models.ValidatePriority(sub.Priority); err != nil {
+			if sub.Priority != 0 {
+				log.Warn().Err(err).Str("subscription", sub.ID.String()).Msg("subscription priority is reset to default")
+			}
+			sub.Priority = models.DefaultSubscriptionPriority
 		}
 	}
 	return groups, subscriptions

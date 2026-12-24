@@ -9,12 +9,13 @@ import (
 )
 
 func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscription) (*models.Subscription, error) {
-	sub := &models.Subscription{}
+	sub := &models.Subscription{Priority: models.DefaultSubscriptionPriority}
 	if existing != nil {
 		if req.ID != nil && !req.ID.IsZero() && *req.ID != existing.ID {
 			return nil, fmt.Errorf("subscription ID mismatch")
 		}
 		sub.ID = existing.ID
+		sub.Priority = existing.Priority
 		if existing.URL == req.URL {
 			sub.LastUpdate = existing.LastUpdate
 			sub.LastCheck = existing.LastCheck
@@ -29,6 +30,12 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 	sub.Enable = true
 	if req.Enable != nil {
 		sub.Enable = *req.Enable
+	}
+	if req.Priority != nil {
+		if err := models.ValidatePriority(*req.Priority); err != nil {
+			return nil, err
+		}
+		sub.Priority = *req.Priority
 	}
 	if req.Interval != nil {
 		sub.Interval = *req.Interval
@@ -86,6 +93,7 @@ func RespFromSubscription(sub *models.Subscription, withRules bool) types.Subscr
 		Interface:      sub.Interface,
 		FetchInterface: sub.FetchInterface,
 		Enable:         sub.Enable,
+		Priority:       sub.Priority,
 		URL:            sub.URL,
 		Interval:       sub.Interval,
 		LastUpdate:     sub.CheckedAt(),

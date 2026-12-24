@@ -236,6 +236,32 @@ func TestRepairConfigFixesHandEditedLeftovers(t *testing.T) {
 	}
 }
 
+func TestRepairConfigFixesPriorities(t *testing.T) {
+	groups := []*models.Group{
+		{ID: intID.ID{1}},
+		{ID: intID.ID{2}, Priority: 1000},
+		{ID: intID.ID{3}, Priority: 1},
+	}
+	subs := []*models.Subscription{
+		{ID: intID.ID{4}},
+		{ID: intID.ID{5}, Priority: 1000},
+		{ID: intID.ID{6}, Priority: 999},
+	}
+
+	groups, subs = repairConfig(groups, subs)
+
+	for i, want := range []uint16{models.DefaultGroupPriority, models.DefaultGroupPriority, 1} {
+		if got := groups[i].Priority; got != want {
+			t.Errorf("group %s priority = %d, want %d", groups[i].ID, got, want)
+		}
+	}
+	for i, want := range []uint16{models.DefaultSubscriptionPriority, models.DefaultSubscriptionPriority, 999} {
+		if got := subs[i].Priority; got != want {
+			t.Errorf("subscription %s priority = %d, want %d", subs[i].ID, got, want)
+		}
+	}
+}
+
 func TestRetryRoutingRecoversFailedRuleSets(t *testing.T) {
 	router := &fakeRouter{broken: map[string]bool{}}
 	a := newRunningApp(t, router)

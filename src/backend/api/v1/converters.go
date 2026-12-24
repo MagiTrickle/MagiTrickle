@@ -20,7 +20,7 @@ var colorRegExp = regexp2.MustCompile(`^#[0-9a-f]{6}$`, regexp2.IgnoreCase)
 func GroupFromReq(req types.GroupReq, existing *models.Group) (*models.Group, error) {
 	var group *models.Group
 	if existing == nil {
-		group = &models.Group{ID: idFromReq(req.ID)}
+		group = &models.Group{ID: idFromReq(req.ID), Priority: models.DefaultGroupPriority}
 	} else {
 		if req.ID != nil && !req.ID.IsZero() && *req.ID != existing.ID {
 			return nil, fmt.Errorf("group ID mismatch")
@@ -36,6 +36,12 @@ func GroupFromReq(req types.GroupReq, existing *models.Group) (*models.Group, er
 	group.Enable = true
 	if req.Enable != nil {
 		group.Enable = *req.Enable
+	}
+	if req.Priority != nil {
+		if err := models.ValidatePriority(*req.Priority); err != nil {
+			return nil, err
+		}
+		group.Priority = *req.Priority
 	}
 
 	if req.Rules != nil {
@@ -101,6 +107,7 @@ func RespFromGroup(group *models.Group, withRules bool) types.GroupRes {
 		Color:     group.Color,
 		Interface: group.Interface,
 		Enable:    group.Enable,
+		Priority:  group.Priority,
 	}
 	if withRules {
 		groupRes.RulesRes = RespFromRules(group.Rules)

@@ -62,6 +62,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 			Color:     "#abcdef",
 			Interface: "nwg0",
 			Enable:    true,
+			Priority:  999,
 			Rules:     groupRules,
 		},
 		{
@@ -70,6 +71,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 			Color:     "#ffffff",
 			Interface: "eth0",
 			Enable:    false,
+			Priority:  300,
 			Rules:     nil,
 		},
 	}
@@ -81,6 +83,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 			Interface:      "nwg0",
 			FetchInterface: "eth1",
 			Enable:         true,
+			Priority:       1,
 			URL:            "https://example.com/list.txt?a=1&b=2#frag",
 			Interval:       86400,
 			LastUpdate:     1700000000,
@@ -96,6 +99,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 			Name:       "NoFetchIface",
 			Interface:  "eth0",
 			Enable:     false,
+			Priority:   100,
 			URL:        "http://example.org/empty.txt",
 			Interval:   3600,
 			LastUpdate: 0,
@@ -130,7 +134,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 	}
 	for i, want := range groups {
 		got := (*decoded.Groups)[i]
-		if got.ID != want.ID || got.Name != want.Name || got.Color != want.Color || got.Interface != want.Interface || got.Enable != want.Enable {
+		if got.ID != want.ID || got.Name != want.Name || got.Color != want.Color || got.Interface != want.Interface || got.Enable != want.Enable || got.Priority != want.Priority {
 			t.Errorf("group[%d] header mismatch: got=%+v want=%+v", i, got, want)
 		}
 		if len(got.Rules) != len(want.Rules) {
@@ -152,7 +156,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 		wantCopy := *want
 		wantCopy.LastCheck = 0
 		if got.ID != wantCopy.ID || got.Name != wantCopy.Name || got.Interface != wantCopy.Interface ||
-			got.FetchInterface != wantCopy.FetchInterface || got.Enable != wantCopy.Enable ||
+			got.FetchInterface != wantCopy.FetchInterface || got.Enable != wantCopy.Enable || got.Priority != wantCopy.Priority ||
 			got.URL != wantCopy.URL || got.Interval != wantCopy.Interval || got.LastUpdate != wantCopy.LastUpdate ||
 			got.LastCheck != 0 {
 			t.Errorf("sub[%d] header mismatch: got=%+v want=%+v", i, got, &wantCopy)
@@ -247,9 +251,9 @@ func TestWriteConfigYAMLSchemaInSync(t *testing.T) {
 		want []string
 	}{
 		{reflect.TypeOf(models.Config{}), []string{"configVersion", "app", "groups", "subscriptions"}},
-		{reflect.TypeOf(models.Group{}), []string{"id", "name", "color", "interface", "enable", "rules"}},
+		{reflect.TypeOf(models.Group{}), []string{"id", "name", "color", "interface", "enable", "priority", "rules"}},
 		{reflect.TypeOf(models.Rule{}), []string{"id", "type", "rule", "enable"}},
-		{reflect.TypeOf(models.Subscription{}), []string{"id", "name", "interface", "fetch_interface,omitempty", "enable", "url", "interval", "last_update", "rules"}},
+		{reflect.TypeOf(models.Subscription{}), []string{"id", "name", "interface", "fetch_interface,omitempty", "enable", "priority", "url", "interval", "last_update", "rules"}},
 		{reflect.TypeOf(models.SubscriptionRule{}), []string{"id", "rule", "type", "enable"}},
 	}
 	for _, tc := range cases {
