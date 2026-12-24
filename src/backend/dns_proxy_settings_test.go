@@ -72,12 +72,21 @@ func TestDNSProxyInterceptionModeSelection(t *testing.T) {
 }
 
 func TestDNSProxySettingsRuntimeRollback(t *testing.T) {
-	for _, failure := range []string{"start", "stop", "rollback", "success"} {
+	for _, failure := range []string{"start", "stop", "rollback", "rollback-pending", "success"} {
 		t.Run(failure, func(t *testing.T) {
 			a := dnsSettingsTestApp()
 			d := &a.dnsControl
 			d.ctx = context.Background()
 			d.ready = true
+			// No receiver is running yet, just as after Start marks DNS ready
+			// but before its main select begins consuming fatal errors.
+			d.errChan = make(chan error, 1)
+			rollbackFailure := failure == "rollback" || failure == "rollback-pending"
+			pendingErr := errors.New("earlier fatal error")
+			launchErr := errors.New("bind failed")
+			if failure == "rollback-pending" {
+				d.errChan <- pendingErr
+			}
 			stopped, launches := 0, 0
 			d.run = &dnsInterceptionRun{mode: "nfqueue", stop: func() error {
 				stopped++
@@ -88,8 +97,8 @@ func TestDNSProxySettingsRuntimeRollback(t *testing.T) {
 			}}
 			d.launch = func(_ context.Context, _ chan error, cfg models.AppConfig, _ []netlink.Addr) (*dnsInterceptionRun, error) {
 				launches++
-				if failure == "rollback" || (failure == "start" && cfg.DNSProxy.InterceptAll) {
-					return nil, errors.New("bind failed")
+				if rollbackFailure || (failure == "start" && cfg.DNSProxy.InterceptAll) {
+					return nil, launchErr
 				}
 				mode := "nfqueue"
 				if cfg.DNSProxy.InterceptAll {
@@ -114,13 +123,30 @@ func TestDNSProxySettingsRuntimeRollback(t *testing.T) {
 				if apply.Applied || status.Settings.InterceptAll || status.Revision != before.Revision {
 					t.Fatalf("failed apply published config: %+v %+v", status, apply)
 				}
-				if failure == "rollback" {
-					if apply.Code != "ROLLBACK_FAILED" || status.Runtime.Mode != "stopped" {
+				if rollbackFailure {
+					if apply.Code != "ROLLBACK_FAILED" || status.Runtime.Mode != "stopped" || d.ready {
 						t.Fatal("rollback failure hidden")
+					}
+					wantFatal := launchErr
+					if failure == "rollback-pending" {
+						wantFatal = pendingErr
+					}
+					select {
+					case fatal := <-d.errChan:
+						if !errors.Is(fatal, wantFatal) {
+							t.Fatalf("pending fatal error = %v, want %v", fatal, wantFatal)
+						}
+					default:
+						t.Fatal("fatal error was lost before the main consumer started")
 					}
 				} else if apply.Code != "APPLY_FAILED" || status.Runtime.Mode != "nfqueue" {
 					t.Fatal("previous runtime not restored")
 				}
+			}
+			select {
+			case fatal := <-d.errChan:
+				t.Fatalf("unexpected extra fatal error: %v", fatal)
+			default:
 			}
 			if launches < 1 {
 				t.Fatal("lifecycle never restarted")

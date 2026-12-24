@@ -123,7 +123,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 
 	a.initKeeneticPolicyForStart(requestRetry)
 
-	errChan := make(chan error)
+	// Keep the first fatal error even if it arrives before the main select
+	// starts consuming errors (for example, a DNS rollback just after ready).
+	errChan := make(chan error, 1)
 
 	apiCtx, stopAPI := context.WithCancel(newCtx)
 	httpServer, err := api.SetupHTTP(apiCtx, a, errChan)
