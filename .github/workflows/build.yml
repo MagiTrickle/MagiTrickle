@@ -203,3 +203,41 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: ${{ steps.package_outputs.outputs.package_2_path }}
+
+  prerelease:
+    name: Update Prerelease
+    needs: [prepare, build]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: magitrickle_*
+          path: .build/packages
+          merge-multiple: true
+
+      - name: Clean old Prerelease assets and move tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          compgen -G ".build/packages/magitrickle_*" >/dev/null
+          release_id=$(gh api "repos/${GH_REPO}/releases/tags/Prerelease" --jq '.id' 2>/dev/null || true)
+          if [ -n "$release_id" ]; then
+            for asset_id in $(gh api --paginate "repos/${GH_REPO}/releases/${release_id}/assets?per_page=100" --jq '.[].id'); do
+              gh api -X DELETE "repos/${GH_REPO}/releases/assets/${asset_id}"
+            done
+          fi
+          gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/Prerelease" -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 || true
+
+      - name: Upload packages to Prerelease
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: Prerelease
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: .build/packages/magitrickle_*

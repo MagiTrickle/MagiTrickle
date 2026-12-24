@@ -229,3 +229,63 @@ func TestResolvePrereleaseNonVersionTag(t *testing.T) {
 		t.Fatalf("expected same _pre/~git snapshot to be up to date, got %q", errKey)
 	}
 }
+
+func TestResolveRollingPrereleaseAssetUpdatedAt(t *testing.T) {
+	suffix := "entware_aarch64-3.10_kn.ipk"
+	preAsset := makeAsset("Prerelease", "magitrickle_0.9.5.git20270102100000.abcdef0-1_"+suffix)
+	preAsset["updated_at"] = "2027-01-02T10:00:00Z"
+
+	payload := makeReleaseJSON(t, []map[string]any{
+		{
+			"id":           100,
+			"tag_name":     "Prerelease",
+			"published_at": "2026-12-24T12:22:21Z",
+			"draft":        false,
+			"prerelease":   true,
+			"assets":       []any{preAsset},
+		},
+		{
+			"id":           101,
+			"tag_name":     "0.9.4",
+			"published_at": "2026-12-30T12:00:00Z",
+			"draft":        false,
+			"prerelease":   false,
+			"assets":       []any{makeAsset("0.9.4", "magitrickle_0.9.4-1_"+suffix)},
+		},
+	})
+
+	asset, errKey := Resolve(payload, true, "Prerelease", 100, suffix, "0.9.4", 1)
+	if errKey != "" || asset.Version != "0.9.5~git20270102100000.abcdef0" {
+		t.Fatalf("rolling prerelease should win over older stable: asset=%+v err=%q", asset, errKey)
+	}
+
+	asset, errKey = Resolve(payload, false, "0.9.4", 101, suffix, "0.9.3", 1)
+	if errKey != "" || asset.Tag != "0.9.4" {
+		t.Fatalf("stable channel should still pick 0.9.4: asset=%+v err=%q", asset, errKey)
+	}
+
+	// Before new prerelease assets are uploaded, newer stable wins on beta channel too.
+	preAsset["updated_at"] = "2026-12-25T10:00:00Z"
+	olderPayload := makeReleaseJSON(t, []map[string]any{
+		{
+			"id":           100,
+			"tag_name":     "Prerelease",
+			"published_at": "2026-12-24T12:22:21Z",
+			"draft":        false,
+			"prerelease":   true,
+			"assets":       []any{preAsset},
+		},
+		{
+			"id":           101,
+			"tag_name":     "0.9.4",
+			"published_at": "2026-12-30T12:00:00Z",
+			"draft":        false,
+			"prerelease":   false,
+			"assets":       []any{makeAsset("0.9.4", "magitrickle_0.9.4-1_"+suffix)},
+		},
+	})
+	asset, errKey = Resolve(olderPayload, true, "0.9.4", 101, suffix, "0.9.4~git20261224123127.b4f9d12", 1)
+	if errKey != "" || asset.Tag != "0.9.4" {
+		t.Fatalf("newer stable should win over stale prerelease: asset=%+v err=%q", asset, errKey)
+	}
+}
