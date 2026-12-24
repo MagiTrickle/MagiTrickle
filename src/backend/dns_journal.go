@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -13,11 +14,15 @@ import (
 )
 
 // dnsMatchCache хранит результат сопоставления имён из Table.AddAddresses,
-// чтобы recordJournal не проходил повторно по всем наборам правил.
+// чтобы recordJournal не проходил повторно по всем наборам правил, когда
+// subnet-правил нет. При FakeIP в addrs лежат настоящие адреса ответа
+// (hasAddrs == true), потому что в msg.Answer уже подставлены подменные.
 type dnsMatchCache struct {
-	valid   bool
-	names   []string
-	matches []routing.Match
+	valid    bool
+	hasAddrs bool
+	names    []string
+	addrs    []netip.Addr
+	matches  []routing.Match
 }
 
 // recordJournal записывает в журнал ответ, который получит клиент, и
@@ -36,6 +41,10 @@ func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, dr
 
 	name := normalizeDomain(question.Name)
 	names := []string{name}
+	var addrs []netip.Addr
+	if cached.hasAddrs {
+		addrs = cached.addrs
+	}
 	answers := make([]dnsJournal.Answer, 0, len(msg.Answer))
 	for _, rr := range msg.Answer {
 		if rr == nil {
@@ -58,15 +67,21 @@ func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, dr
 		default:
 			answer.Value = strings.TrimPrefix(rr.String(), header.String())
 		}
+		if !cached.hasAddrs {
+			if addr, ok := recordAddr(rr); ok {
+				addrs = append(addrs, addr)
+			}
+		}
 		names = appendName(names, answer.Name)
 		answers = append(answers, answer)
 	}
 
+	table := a.routing.Load()
 	var matches []dnsJournal.Match
-	if canReuseMatches(names, cached) {
+	if (len(addrs) == 0 || table == nil || !table.HasSubnets()) && canReuseMatches(names, cached) {
 		matches = journalMatches(cached.matches)
-	} else {
-		matches = a.MatchDNSNames(names)
+	} else if table != nil {
+		matches = journalMatches(table.Match(names, addrs))
 	}
 
 	entry := dnsJournal.Entry{
@@ -79,6 +94,7 @@ func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, dr
 		Answers:     answers,
 		DroppedAAAA: droppedAAAA,
 		Names:       names,
+		Addrs:       addrs,
 		Matches:     matches,
 	}
 	a.dnsJournal.Add(entry)
@@ -103,14 +119,14 @@ func canReuseMatches(names []string, cached dnsMatchCache) bool {
 	return false
 }
 
-// MatchDNSNames возвращает наборы правил, под которые сейчас подпадает хотя
-// бы одно из имён, в порядке применения: действует последний.
-func (a *App) MatchDNSNames(names []string) []dnsJournal.Match {
+// MatchDNS возвращает наборы правил, под которые сейчас подпадает хотя бы
+// одно из имён или адресов, в порядке применения: действует последний.
+func (a *App) MatchDNS(names []string, addrs []netip.Addr) []dnsJournal.Match {
 	table := a.routing.Load()
 	if table == nil {
 		return nil
 	}
-	return journalMatches(table.Match(names))
+	return journalMatches(table.Match(names, addrs))
 }
 
 func journalMatches(src []routing.Match) []dnsJournal.Match {

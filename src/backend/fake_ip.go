@@ -172,13 +172,18 @@ func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, can
 		clientAddrStr = addrString(clientAddr)
 	}
 	var routed []routing.Address
-	if table != nil && len(answers) > 0 {
-		routed = make([]routing.Address, 0, len(answers))
+	var reals []netip.Addr
+	if len(answers) > 0 {
+		reals = make([]netip.Addr, 0, len(answers))
+		if table != nil {
+			routed = make([]routing.Address, 0, len(answers))
+		}
 	}
 	for _, answer := range answers {
 		if answer.drop {
 			continue
 		}
+		reals = append(reals, answer.real)
 		ttl := answer.rr.Header().Ttl + extraTTL
 		if answer.fake.IsValid() {
 			// 0 для ipset — «бессрочно», а подменный адрес потом достанется другому домену.
@@ -204,12 +209,11 @@ func (a *App) handleFakeIP(msg dns.Msg, clientAddr net.Addr, network string, can
 			routed = append(routed, address)
 		}
 	}
+	matched = dnsMatchCache{hasAddrs: true, addrs: reals}
 	if table != nil && len(routed) > 0 {
-		matched = dnsMatchCache{
-			valid:   true,
-			names:   names,
-			matches: table.AddAddresses(names, routed),
-		}
+		matched.valid = true
+		matched.names = names
+		matched.matches = table.AddAddresses(names, routed)
 	}
 	return msg, changed, matched
 }

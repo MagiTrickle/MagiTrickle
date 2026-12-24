@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +23,16 @@ type journalApp struct {
 
 func (a journalApp) DNSJournal() *dnsJournal.Journal { return a.journal }
 
-// MatchDNSNames делает вид, что сейчас правила есть только для rematched.example.
-func (a journalApp) MatchDNSNames(names []string) []dnsJournal.Match {
+// MatchDNS делает вид, что сейчас правила есть для rematched.example и 155.133.230.5.
+func (a journalApp) MatchDNS(names []string, addrs []netip.Addr) []dnsJournal.Match {
 	for _, name := range names {
 		if name == "rematched.example" {
 			return []dnsJournal.Match{{ID: "0c0c0c0c", Name: "Now", Domain: name}}
+		}
+	}
+	for _, addr := range addrs {
+		if addr == netip.MustParseAddr("155.133.230.5") {
+			return []dnsJournal.Match{{ID: "2410cbbd", Name: "Subnet", RuleType: "subnet", Rule: "155.133.224.0/19", Domain: addr.String()}}
 		}
 	}
 	return nil
@@ -180,6 +186,11 @@ func TestDNSJournalRematchesBacklog(t *testing.T) {
 	journal := dnsJournal.New(10, 4)
 	journal.Add(dnsJournal.Entry{Name: "rematched.example", Names: []string{"rematched.example"}})
 	journal.Add(dnsJournal.Entry{
+		Name:  "subnet.example",
+		Names: []string{"subnet.example"},
+		Addrs: []netip.Addr{netip.MustParseAddr("155.133.230.5")},
+	})
+	journal.Add(dnsJournal.Entry{
 		Name:    "removed.example",
 		Names:   []string{"removed.example"},
 		Matches: []dnsJournal.Match{{ID: "1a2b3c4e", Name: "Old"}},
@@ -191,23 +202,29 @@ func TestDNSJournalRematchesBacklog(t *testing.T) {
 	defer cancel()
 
 	reader := openJournal(t, ctx, srv.URL+"/dns/journal", "")
-	events := readEvents(t, reader, 3)
-	var added, removed types.DNSJournalEntryRes
+	events := readEvents(t, reader, 4)
+	var added, subnet, removed types.DNSJournalEntryRes
 	if err := json.Unmarshal([]byte(events[1].data), &added); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(events[2].data), &removed); err != nil {
+	if err := json.Unmarshal([]byte(events[2].data), &subnet); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(events[3].data), &removed); err != nil {
 		t.Fatal(err)
 	}
 	if len(added.Matches) != 1 || added.Matches[0].ID != "0c0c0c0c" || added.Matches[0].Kind != "group" {
 		t.Errorf("rule added after the query: matches = %+v", added.Matches)
+	}
+	if len(subnet.Matches) != 1 || subnet.Matches[0].ID != "2410cbbd" || subnet.Matches[0].RuleType != "subnet" || subnet.Matches[0].Domain != "155.133.230.5" {
+		t.Errorf("subnet rule added after the query: matches = %+v", subnet.Matches)
 	}
 	if len(removed.Matches) != 0 {
 		t.Errorf("rule removed after the query: matches = %+v", removed.Matches)
 	}
 
 	// The journal itself keeps what happened at query time.
-	if stored := journal.Since(0); len(stored[0].Matches) != 0 || len(stored[1].Matches) != 1 {
+	if stored := journal.Since(0); len(stored[0].Matches) != 0 || len(stored[1].Matches) != 0 || len(stored[2].Matches) != 1 {
 		t.Errorf("rematching changed the journal: %+v", stored)
 	}
 

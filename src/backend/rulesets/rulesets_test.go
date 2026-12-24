@@ -139,6 +139,40 @@ func TestSubnetsAreSeparatedFromDomainRules(t *testing.T) {
 	}
 }
 
+func TestFindAddr(t *testing.T) {
+	rs := group(intID.ID{1}, "", "wg0", []*models.Rule{
+		{ID: intID.ID{1}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19", Enable: true},
+		{ID: intID.ID{2}, Type: models.RuleTypeSubnet, Rule: "192.168.0.1", Enable: true},
+		{ID: intID.ID{3}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::/32", Enable: true},
+		{ID: intID.ID{4}, Type: models.RuleTypeSubnet, Rule: "10.0.0.0/8", Enable: false},
+	})
+
+	cases := []struct {
+		addr string
+		want MatchedRule
+	}{
+		{"155.133.230.5", MatchedRule{ID: intID.ID{1}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19"}},
+		{"192.168.0.1", MatchedRule{ID: intID.ID{2}, Type: models.RuleTypeSubnet, Rule: "192.168.0.1"}},
+		{"2001:db8::1", MatchedRule{ID: intID.ID{3}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::/32"}},
+	}
+	for _, tc := range cases {
+		got, ok := rs.FindAddr(netip.MustParseAddr(tc.addr))
+		if !ok || got != tc.want {
+			t.Errorf("FindAddr(%s) = (%+v, %v), want (%+v, true)", tc.addr, got, ok, tc.want)
+		}
+	}
+	for _, miss := range []string{"10.0.0.1", "192.168.0.2", "2001:db9::1"} {
+		if got, ok := rs.FindAddr(netip.MustParseAddr(miss)); ok {
+			t.Errorf("FindAddr(%s) = %+v, want no match", miss, got)
+		}
+	}
+
+	raw := RuleSet{Subnets: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	if _, ok := raw.FindAddr(netip.MustParseAddr("10.0.0.1")); ok {
+		t.Error("FindAddr matched a hand-built RuleSet without rule metadata")
+	}
+}
+
 func TestSameRules(t *testing.T) {
 	rules := func(pattern string) []*models.Rule {
 		return []*models.Rule{

@@ -579,3 +579,65 @@ func TestJournalFollowsSubscriptions(t *testing.T) {
 		t.Fatalf("rule removed from the list still matched: %+v", m)
 	}
 }
+
+// Subnet rules (IPv4 and IPv6) show up in the journal for answers whose IPs fall into them, override earlier
+// domain rules in apply order, and participate in history rematching on reconnect.
+func TestJournalShowsSubnetMatches(t *testing.T) {
+	StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true})
+	v4Name := "cache1-waw2.subnet.journal.test"
+	v6Name := "v6.subnet.journal.test"
+	SetZone(t,
+		ZoneRecord{Name: v4Name, Type: "A", Value: "155.133.230.5"},
+		ZoneRecord{Name: v6Name, Type: "AAAA", Value: "2001:db8::5"},
+	)
+
+	// Query before any rules exist, then add a domain group followed by a subnet group.
+	query(t, v4Name, "A")
+	if e := openJournal(t, "", "").Wait(t, v4Name, "A", 10*time.Second); len(e.Matches) != 0 {
+		t.Fatalf("matched before any rule: %+v", e.Matches)
+	}
+
+	domainGroup := api.CreateGroup(t, Group{Name: "domain-first", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
+		{Type: "namespace", Rule: "subnet.journal.test", Enable: true}}})
+	subnetGroup := api.CreateGroup(t, Group{Name: "steam-net", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
+		{Type: "subnet", Rule: "155.133.224.0/19", Enable: true},
+		{Type: "subnet6", Rule: "2001:db8::/32", Enable: true},
+	}})
+
+	// History rematch picks up both the domain group and the later subnet group.
+	replayed := openJournal(t, "", "").Wait(t, v4Name, "A", 10*time.Second)
+	wantV4 := []journalMatch{
+		{Kind: "group", ID: domainGroup.ID, Name: domainGroup.Name, RuleID: ruleID(t, domainGroup, "subnet.journal.test"),
+			RuleType: "namespace", Rule: "subnet.journal.test", Domain: v4Name},
+		{Kind: "group", ID: subnetGroup.ID, Name: subnetGroup.Name, RuleID: ruleID(t, subnetGroup, "155.133.224.0/19"),
+			RuleType: "subnet", Rule: "155.133.224.0/19", Domain: "155.133.230.5"},
+	}
+	if len(replayed.Matches) != len(wantV4) || replayed.Matches[0] != wantV4[0] || replayed.Matches[1] != wantV4[1] {
+		t.Fatalf("replayed v4 matches = %+v, want %+v", replayed.Matches, wantV4)
+	}
+
+	// Live queries match IPv4 subnet and IPv6 subnet6.
+	stream := openJournal(t, "", "")
+	query(t, v4Name, "A")
+	liveV4 := stream.Wait(t, v4Name, "A", 10*time.Second)
+	if len(liveV4.Matches) != len(wantV4) || liveV4.Matches[0] != wantV4[0] || liveV4.Matches[1] != wantV4[1] {
+		t.Fatalf("live v4 matches = %+v, want %+v", liveV4.Matches, wantV4)
+	}
+
+	query(t, v6Name, "AAAA")
+	liveV6 := stream.Wait(t, v6Name, "AAAA", 10*time.Second)
+	wantV6 := journalMatch{
+		Kind: "group", ID: subnetGroup.ID, Name: subnetGroup.Name, RuleID: ruleID(t, subnetGroup, "2001:db8::/32"),
+		RuleType: "subnet6", Rule: "2001:db8::/32", Domain: "2001:db8::5",
+	}
+	if len(liveV6.Matches) != 2 || liveV6.Matches[1] != wantV6 {
+		t.Fatalf("live v6 matches = %+v, want winner %+v", liveV6.Matches, wantV6)
+	}
+
+	// Removing the subnet rule removes it from history rematch.
+	api.OK(t, "DELETE", "/groups/"+subnetGroup.ID+"/rules/"+ruleID(t, subnetGroup, "155.133.224.0/19"), nil, nil)
+	after := openJournal(t, "", "").Wait(t, v4Name, "A", 10*time.Second)
+	if len(after.Matches) != 1 || after.Matches[0] != wantV4[0] {
+		t.Fatalf("after deleting subnet rule: matches = %+v, want only %+v", after.Matches, wantV4[0])
+	}
+}

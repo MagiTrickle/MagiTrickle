@@ -302,8 +302,8 @@ func splitRouteErrors(err error) (byName map[string]error, rest error) {
 
 // AddAddresses направляет адреса во все наборы правил, которые совпадают
 // хотя бы с одним из имён, и возвращает совпавшие по доменным правилам наборы
-// в порядке применения (как Table.Match). names[0] — имя из DNS-ответа,
-// остальные — его псевдонимы.
+// в порядке применения (как Table.Match без адресов). names[0] — имя из
+// DNS-ответа, остальные — его псевдонимы.
 func (t *Table) AddAddresses(names []string, addresses []Address) []Match {
 	if len(names) == 0 || len(addresses) == 0 {
 		return nil
@@ -329,13 +329,7 @@ func (t *Table) AddAddresses(names []string, addresses []Address) []Match {
 		var routed []Address
 		if domainMatched {
 			routed = addresses
-			matches = append(matches, Match{
-				RuleSetID:    e.ruleSet.ID,
-				RuleSetName:  e.ruleSet.Name,
-				Subscription: e.ruleSet.Subscription,
-				Name:         matchedName,
-				Rule:         matchedRule,
-			})
+			matches = append(matches, newMatch(e.ruleSet, matchedName, matchedRule))
 		} else {
 			for _, address := range addresses {
 				if containsReal(e.ruleSet, address.Real) {
@@ -469,20 +463,33 @@ func (r netfilterRouter) Commit(routes []Route) error {
 	return r.router.Commit(list)
 }
 
-// Match — набор правил, под который подпало одно из имён DNS-ответа.
+// Match — набор правил, под который подпало одно из имён или адресов DNS-ответа.
 type Match struct {
 	RuleSetID    intID.ID
 	RuleSetName  string
 	Subscription bool
-	// Name — имя из ответа, подпавшее под правило.
+	// Name — имя или IP-адрес из ответа, подпавшие под правило.
 	Name string
 	Rule rulesets.MatchedRule
 }
 
-// Match возвращает наборы, под которые подпадает хотя бы одно из имён, в
-// порядке применения: при пересечении действует последний.
-func (t *Table) Match(names []string) []Match {
-	if len(names) == 0 {
+// HasSubnets сообщает, есть ли среди активных наборов хотя бы одно subnet-правило.
+func (t *Table) HasSubnets() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	for _, e := range t.entries {
+		if len(e.ruleSet.Subnets) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Match возвращает наборы, под которые подпадает хотя бы одно из имён или
+// адресов, в порядке применения: при пересечении действует последний.
+func (t *Table) Match(names []string, addrs []netip.Addr) []Match {
+	if len(names) == 0 && len(addrs) == 0 {
 		return nil
 	}
 
@@ -491,17 +498,31 @@ func (t *Table) Match(names []string) []Match {
 
 	var matches []Match
 	for _, e := range t.entries {
-		name, rule, ok := e.ruleSet.Find(names)
-		if !ok {
-			continue
+		if m, ok := matchRuleSet(e.ruleSet, names, addrs); ok {
+			matches = append(matches, m)
 		}
-		matches = append(matches, Match{
-			RuleSetID:    e.ruleSet.ID,
-			RuleSetName:  e.ruleSet.Name,
-			Subscription: e.ruleSet.Subscription,
-			Name:         name,
-			Rule:         rule,
-		})
 	}
 	return matches
+}
+
+func matchRuleSet(rs rulesets.RuleSet, names []string, addrs []netip.Addr) (Match, bool) {
+	if name, rule, ok := rs.Find(names); ok {
+		return newMatch(rs, name, rule), true
+	}
+	for _, addr := range addrs {
+		if rule, ok := rs.FindAddr(addr); ok {
+			return newMatch(rs, addr.String(), rule), true
+		}
+	}
+	return Match{}, false
+}
+
+func newMatch(rs rulesets.RuleSet, name string, rule rulesets.MatchedRule) Match {
+	return Match{
+		RuleSetID:    rs.ID,
+		RuleSetName:  rs.Name,
+		Subscription: rs.Subscription,
+		Name:         name,
+		Rule:         rule,
+	}
 }

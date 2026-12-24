@@ -10,6 +10,7 @@ import (
 	"magitrickle/constant"
 	"magitrickle/models"
 	"magitrickle/routing"
+	"magitrickle/utils/dnsJournal"
 	"magitrickle/utils/fakeIP"
 	"magitrickle/utils/intID"
 	"magitrickle/utils/netfilterTools"
@@ -179,11 +180,20 @@ func TestFakeIPFollowsSubnetRules(t *testing.T) {
 	}
 
 	b, _ := fakeIPApp(t, models.AppConfigFakeIP{Enabled: true, Mode: models.FakeIPModeRouted})
+	b.dnsJournal = dnsJournal.New(10, 0)
 	if err := b.AddGroup(fakeIPGroup(1, models.RuleTypeSubnet, "192.0.2.0/24")); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask(t, b, response(t, "in.test", dns.TypeA, "in.test. 300 IN A 192.0.2.1")); !inPool(got[0]) {
+	got := ask(t, b, response(t, "in.test", dns.TypeA, "in.test. 300 IN A 192.0.2.1"))
+	if !inPool(got[0]) {
 		t.Errorf("mode routed ignores subnet rules: %v", got)
+	}
+	entries := b.dnsJournal.Since(0)
+	if len(entries) != 1 || len(entries[0].Matches) != 1 || entries[0].Matches[0].Rule != "192.0.2.0/24" || entries[0].Matches[0].Domain != "192.0.2.1" {
+		t.Errorf("fake IP journal entry = %+v", entries)
+	}
+	if rematched := b.MatchDNS(entries[0].Names, entries[0].Addrs); len(rematched) != 1 || rematched[0].Domain != "192.0.2.1" {
+		t.Errorf("fake IP journal rematch = %+v", rematched)
 	}
 }
 
