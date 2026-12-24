@@ -10,13 +10,25 @@ type Config struct {
 }
 
 type AppConfig struct {
-	HTTPWeb           AppConfigHTTPWeb    `yaml:"httpWeb"`
-	DNSProxy          AppConfigDNSProxy   `yaml:"dnsProxy"`
-	DNSJournal        AppConfigDNSJournal `yaml:"dnsJournal"`
-	Netfilter         AppConfigNetfilter  `yaml:"netfilter"`
-	Link              []string            `yaml:"link"`
-	ShowAllInterfaces bool                `yaml:"showAllInterfaces"`
-	LogLevel          string              `yaml:"logLevel"`
+	HTTPWeb           AppConfigHTTPWeb        `yaml:"httpWeb"`
+	DNSProxy          AppConfigDNSProxy       `yaml:"dnsProxy"`
+	DNSJournal        AppConfigDNSJournal     `yaml:"dnsJournal"`
+	Netfilter         AppConfigNetfilter      `yaml:"netfilter"`
+	KeeneticPolicy    AppConfigKeeneticPolicy `yaml:"keeneticPolicy,omitempty"`
+	Link              []string                `yaml:"link"`
+	ShowAllInterfaces bool                    `yaml:"showAllInterfaces"`
+	LogLevel          string                  `yaml:"logLevel"`
+}
+
+const (
+	KeeneticPolicyModeInclude = "include"
+	KeeneticPolicyModeExclude = "exclude"
+)
+
+type AppConfigKeeneticPolicy struct {
+	Enabled  bool   `yaml:"enabled"`
+	PolicyID string `yaml:"policyId"`
+	Mode     string `yaml:"mode"`
 }
 
 type AppConfigHTTPWeb struct {

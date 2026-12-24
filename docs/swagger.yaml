@@ -173,6 +173,86 @@ definitions:
           $ref: '#/definitions/types.InterfaceRes'
         type: array
     type: object
+  types.KeeneticPoliciesRes:
+    properties:
+      policies:
+        items:
+          $ref: '#/definitions/types.KeeneticPolicyItem'
+        type: array
+    type: object
+  types.KeeneticPolicyApplyErrorRes:
+    properties:
+      applied:
+        example: true
+        type: boolean
+      code:
+        example: PERSISTENCE_FAILED
+        type: string
+      error:
+        type: string
+      runtime:
+        $ref: '#/definitions/types.KeeneticPolicyRuntime'
+      settings:
+        $ref: '#/definitions/types.KeeneticPolicySettings'
+    type: object
+  types.KeeneticPolicyErrorRes:
+    properties:
+      code:
+        example: KEENETIC_RCI_UNAVAILABLE
+        type: string
+      error:
+        example: Cannot read Keenetic policies through the local RCI API
+        type: string
+    type: object
+  types.KeeneticPolicyItem:
+    properties:
+      available:
+        example: true
+        type: boolean
+      id:
+        example: Policy0
+        type: string
+      name:
+        example: VPN
+        type: string
+    type: object
+  types.KeeneticPolicyReq:
+    properties:
+      enabled:
+        type: boolean
+      mode:
+        type: string
+      policy_id:
+        type: string
+    type: object
+  types.KeeneticPolicyRuntime:
+    properties:
+      reason:
+        example: POLICY_NOT_FOUND
+        type: string
+      state:
+        example: ready
+        type: string
+    type: object
+  types.KeeneticPolicySettings:
+    properties:
+      enabled:
+        example: true
+        type: boolean
+      mode:
+        example: include
+        type: string
+      policy_id:
+        example: Policy0
+        type: string
+    type: object
+  types.KeeneticPolicyStatusRes:
+    properties:
+      runtime:
+        $ref: '#/definitions/types.KeeneticPolicyRuntime'
+      settings:
+        $ref: '#/definitions/types.KeeneticPolicySettings'
+    type: object
   types.NetfilterDHookReq:
     properties:
       table:
@@ -867,6 +947,69 @@ paths:
       summary: Обновить правило
       tags:
       - rules
+  /api/v1/keenetic/policies:
+    get:
+      description: Возвращает список политик маршрутизации Keenetic из локального RCI
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.KeeneticPoliciesRes'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/types.KeeneticPolicyErrorRes'
+      summary: Получить список политик Keenetic
+      tags:
+      - keenetic
+  /api/v1/keenetic/policy:
+    get:
+      description: Возвращает текущие настройки и runtime-статус фильтра политики Keenetic
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.KeeneticPolicyStatusRes'
+      summary: Получить настройки фильтра по политике Keenetic
+      tags:
+      - keenetic
+    put:
+      consumes:
+      - application/json
+      description: Обновляет настройки фильтра политики Keenetic, применяет их к netfilter и сохраняет конфиг
+      parameters:
+      - description: Настройки политики
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/types.KeeneticPolicyReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.KeeneticPolicyStatusRes'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.KeeneticPolicyApplyErrorRes'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/types.KeeneticPolicyErrorRes'
+      summary: Обновить настройки фильтра по политике Keenetic
+      tags:
+      - keenetic
   /api/v1/subscriptions:
     get:
       description: Возвращает список подписок

@@ -170,6 +170,9 @@ func validateAppConfig(c *models.AppConfig) error {
 		return fmt.Errorf("app.dnsProxy.mode %q is unknown, use %q, %q or %q",
 			c.DNSProxy.Mode, models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy)
 	}
+	if err := models.ValidateKeeneticPolicy(c.KeeneticPolicy); err != nil {
+		return err
+	}
 	return validateFakeIP(c.DNSProxy.FakeIP)
 }
 

@@ -64,21 +64,29 @@ jobs:
           target: magitrickle
           reuse: true
 
+      - uses: ./src/frontend
+        with:
+          target: magitrickle-keenetic
+          reuse: true
+
       - name: Set package version
         run: |
           mkdir -p .build
           make --no-print-directory _return_export_dynamic_env > .build/package.env
           set -a
           . .build/package.env
-          mv src/frontend/dist/magitrickle .build/frontend
-          sh src/frontend/tools/set-version.sh .build/frontend
+          mv src/frontend/dist/magitrickle .build/frontend-magitrickle
+          mv src/frontend/dist/magitrickle-keenetic .build/frontend-magitrickle-keenetic
+          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle
+          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle-keenetic
 
       - uses: actions/upload-artifact@v7
         with:
           name: webui-magitrickle
           path: |
             .build/package.env
-            .build/frontend/
+            .build/frontend-magitrickle/
+            .build/frontend-magitrickle-keenetic/
           if-no-files-found: error
           retention-days: 7
 
@@ -124,13 +132,17 @@ jobs:
 
       - name: Build and package
         env:
-          PREBUILT_WEBUI: .build/frontend
           BUILD_KEY_APK_SEC_CONTENT: ${{ secrets.BUILD_KEY_APK_SEC }}
         run: |
           set -a
           . .build/package.env
           set +a
           cp "${{ matrix.config }}" .config
+          if grep -qE '^TARGET=.*_kn$' .config; then
+            export PREBUILT_WEBUI=.build/frontend-magitrickle-keenetic
+          else
+            export PREBUILT_WEBUI=.build/frontend-magitrickle
+          fi
           if [ -n "$BUILD_KEY_APK_SEC_CONTENT" ]; then
             KEY_FILE=$(mktemp)
             printf '%s' "$BUILD_KEY_APK_SEC_CONTENT" > "$KEY_FILE"

@@ -20,7 +20,38 @@ var (
 	ErrSubscriptionInvalid  = errors.New("subscription invalid")
 	ErrSubscriptionFetch    = errors.New("subscription fetch failed")
 	ErrSubscriptionChanged  = errors.New("subscription was changed while it was being fetched")
+
+	ErrKeeneticPolicyInvalid  = errors.New("invalid keenetic policy settings")
+	ErrKeeneticRCIUnavailable = errors.New("keenetic RCI is unavailable")
 )
+
+const (
+	KeeneticPolicyErrCodePersistence = "PERSISTENCE_FAILED"
+	KeeneticPolicyErrCodeNetfilter   = "NETFILTER_APPLY_FAILED"
+)
+
+// KeeneticPolicyApplyError indicates settings were accepted into memory,
+// but applying netfilter rules or persisting config failed.
+type KeeneticPolicyApplyError struct {
+	Code   string
+	Status models.KeeneticPolicyStatus
+	Err    error
+}
+
+func (e *KeeneticPolicyApplyError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *KeeneticPolicyApplyError) Unwrap() error {
+	return e.Err
+}
+
+// KeeneticPolicyController is implemented by App on entware_kn builds.
+type KeeneticPolicyController interface {
+	ListKeeneticPolicies(ctx context.Context) ([]models.KeeneticPolicy, error)
+	KeeneticPolicyStatus() models.KeeneticPolicyStatus
+	SetKeeneticPolicy(ctx context.Context, settings models.AppConfigKeeneticPolicy) (models.KeeneticPolicyStatus, error)
+}
 
 type SubscriptionSyncResult struct {
 	URL        string
