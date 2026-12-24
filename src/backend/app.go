@@ -121,7 +121,7 @@ func (a *App) DNSJournal() *dnsJournal.Journal {
 	return a.dnsJournal
 }
 
-// Groups возвращает пользовательские группы в порядке их применения.
+// Groups возвращает пользовательские группы в порядке списка.
 func (a *App) Groups() []*models.Group {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
@@ -214,7 +214,7 @@ func (a *App) setGroupsLocked(groups []*models.Group) error {
 	return a.commitLocked(func() { a.groups = previous })
 }
 
-// Subscriptions возвращает подписки в порядке их применения.
+// Subscriptions возвращает подписки в порядке списка.
 func (a *App) Subscriptions() []*models.Subscription {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()

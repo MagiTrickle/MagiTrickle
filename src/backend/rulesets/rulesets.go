@@ -6,6 +6,7 @@
 package rulesets
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 
@@ -21,6 +22,7 @@ type RuleSet struct {
 	ID        intID.ID
 	Name      string
 	Interface string
+	Priority  uint16
 	// Subscription — набор собран из подписки, а не из группы.
 	Subscription bool
 	Domains      *Matcher       // все правила, кроме подсетей
@@ -122,8 +124,9 @@ func parsePrefix(rule string) (netip.Prefix, bool) {
 // Build собирает активные наборы правил в порядке их применения.
 //
 // Наборы применяются последовательно, и при пересечении побеждает последний.
-// Поэтому сначала идут подписки, а за ними пользовательские группы: явно
-// заданное пользователем важнее подписки, а среди групп действует их порядок.
+// Поэтому они идут по возрастанию приоритета. При равных приоритетах сначала
+// идут подписки, а за ними пользовательские группы: явно заданное
+// пользователем важнее подписки, а среди групп действует их порядок.
 func Build(subscriptions []*models.Subscription, groups []*models.Group) []RuleSet {
 	return new(Builder).Build(subscriptions, groups)
 }
@@ -156,7 +159,7 @@ func (b *Builder) Build(subscriptions []*models.Subscription, groups []*models.G
 			continue
 		}
 		prev, cached := b.subscriptions[sub.ID]
-		rs := cachedOrBuild(prev, cached, sub.Rules, sub.Name, sub.Interface, func() RuleSet {
+		rs := cachedOrBuild(prev, cached, sub.Rules, sub.Name, sub.Interface, sub.Priority, func() RuleSet {
 			rs, _ := FromSubscription(sub)
 			return rs
 		})
@@ -170,7 +173,7 @@ func (b *Builder) Build(subscriptions []*models.Subscription, groups []*models.G
 			continue
 		}
 		prev, cached := b.groups[group.ID]
-		rs := cachedOrBuild(prev, cached, group.Rules, group.Name, group.Interface, func() RuleSet {
+		rs := cachedOrBuild(prev, cached, group.Rules, group.Name, group.Interface, group.Priority, func() RuleSet {
 			rs, _ := FromGroup(group)
 			return rs
 		})
@@ -179,18 +182,21 @@ func (b *Builder) Build(subscriptions []*models.Subscription, groups []*models.G
 	}
 
 	b.subscriptions, b.groups = nextSubscriptions, nextGroups
+	// Сортировка устойчива: наборы с равным приоритетом остаются в порядке, в
+	// котором собраны выше.
+	slices.SortStableFunc(list, func(a, b RuleSet) int { return cmp.Compare(a.Priority, b.Priority) })
 	return list
 }
 
-// cachedOrBuild возвращает прежний набор с обновлёнными именем и
-// интерфейсом, если правила те же объекты в том же порядке, иначе собирает
+// cachedOrBuild возвращает прежний набор с обновлёнными именем, интерфейсом
+// и приоритетом, если правила те же объекты в том же порядке, иначе собирает
 // набор заново.
-func cachedOrBuild[R any](prev built[R], cached bool, rules []*R, name, iface string, build func() RuleSet) RuleSet {
+func cachedOrBuild[R any](prev built[R], cached bool, rules []*R, name, iface string, priority uint16, build func() RuleSet) RuleSet {
 	if !cached || !slices.Equal(prev.rules, rules) {
 		return build()
 	}
 	rs := prev.ruleSet
-	rs.Name, rs.Interface = name, iface
+	rs.Name, rs.Interface, rs.Priority = name, iface, priority
 	return rs
 }
 
@@ -209,7 +215,7 @@ func FromSubscription(sub *models.Subscription) (rs RuleSet, ok bool) {
 		return RuleSet{}, false
 	}
 
-	rs = RuleSet{ID: sub.ID, Name: sub.Name, Interface: sub.Interface, Subscription: true, Domains: new(Matcher)}
+	rs = RuleSet{ID: sub.ID, Name: sub.Name, Interface: sub.Interface, Priority: sub.Priority, Subscription: true, Domains: new(Matcher)}
 	for _, rule := range sub.Rules {
 		if rule.Enable {
 			rs.add(rule.ID, rule.Type, rule.Rule)
@@ -225,7 +231,7 @@ func FromGroup(group *models.Group) (rs RuleSet, ok bool) {
 		return RuleSet{}, false
 	}
 
-	rs = RuleSet{ID: group.ID, Name: group.Name, Interface: group.Interface, Domains: new(Matcher)}
+	rs = RuleSet{ID: group.ID, Name: group.Name, Interface: group.Interface, Priority: group.Priority, Domains: new(Matcher)}
 	for _, rule := range group.Rules {
 		if rule.Enable {
 			rs.add(rule.ID, rule.Type, rule.Rule)

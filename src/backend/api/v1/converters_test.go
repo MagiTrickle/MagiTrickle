@@ -74,6 +74,46 @@ func TestGroupFromReqRejectsIDMismatch(t *testing.T) {
 	}
 }
 
+func TestGroupFromReqPriority(t *testing.T) {
+	existing := &models.Group{ID: intID.ID{1, 2, 3, 4}, Priority: 500}
+	if group, err := GroupFromReq(types.GroupReq{}, nil); err != nil || group.Priority != models.DefaultGroupPriority {
+		t.Errorf("new group without priority = %+v, %v, want the default one", group, err)
+	}
+	if group, err := GroupFromReq(types.GroupReq{}, existing); err != nil || group.Priority != 500 {
+		t.Errorf("update without priority = %+v, %v, want it unchanged", group, err)
+	}
+	for _, priority := range []uint16{models.MinPriority, models.MaxPriority} {
+		if group, err := GroupFromReq(types.GroupReq{Priority: &priority}, existing); err != nil || group.Priority != priority {
+			t.Errorf("priority %d = %+v, %v", priority, group, err)
+		}
+	}
+	for _, priority := range []uint16{models.MinPriority - 1, models.MaxPriority + 1} {
+		if _, err := GroupFromReq(types.GroupReq{Priority: &priority}, existing); err == nil {
+			t.Errorf("GroupFromReq accepted priority %d", priority)
+		}
+	}
+}
+
+func TestSubscriptionFromReqPriority(t *testing.T) {
+	existing := &models.Subscription{ID: intID.ID{1, 2, 3, 4}, Priority: 500}
+	if sub, err := SubscriptionFromReq(types.SubscriptionReq{}, nil); err != nil || sub.Priority != models.DefaultSubscriptionPriority {
+		t.Errorf("new subscription without priority = %+v, %v, want the default one", sub, err)
+	}
+	if sub, err := SubscriptionFromReq(types.SubscriptionReq{}, existing); err != nil || sub.Priority != 500 {
+		t.Errorf("update without priority = %+v, %v, want it unchanged", sub, err)
+	}
+	for _, priority := range []uint16{models.MinPriority, models.MaxPriority} {
+		if sub, err := SubscriptionFromReq(types.SubscriptionReq{Priority: &priority}, existing); err != nil || sub.Priority != priority {
+			t.Errorf("priority %d = %+v, %v", priority, sub, err)
+		}
+	}
+	for _, priority := range []uint16{models.MinPriority - 1, models.MaxPriority + 1} {
+		if _, err := SubscriptionFromReq(types.SubscriptionReq{Priority: &priority}, existing); err == nil {
+			t.Errorf("SubscriptionFromReq accepted priority %d", priority)
+		}
+	}
+}
+
 func TestZeroIDFromRequestIsTreatedAsAbsent(t *testing.T) {
 	var zero intID.ID
 

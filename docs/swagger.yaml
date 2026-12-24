@@ -116,6 +116,13 @@ definitions:
       name:
         example: Routing
         type: string
+      priority:
+        description: Priority — чем больше число, тем важнее группа; не задан — 300
+          у новой группы, прежний у существующей.
+        example: 300
+        maximum: 999
+        minimum: 1
+        type: integer
       rules:
         items:
           $ref: '#/definitions/types.RuleReq'
@@ -138,6 +145,9 @@ definitions:
       name:
         example: Routing
         type: string
+      priority:
+        example: 300
+        type: integer
       rules:
         items:
           $ref: '#/definitions/types.RuleRes'
@@ -332,6 +342,13 @@ definitions:
       name:
         example: Subscription
         type: string
+      priority:
+        description: Priority — чем больше число, тем важнее подписка; не задан —
+          100 у новой подписки, прежний у существующей.
+        example: 100
+        maximum: 999
+        minimum: 1
+        type: integer
       rules:
         items:
           $ref: '#/definitions/types.SubscriptionRuleReq'
@@ -363,6 +380,9 @@ definitions:
       name:
         example: Subscription
         type: string
+      priority:
+        example: 100
+        type: integer
       rules:
         items:
           $ref: '#/definitions/types.SubscriptionRuleRes'

@@ -39,6 +39,28 @@ func TestBuildPutsSubscriptionsBeforeGroups(t *testing.T) {
 	}
 }
 
+func TestBuildOrdersByPriority(t *testing.T) {
+	groups := []*models.Group{
+		{ID: intID.ID{0, 0, 0, 1}, Interface: "wg0", Enable: true, Priority: 500},
+		{ID: intID.ID{0, 0, 0, 2}, Interface: "wg0", Enable: true, Priority: 300},
+		{ID: intID.ID{0, 0, 0, 3}, Interface: "wg0", Enable: true, Priority: 300},
+		{ID: intID.ID{0, 0, 0, 4}, Interface: "wg0", Enable: true, Priority: 50},
+	}
+	subs := []*models.Subscription{
+		{ID: intID.ID{0, 0, 0, 5}, Interface: "wg0", Enable: true, Priority: 301},
+		{ID: intID.ID{0, 0, 0, 6}, Interface: "wg0", Enable: true, Priority: 300},
+		{ID: intID.ID{0, 0, 0, 7}, Interface: "wg0", Enable: true, Priority: 100},
+	}
+
+	// Побеждает последний: при равном числе подписка уступает группе, а
+	// группа — той, что ниже в списке.
+	got := keys(Build(subs, groups))
+	want := []string{"00000004", "00000007", "00000006", "00000002", "00000003", "00000005", "00000001"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Build order = %v, want %v", got, want)
+	}
+}
+
 func TestBuildSkipsInactive(t *testing.T) {
 	groups := []*models.Group{
 		{ID: intID.ID{1}, Interface: "wg0", Enable: false},
@@ -208,6 +230,27 @@ func TestBuilderReusesRuleSetsOfUnchangedModels(t *testing.T) {
 	}
 	if !first[0].SameRules(second[0]) || !first[1].SameRules(second[1]) {
 		t.Error("SameRules = false for unchanged rules")
+	}
+}
+
+func TestBuilderReordersRuleSetsOnPriorityChange(t *testing.T) {
+	sub := &models.Subscription{ID: intID.ID{1}, Interface: "wg0", Enable: true, Priority: 100, Rules: []*models.SubscriptionRule{
+		{Type: models.RuleTypeNamespace, Rule: "example.com", Enable: true},
+	}}
+	group := &models.Group{ID: intID.ID{2}, Interface: "wg0", Enable: true, Priority: 300}
+
+	var b Builder
+	first := b.Build([]*models.Subscription{sub}, []*models.Group{group})
+
+	raised := sub.Clone()
+	raised.Priority = 301
+	second := b.Build([]*models.Subscription{raised}, []*models.Group{group})
+
+	if got, want := keys(second), []string{"02000000", "01000000"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Build order = %v, want %v", got, want)
+	}
+	if first[0].Domains != second[1].Domains {
+		t.Error("rules were parsed again although only Priority changed")
 	}
 }
 

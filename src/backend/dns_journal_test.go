@@ -70,6 +70,39 @@ func TestJournalRecordsWinningGroup(t *testing.T) {
 	}
 }
 
+func TestPriorityChangesWinningRuleSet(t *testing.T) {
+	a := newRunningApp(t, &fakeRouter{})
+	sub := &models.Subscription{
+		ID: intID.ID{1}, Interface: "wg0", Enable: true, Priority: models.DefaultSubscriptionPriority,
+		Rules: []*models.SubscriptionRule{{ID: intID.ID{1, 1}, Type: models.RuleTypeNamespace, Rule: "example.com", Enable: true}},
+	}
+	group := &models.Group{
+		ID: intID.ID{2}, Interface: "wg1", Enable: true, Priority: models.DefaultGroupPriority,
+		Rules: []*models.Rule{{ID: intID.ID{2, 1}, Type: models.RuleTypeDomain, Rule: "example.com", Enable: true}},
+	}
+	if err := a.ReplaceSubscriptions([]*models.Subscription{sub}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ReplaceGroups([]*models.Group{group}); err != nil {
+		t.Fatal(err)
+	}
+	if m := a.MatchDNSNames([]string{"example.com"}); len(m) != 2 || m[1].ID != group.ID.String() {
+		t.Fatalf("matches = %+v, want the group last", m)
+	}
+
+	_, err := a.UpdateGroup(group.ID, func(current *models.Group) (*models.Group, error) {
+		lowered := current.Clone()
+		lowered.Priority = models.DefaultSubscriptionPriority - 1
+		return lowered, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := a.MatchDNSNames([]string{"example.com"}); len(m) != 2 || m[1].ID != sub.ID.String() {
+		t.Fatalf("matches = %+v, want the subscription last", m)
+	}
+}
+
 func TestJournalSkipsOtherQuestionTypes(t *testing.T) {
 	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
 	a.recordJournal(ptrResponse(), nil, "udp", false, dnsMatchCache{})
