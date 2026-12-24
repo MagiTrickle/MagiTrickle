@@ -56,6 +56,7 @@ type githubAsset struct {
 	State              string `json:"state"`
 	Size               int64  `json:"size"`
 	Digest             string `json:"digest"`
+	UpdatedAt          string `json:"updated_at"`
 }
 
 var (
@@ -64,6 +65,7 @@ var (
 	sha256Re  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	targetRe  = regexp.MustCompile(`^[a-z0-9_.-]+$`)
 	tagRe     = regexp.MustCompile(`^[a-zA-Z0-9._~+-]{1,80}$`)
+	isoTimeRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
 )
 
 func installedRevision() uint32 {
@@ -240,7 +242,20 @@ func validateTargetTag(tag string, preview bool, current Version) (target Versio
 }
 
 func isPublished(r githubRelease) bool {
-	return r.Draft != nil && !*r.Draft && r.Prerelease != nil && len(r.PublishedAt) == 20
+	return r.Draft != nil && !*r.Draft && r.Prerelease != nil && isoTimeRe.MatchString(r.PublishedAt)
+}
+
+// releaseTimestamp accounts for rolling prereleases whose assets are replaced without changing published_at.
+func releaseTimestamp(r githubRelease) string {
+	ts := r.PublishedAt
+	if r.Prerelease != nil && *r.Prerelease {
+		for _, a := range r.Assets {
+			if a.State == "uploaded" && isoTimeRe.MatchString(a.UpdatedAt) && a.UpdatedAt > ts {
+				ts = a.UpdatedAt
+			}
+		}
+	}
+	return ts
 }
 
 // Resolve validates the target release against independently fetched GitHub metadata.
@@ -264,6 +279,7 @@ func Resolve(rawJSON []byte, preview bool, tag string, releaseID int64, suffix s
 	}
 
 	var selected *githubRelease
+	var selectedTS string
 	for i := range releases {
 		r := &releases[i]
 		if !isPublished(*r) {
@@ -272,8 +288,10 @@ func Resolve(rawJSON []byte, preview bool, tag string, releaseID int64, suffix s
 		if !preview && *r.Prerelease {
 			continue
 		}
-		if selected == nil || r.PublishedAt > selected.PublishedAt {
+		ts := releaseTimestamp(*r)
+		if selected == nil || ts > selectedTS {
 			selected = r
+			selectedTS = ts
 		}
 	}
 	if selected == nil || selected.TagName != tag || releaseID <= 0 || selected.ID != releaseID {
