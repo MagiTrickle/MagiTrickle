@@ -45,8 +45,16 @@ jobs:
           GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" GOMIPS="${{ matrix.gomips }}" go vet ./...
 
   test_backend:
-    name: Backend testing
+    name: Backend testing (${{ matrix.target }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: generic
+            tags: testing
+          - target: keenetic
+            tags: testing entware_kn
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -63,7 +71,51 @@ jobs:
       - name: Backend tests
         working-directory: ./src/backend
         run: |
-          GOOS=linux go test ./...
+          GOOS=linux go test -race -tags "${{ matrix.tags }}" ./...
+
+  test_dns_proxy_openwrt:
+    name: DNS proxy on OpenWrt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: true
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: |
+            src/backend/go.sum
+            e2e/go.sum
+      - uses: ./src/frontend
+        with:
+          target: magitrickle
+      - name: Install router test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 socat sshpass upx fakeroot
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - uses: actions/cache@v4
+        id: router-image
+        with:
+          path: ~/.cache/magitrickle-e2e
+          key: openwrt-dns-proxy-${{ runner.os }}-${{ hashFiles('e2e/prepare-base-openwrt.sh', 'e2e/emulator-openwrt.sh') }}
+      - name: Prepare OpenWrt image
+        if: steps.router-image.outputs.cache-hit != 'true'
+        run: ./e2e/prepare-base-openwrt.sh
+      - name: Test installed package and real DNS traffic
+        working-directory: e2e
+        run: |
+          set -o pipefail
+          go test -count=1 -timeout 25m -run 'TestProxyInterceptAll' -v . | tee dns-proxy-e2e.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dns-proxy-openwrt-log
+          path: e2e/dns-proxy-e2e.log
+          if-no-files-found: ignore
 
   test_frontend:
     name: Frontend testing

@@ -56,6 +56,10 @@ func (a *App) loadConfig() error {
 }
 
 func (a *App) loadConfigFile(path string) error {
+	// Serialize DNS snapshots with the focused settings API. A live file reload
+	// cannot publish different DNS settings without reconfiguring interception.
+	a.dnsControl.mu.Lock()
+	defer a.dnsControl.mu.Unlock()
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -109,6 +113,9 @@ func (a *App) loadConfigFile(path string) error {
 
 	if err := validateAppConfig(&next); err != nil {
 		return err
+	}
+	if a.dnsControl.run != nil && dnsProxyRevision(next) != dnsProxyRevision(*a.cfg()) {
+		return errors.New("DNS runtime settings changed on disk; use the DNS proxy settings API or restart the service")
 	}
 	if err := validateSubscriptions(subscriptions, nil); err != nil {
 		return err
@@ -169,6 +176,14 @@ func validateAppConfig(c *models.AppConfig) error {
 	default:
 		return fmt.Errorf("app.dnsProxy.mode %q is unknown, use %q, %q or %q",
 			c.DNSProxy.Mode, models.DNSModeAuto, models.DNSModeNFQueue, models.DNSModeProxy)
+	}
+	normalized, err := models.NormalizeDNSProxyInterception(models.DNSProxyInterceptionSettings{InterceptAll: c.DNSProxy.InterceptAll, InterceptExclude: c.DNSProxy.InterceptExclude})
+	if err != nil {
+		return err
+	}
+	c.DNSProxy.InterceptExclude = normalized.InterceptExclude
+	if err := models.ValidateDNSProxyInterception(c); err != nil {
+		return err
 	}
 	if err := models.ValidateKeeneticPolicy(c.KeeneticPolicy); err != nil {
 		return err

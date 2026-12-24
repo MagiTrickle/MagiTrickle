@@ -16,6 +16,53 @@ definitions:
       enabled:
         type: boolean
     type: object
+  models.DNSProxyContext:
+    properties:
+      disableRemap53:
+        type: boolean
+      host:
+        $ref: '#/definitions/models.DNSProxyEndpoint'
+      link:
+        items:
+          type: string
+        type: array
+      mode:
+        type: string
+      upstream:
+        $ref: '#/definitions/models.DNSProxyEndpoint'
+    type: object
+  models.DNSProxyEndpoint:
+    properties:
+      address:
+        type: string
+      port:
+        type: integer
+    type: object
+  models.DNSProxyInterceptionSettings:
+    properties:
+      interceptAll:
+        type: boolean
+      interceptExclude:
+        items:
+          type: string
+        type: array
+    type: object
+  models.DNSProxyRuntime:
+    properties:
+      mode:
+        type: string
+    type: object
+  models.DNSProxyStatus:
+    properties:
+      context:
+        $ref: '#/definitions/models.DNSProxyContext'
+      revision:
+        type: string
+      runtime:
+        $ref: '#/definitions/models.DNSProxyRuntime'
+      settings:
+        $ref: '#/definitions/models.DNSProxyInterceptionSettings'
+    type: object
   types.DNSJournalAnswerRes:
     properties:
       name:
@@ -470,6 +517,37 @@ definitions:
         type: integer
       target_version:
         type: string
+    type: object
+  v1.DNSProxySettingsError:
+    properties:
+      applied:
+        type: boolean
+      code:
+        type: string
+      context:
+        $ref: '#/definitions/models.DNSProxyContext'
+      error:
+        type: string
+      revision:
+        type: string
+      runtime:
+        $ref: '#/definitions/models.DNSProxyRuntime'
+      settings:
+        $ref: '#/definitions/models.DNSProxyInterceptionSettings'
+    type: object
+  v1.DNSProxySettingsRequest:
+    properties:
+      revision:
+        type: string
+      settings:
+        properties:
+          interceptAll:
+            type: boolean
+          interceptExclude:
+            items:
+              type: string
+            type: array
+        type: object
     type: object
 info:
   contact: {}
@@ -988,7 +1066,8 @@ paths:
       - rules
   /api/v1/keenetic/policies:
     get:
-      description: Возвращает список политик маршрутизации Keenetic из локального RCI
+      description: Возвращает список политик маршрутизации Keenetic из локального
+        RCI
       produces:
       - application/json
       responses:
@@ -1005,7 +1084,8 @@ paths:
       - keenetic
   /api/v1/keenetic/policy:
     get:
-      description: Возвращает текущие настройки и runtime-статус фильтра политики Keenetic
+      description: Возвращает текущие настройки и runtime-статус фильтра политики
+        Keenetic
       produces:
       - application/json
       responses:
@@ -1019,7 +1099,8 @@ paths:
     put:
       consumes:
       - application/json
-      description: Обновляет настройки фильтра политики Keenetic, применяет их к netfilter и сохраняет конфиг
+      description: Обновляет настройки фильтра политики Keenetic, применяет их к netfilter
+        и сохраняет конфиг
       parameters:
       - description: Настройки политики
         in: body
@@ -1268,6 +1349,66 @@ paths:
           schema:
             $ref: '#/definitions/types.ErrorRes'
       summary: Сохранить конфигурацию
+      tags:
+      - config
+  /api/v1/system/dns/proxy:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.DNSProxyStatus'
+      summary: Read DNS proxy interception settings
+      tags:
+      - config
+    put:
+      consumes:
+      - application/json
+      description: Enables ordinary UDP/TCP port 53 interception on configured link
+        interfaces. Does not intercept encrypted DNS. The current revision is required;
+        apply errors restore the previous runtime, while PERSISTENCE_FAILED reports
+        applied:true.
+      parameters:
+      - description: Settings and current revision
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/v1.DNSProxySettingsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.DNSProxyStatus'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/v1.DNSProxySettingsError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/v1.DNSProxySettingsError'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/v1.DNSProxySettingsError'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/v1.DNSProxySettingsError'
+      summary: Apply and save DNS proxy interception settings
       tags:
       - config
   /api/v1/system/hooks/netfilterd:

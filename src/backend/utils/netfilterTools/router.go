@@ -107,8 +107,8 @@ func (s netlinkSet) swap(other routeSet) error {
 // запусков здесь не чистятся: цепочки убирает CleanIPTables при старте.
 type netlinkLink struct{ *IPSetToLink }
 
-func (l netlinkLink) enable() error                  { return l.IPSetToLink.Enable() }
-func (l netlinkLink) disable() error                 { return l.IPSetToLink.Disable() }
+func (l netlinkLink) enable() error                    { return l.IPSetToLink.Enable() }
+func (l netlinkLink) disable() error                   { return l.IPSetToLink.Disable() }
 func (l netlinkLink) chainName() string                { return l.IPSetToLink.ChainName() }
 func (l netlinkLink) routeMark() uint32                { return l.IPSetToLink.Mark() }
 func (l netlinkLink) setRouteGuard(enabled bool) error { return l.IPSetToLink.SetRouteGuard(enabled) }
@@ -152,7 +152,8 @@ type Router struct {
 	active   []*Route          // в диспетчере, в его порядке
 	prepared map[string]*Route // подняты Prepare и ждут Commit
 
-	policy PolicyScope
+	policy       PolicyScope
+	dnsIntercept DNSIntercept
 
 	onMarksChanged func([]uint32)
 	lastMarks      []uint32
@@ -198,7 +199,7 @@ func (rt *Router) Enable() error {
 		}
 	}
 	rt.enabled = true
-	if !rt.policy.Active() {
+	if !rt.policy.Active() && !rt.dnsIntercept.active() {
 		rt.dispatched, rt.dispatchedPolicy, rt.dispatchedValid = nil, rt.policy, true
 		return nil
 	}
@@ -209,6 +210,29 @@ func (rt *Router) Enable() error {
 			_ = rt.unhook(ipt)
 		}
 		return err
+	}
+	return nil
+}
+
+// SetDNSInterception preserves the original Keenetic mark on DNS requests before
+// nat PREROUTING decides whether to redirect them. Excluded sources still enter
+// the normal routing dispatcher, and RETURN resumes foreign mangle rules.
+func (rt *Router) SetDNSInterception(intercept DNSIntercept) error {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.dnsIntercept.equal(intercept) && (!rt.enabled || rt.dispatchedValid) {
+		return nil
+	}
+	previous := rt.dnsIntercept
+	rt.dnsIntercept = intercept.clone()
+	if !rt.enabled {
+		return nil
+	}
+	rt.dispatchedValid = false
+	if err := rt.dispatch(rt.active); err != nil {
+		rt.dnsIntercept = previous
+		rt.dispatchedValid = false
+		return errors.Join(err, rt.dispatch(rt.active))
 	}
 	return nil
 }
@@ -704,6 +728,18 @@ func (rt *Router) dispatchTo(ipt *iptables.IPTables, chains []string) ([]string,
 	} else {
 		mangleRules = jumps
 	}
+	// Tail-call the normal dispatcher for excluded sources. A plain RETURN here
+	// would also suppress their ordinary group routing; ACCEPT would skip foreign
+	// mangle rules later in PREROUTING. Neither is appropriate for a DNS exclusion.
+	dnsRouteChain := rt.nh.ChainPrefix + "DNSRT"
+	if rt.dnsIntercept.active() {
+		if err := ipt.SetChain("mangle", dnsRouteChain, mangleRules); err != nil {
+			return nil, err
+		}
+		mangleRules = rt.dnsIntercept.sources(ipt.Proto(), "-g", dnsRouteChain)
+		mangleRules = append(mangleRules, rt.dnsIntercept.candidates("RETURN")...)
+		mangleRules = append(mangleRules, []string{"-j", dnsRouteChain})
+	}
 
 	otherRules := jumps
 	if rt.policy.Mode == PolicyTrafficNone {
@@ -720,6 +756,13 @@ func (rt *Router) dispatchTo(ipt *iptables.IPTables, chains []string) ([]string,
 		}
 		if err := ipt.SetChain(hook.table, rt.chainName, rules); err != nil {
 			return nil, fmt.Errorf("failed to set chain: %w", err)
+		}
+	}
+	// Unlink the child before scheduling its deletion: a concurrent netfilter.d
+	// commit must never see a deleted chain still referenced by ROUTING.
+	if !rt.dnsIntercept.active() {
+		if err := ipt.RegisterChainDelete("mangle", dnsRouteChain); err != nil {
+			return nil, err
 		}
 	}
 	if err := ipt.Commit(); err != nil {
@@ -755,6 +798,7 @@ func (rt *Router) unhook(ipt *iptables.IPTables) error {
 			errs = append(errs, fmt.Errorf("failed to delete chain: %w", err))
 		}
 	}
+	errs = append(errs, ipt.RegisterChainDelete("mangle", rt.nh.ChainPrefix+"DNSRT"))
 	if err := ipt.Commit(); err != nil {
 		errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
 	}

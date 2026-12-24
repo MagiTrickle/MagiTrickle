@@ -15,7 +15,11 @@ type connPool struct {
 	maxIdle uint
 	mu      sync.Mutex
 	closed  bool
+	// Optional dialer for deterministic lifetime tests; nil uses net.Dialer.
+	dialContext func(context.Context, string, string) (net.Conn, error)
 }
+
+var errPoolClosed = errors.New("pool is closed")
 
 func newConnPool(network, addr string, maxIdle uint) *connPool {
 	return &connPool{
@@ -27,39 +31,59 @@ func newConnPool(network, addr string, maxIdle uint) *connPool {
 }
 
 func (p *connPool) Get(ctx context.Context) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return nil, errors.New("pool is closed")
-	}
-	p.mu.Unlock()
-
-	// Check context before trying to get/create connection
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, errPoolClosed
 	}
 
+	// The closed check and channel access are one operation. Close must not
+	// turn this receive into a successful nil connection.
 	select {
 	case conn := <-p.pool:
+		p.mu.Unlock()
 		return conn, nil
 	default:
-		var d net.Dialer
-		return d.DialContext(ctx, p.network, p.addr)
+		p.mu.Unlock()
 	}
+	// Network I/O never holds the pool lock. Recheck afterwards because a DNS
+	// runtime switch can close the pool while the upstream dial is in flight.
+	dial := p.dialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	conn, err := dial(ctx, p.network, p.addr)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		_ = conn.Close()
+		return nil, errPoolClosed
+	}
+	return conn, nil
 }
 
 func (p *connPool) Put(conn net.Conn) {
+	if conn == nil {
+		return
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		_ = conn.Close()
 		return
 	}
-	p.mu.Unlock()
-
 	select {
 	case p.pool <- conn:
+		p.mu.Unlock()
 	default:
+		p.mu.Unlock()
 		_ = conn.Close()
 	}
 }
@@ -71,9 +95,9 @@ func (p *connPool) Close() {
 		return
 	}
 	p.closed = true
+	close(p.pool)
 	p.mu.Unlock()
 
-	close(p.pool)
 	for conn := range p.pool {
 		_ = conn.Close()
 	}

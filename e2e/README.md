@@ -44,6 +44,22 @@ NFQUEUE interception has its own tests:
   queue takes every interface but `lo`); answers to queries redirected to another port; AAAA dropping and untouched
   PTR; DNS surviving `kill -9`.
 
+`proxy_intercept_test.go` covers opt-in `dnsProxy.interceptAll` on the installed package:
+
+- IPv4/IPv6 UDP and TCP requests from a client namespace to an external resolver;
+- default-off behavior, exact input-interface scope and real IPSet learning;
+- netfilter.d rebuilds, persistence/restart and disabling the setting;
+- source exclusions preserving ordinary group routing;
+- a local forwarding DNS server as upstream, proving automatic exemption prevents a loop;
+- live auto/NFQUEUE/proxy transitions and dormant settings with explicit NFQUEUE or disabled remapping;
+- optimistic revision conflict through the HTTP API.
+
+Run only these cases with `E2E_REUSE=1 go test -count=1 -run TestProxyInterceptAll -v .`.
+They require the same real VM capabilities as the rest of the suite. An environment without QEMU/KVM or the
+prepared OpenWrt image can compile them, but cannot claim to have run the packet tests. The dedicated
+`DNS proxy on OpenWrt` pull-request job prepares that VM and runs them; unavailable NFQUEUE skips only its
+explicit-mode case. The tests use namespaces and the installed backend, not a mock firewall.
+
 ## Subscriptions fetched through an interface
 
 `fetch_interface_test.go` needs a list reachable only through one interface: the list server runs in a network
@@ -70,5 +86,5 @@ unit tests (`go test -tags "testing entware_kn" ./...`) and Playwright tests (`t
 
 ## CI
 
-The suite is not run in CI: it needs QEMU with KVM. Run it locally before merging changes to the netfilter, DNS proxy,
-API or packaging code.
+The DNS proxy interception cases run in the `DNS proxy on OpenWrt` pull-request job using QEMU with KVM.
+The rest of the suite remains a local check before merging changes to netfilter, DNS proxy, API or packaging code.

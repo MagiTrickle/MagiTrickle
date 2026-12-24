@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"magitrickle/api"
+	"magitrickle/models"
 	"magitrickle/routing"
 	"magitrickle/utils/dnsMITMProxy"
 	"magitrickle/utils/iptables"
@@ -48,14 +49,6 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 
 	a.setupLogging()
-
-	// Прокси создаётся в startDNSInterception, только если перехватывает им.
-	a.dnsMITM = nil
-	defer func() {
-		if a.dnsMITM != nil {
-			_ = a.dnsMITM.Close()
-		}
-	}()
 
 	a.recordsCache = recordsCache.New()
 	a.recordsCache.StartCleanup(ctx, 30*time.Second)
@@ -184,6 +177,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	defer stopDNS()
 
 	router := a.nfHelper.Router("ROUTING")
+	a.dnsControl.mu.Lock()
+	_ = router.SetDNSInterception(a.dnsControl.run.intercept)
+	a.dnsControl.mu.Unlock()
 	_ = router.SetPolicy(a.currentPolicyScope())
 	if err := router.Enable(); err != nil {
 		return fmt.Errorf("failed to enable router: %w", err)
@@ -254,6 +250,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 		cancel()
 		watchers.Wait()
 	}()
+	a.dnsControl.mu.Lock()
+	a.dnsControl.ready = true
+	a.dnsControl.mu.Unlock()
 	log.Info().Msg("service started")
 
 	select {
@@ -343,8 +342,7 @@ func (a *App) setupLogging() {
 	}
 }
 
-func (a *App) newDNSProxy() *dnsMITMProxy.DNSMITMProxy {
-	cfg := a.cfg().DNSProxy
+func (a *App) newDNSProxyFor(cfg models.AppConfigDNSProxy) *dnsMITMProxy.DNSMITMProxy {
 	proxy := dnsMITMProxy.NewDNSMITMProxy(
 		net.JoinHostPort(cfg.Upstream.Address, strconv.Itoa(int(cfg.Upstream.Port))),
 		cfg.MaxIdleConns,

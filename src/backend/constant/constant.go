@@ -8,16 +8,17 @@ import (
 
 var DefaultAppConfig = models.AppConfig{
 	DNSProxy: models.AppConfigDNSProxy{
-		Mode:            models.DNSModeAuto,
-		NFQueue:         models.AppConfigDNSProxyNFQueue{QueueNum: 3553},
-		Host:            models.AppConfigDNSProxyServer{Address: "[::]", Port: 3553},
-		Upstream:        models.AppConfigDNSProxyServer{Address: "127.0.0.1", Port: 53},
-		DisableRemap53:  false,
-		DisableFakePTR:  false,
-		DisableDropAAAA: false,
-		MaxIdleConns:    10,
-		MaxConcurrent:   100,
-		Timeout:         5000 * time.Millisecond,
+		InterceptExclude: []string{},
+		Mode:             models.DNSModeAuto,
+		NFQueue:          models.AppConfigDNSProxyNFQueue{QueueNum: 3553},
+		Host:             models.AppConfigDNSProxyServer{Address: "[::]", Port: 3553},
+		Upstream:         models.AppConfigDNSProxyServer{Address: "127.0.0.1", Port: 53},
+		DisableRemap53:   false,
+		DisableFakePTR:   false,
+		DisableDropAAAA:  false,
+		MaxIdleConns:     10,
+		MaxConcurrent:    100,
+		Timeout:          5000 * time.Millisecond,
 		FakeIP: models.AppConfigFakeIP{
 			Enabled:      false,
 			Mode:         models.FakeIPModeRouted,

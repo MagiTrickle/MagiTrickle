@@ -289,23 +289,25 @@ func waitSettled(timeout time.Duration) error {
 type DaemonConfig struct {
 	// Mode is dnsProxy.mode. It defaults to "proxy": the suite feeds answers through the proxy's upstream (the
 	// scripted helper DNS), which mode nfqueue does not use. The NFQUEUE path has its own tests (nfqueue_test.go).
-	Mode           string
-	DisableRemap53 bool
-	DisableIPv4    bool
-	DisableIPv6    bool
-	DisableAAAA    bool // disableDropAAAA: keep AAAA records in responses
-	DisableFakePTR bool
-	AdditionalTTL  string // e.g. "1h"
-	Links          []string
-	ShowAll        bool
-	Upstream       string // host:port, defaults to the scripted helper DNS
-	Auth           bool
-	Groups         string // raw YAML list items (already indented under "groups:")
-	Subscriptions  string
-	LogLevel       string
-	FakeIP         string // flow YAML of app.dnsProxy.fakeIP, e.g. "{enabled: true}"; empty leaves the key out
-	KeeneticPolicy string // flow YAML of app.keeneticPolicy, e.g. "{enabled: true, policyId: Policy0, mode: include}"
-	JournalSize    *int   // app.dnsJournal.size; nil leaves the key out (the default applies)
+	Mode             string
+	InterceptAll     bool
+	InterceptExclude []string
+	DisableRemap53   bool
+	DisableIPv4      bool
+	DisableIPv6      bool
+	DisableAAAA      bool // disableDropAAAA: keep AAAA records in responses
+	DisableFakePTR   bool
+	AdditionalTTL    string // e.g. "1h"
+	Links            []string
+	ShowAll          bool
+	Upstream         string // host:port, defaults to the scripted helper DNS
+	Auth             bool
+	Groups           string // raw YAML list items (already indented under "groups:")
+	Subscriptions    string
+	LogLevel         string
+	FakeIP           string // flow YAML of app.dnsProxy.fakeIP, e.g. "{enabled: true}"; empty leaves the key out
+	KeeneticPolicy   string // flow YAML of app.keeneticPolicy, e.g. "{enabled: true, policyId: Policy0, mode: include}"
+	JournalSize      *int   // app.dnsJournal.size; nil leaves the key out (the default applies)
 }
 
 func (c DaemonConfig) YAML() string {
@@ -365,6 +367,8 @@ app:
     skin: default
   dnsProxy:
     mode: %s
+    interceptAll: %t
+    interceptExclude: [%s]
     host:
       address: "[::]"
       port: 3553
@@ -391,7 +395,7 @@ app:
   logLevel: %s
 groups: %s
 subscriptions: %s
-`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+journal+keeneticPolicy, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
+`, c.Mode, c.InterceptAll, strings.Join(c.InterceptExclude, ", "), host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+journal+keeneticPolicy, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
 		links.String(), c.ShowAll, c.LogLevel, groups, subs)
 }
 

@@ -227,6 +227,8 @@ func (p *DNSMITMProxy) processReqLimited(ctx context.Context, clientAddr net.Add
 
 func (p *DNSMITMProxy) handleTCPConnection(ctx context.Context, clientConn net.Conn) {
 	defer func() { _ = clientConn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = clientConn.Close() })
+	defer stop()
 
 	// RFC 7766: a client may send several queries over one connection; keep serving until it hangs up,
 	// goes idle for longer than the timeout, or something fails.
@@ -315,6 +317,11 @@ func (p *DNSMITMProxy) serveTCPRequest(ctx context.Context, clientConn net.Conn)
 }
 
 func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
+	return p.ListenTCPReady(ctx, addr, nil)
+}
+
+// ListenTCPReady announces a bound listener before serving.
+func (p *DNSMITMProxy) ListenTCPReady(ctx context.Context, addr *net.TCPAddr, ready func()) error {
 	listener, err := net.ListenTCP("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("failed to listen tcp port: %v", err)
@@ -324,6 +331,9 @@ func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 	// Close listener when context is cancelled
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer stop()
+	if ready != nil {
+		ready()
+	}
 
 	for {
 		conn, err := listener.Accept()
@@ -382,6 +392,16 @@ func (p *DNSMITMProxy) handleUDPConnection(ctx context.Context, write udpWriter,
 }
 
 func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
+	return p.ListenUDPReady(ctx, addr, false, nil)
+}
+
+// ListenUDPReady announces readiness only after all required sockets are bound.
+func (p *DNSMITMProxy) ListenUDPReady(ctx context.Context, addr *net.UDPAddr, requireIPv6 bool, ready func()) error {
+	announce := func() {
+		if ready != nil {
+			ready()
+		}
+	}
 	var ip net.IP
 	var port int
 	if addr != nil {
@@ -395,6 +415,7 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 		if err != nil {
 			return err
 		}
+		announce()
 		p.serveUDP(ctx, conn, read, write)
 		return nil
 	}
@@ -405,6 +426,7 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 		if err != nil {
 			return err
 		}
+		announce()
 		p.serveUDP(ctx, conn, read, write)
 		return nil
 	}
@@ -422,8 +444,9 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 
 	conn6, read6, write6, err := listenUDP6(&net.UDPAddr{IP: net.IPv6zero, Port: port})
 	if err != nil {
-		if isIPv6Unsupported(err) {
+		if isIPv6Unsupported(err) && !requireIPv6 {
 			log.Warn().Err(err).Msg("IPv6 UDP listener unavailable, serving DNS over IPv4 only")
+			announce()
 			p.serveUDP(ctx, conn4, read4, write4)
 			return nil
 		}
@@ -431,6 +454,7 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 		return err
 	}
 
+	announce()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {

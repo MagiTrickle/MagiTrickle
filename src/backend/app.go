@@ -16,7 +16,6 @@ import (
 	"magitrickle/rulesets"
 	"magitrickle/updater"
 	"magitrickle/utils/dnsJournal"
-	"magitrickle/utils/dnsMITMProxy"
 	"magitrickle/utils/fakeIP"
 	"magitrickle/utils/intID"
 	"magitrickle/utils/netfilterTools"
@@ -67,7 +66,7 @@ type App struct {
 	// routing существует, пока приложение запущено.
 	routing atomic.Pointer[routing.Table]
 
-	dnsMITM        *dnsMITMProxy.DNSMITMProxy
+	dnsControl     dnsInterceptionControl
 	nfHelper       *netfilterTools.Helper
 	router         *netfilterTools.Router
 	recordsCache   *recordsCache.Records

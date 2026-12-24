@@ -18,6 +18,8 @@ app:
     upstream:
       address: 127.0.0.1
       port: 53
+    interceptAll: false
+    interceptExclude: []
     disableRemap53: false
     disableFakePTR: false
     disableDropAAAA: false

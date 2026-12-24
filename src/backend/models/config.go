@@ -58,17 +58,19 @@ const (
 )
 
 type AppConfigDNSProxy struct {
-	Mode            string                   `yaml:"mode"`
-	NFQueue         AppConfigDNSProxyNFQueue `yaml:"nfqueue"`
-	Host            AppConfigDNSProxyServer  `yaml:"host"`
-	Upstream        AppConfigDNSProxyServer  `yaml:"upstream"`
-	DisableRemap53  bool                     `yaml:"disableRemap53"`
-	DisableFakePTR  bool                     `yaml:"disableFakePTR"`
-	DisableDropAAAA bool                     `yaml:"disableDropAAAA"`
-	MaxIdleConns    uint                     `yaml:"maxIdleConns"`
-	MaxConcurrent   uint                     `yaml:"maxConcurrent"`
-	Timeout         time.Duration            `yaml:"timeout"`
-	FakeIP          AppConfigFakeIP          `yaml:"fakeIP"`
+	Mode             string                   `yaml:"mode"`
+	NFQueue          AppConfigDNSProxyNFQueue `yaml:"nfqueue"`
+	Host             AppConfigDNSProxyServer  `yaml:"host"`
+	Upstream         AppConfigDNSProxyServer  `yaml:"upstream"`
+	InterceptAll     bool                     `yaml:"interceptAll"`
+	InterceptExclude []string                 `yaml:"interceptExclude"`
+	DisableRemap53   bool                     `yaml:"disableRemap53"`
+	DisableFakePTR   bool                     `yaml:"disableFakePTR"`
+	DisableDropAAAA  bool                     `yaml:"disableDropAAAA"`
+	MaxIdleConns     uint                     `yaml:"maxIdleConns"`
+	MaxConcurrent    uint                     `yaml:"maxConcurrent"`
+	Timeout          time.Duration            `yaml:"timeout"`
+	FakeIP           AppConfigFakeIP          `yaml:"fakeIP"`
 }
 
 // Каким доменам подменять адреса (AppConfigFakeIP.Mode).

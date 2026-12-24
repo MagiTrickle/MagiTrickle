@@ -65,6 +65,8 @@ func NewRouter(a app.Main) chi.Router {
 	r.Get("/dns/journal", h.DNSJournal)
 	h.registerKeeneticRoutes(r)
 	r.Route("/system", func(r chi.Router) {
+		r.Get("/dns/proxy", h.GetDNSProxySettings)
+		r.Put("/dns/proxy", h.PutDNSProxySettings)
 		r.Get("/interfaces", h.ListInterfaces)
 		r.Get("/update", h.GetUpdateInfo)
 		r.Get("/update/status", h.GetUpdateStatus)

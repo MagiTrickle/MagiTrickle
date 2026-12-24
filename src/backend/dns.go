@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
+	"magitrickle/models"
 	"magitrickle/routing"
+	"magitrickle/utils/dnsMITMProxy"
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog/log"
@@ -28,28 +31,57 @@ func normalizeDomain(name string) string {
 	return strings.ToLower(strings.TrimSuffix(name, "."))
 }
 
-func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
-	go func() {
-		addr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", a.cfg().DNSProxy.Host.Address, a.cfg().DNSProxy.Host.Port))
-		if err != nil {
-			errChan <- fmt.Errorf("failed to resolve udp address: %v", err)
-			return
+func startDNSListeners(parent context.Context, errChan chan error, proxy *dnsMITMProxy.DNSMITMProxy, host models.AppConfigDNSProxyServer, requireIPv6 bool) (func(), error) {
+	addr := net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(host.Address, "["), "]"), fmt.Sprint(host.Port))
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve udp address: %w", err)
+	}
+	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve tcp address: %w", err)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	ready := make(chan error, 2)
+	var listeners sync.WaitGroup
+	serve := func(network string, listen func(func()) error) {
+		listeners.Add(1)
+		go func() {
+			defer listeners.Done()
+			started := false
+			err := listen(func() { started = true; ready <- nil })
+			if !started {
+				if err == nil {
+					err = fmt.Errorf("DNS %s listener stopped before binding", network)
+				}
+				ready <- err
+				return
+			}
+			if err != nil && ctx.Err() == nil {
+				select {
+				case errChan <- fmt.Errorf("failed to serve DNS %s proxy: %w", network, err):
+				case <-ctx.Done():
+				}
+			}
+		}()
+	}
+	serve("UDP", func(announce func()) error { return proxy.ListenUDPReady(ctx, udpAddr, requireIPv6, announce) })
+	serve("TCP", func(announce func()) error { return proxy.ListenTCPReady(ctx, tcpAddr, announce) })
+	var once sync.Once
+	stop := func() { once.Do(func() { cancel(); listeners.Wait(); _ = proxy.Close() }) }
+	for range 2 {
+		select {
+		case err := <-ready:
+			if err != nil {
+				stop()
+				return nil, err
+			}
+		case <-ctx.Done():
+			stop()
+			return nil, ctx.Err()
 		}
-		if err = a.dnsMITM.ListenUDP(ctx, addr); err != nil {
-			errChan <- fmt.Errorf("failed to serve DNS UDP proxy: %v", err)
-		}
-	}()
-
-	go func() {
-		addr, err := net.ResolveTCPAddr("tcp", fmt.Sprintf("%s:%d", a.cfg().DNSProxy.Host.Address, a.cfg().DNSProxy.Host.Port))
-		if err != nil {
-			errChan <- fmt.Errorf("failed to resolve tcp address: %v", err)
-			return
-		}
-		if err = a.dnsMITM.ListenTCP(ctx, addr); err != nil {
-			errChan <- fmt.Errorf("failed to serve DNS TCP proxy: %v", err)
-		}
-	}()
+	}
+	return stop, nil
 }
 
 // dnsRequestHook обрабатывает DNS-запросы, пришедшие в прокси.

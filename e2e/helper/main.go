@@ -93,6 +93,22 @@ func answer(zone []Record, name string, qtype uint16, m *dns.Msg) {
 }
 
 func main() {
+	if len(os.Args) == 6 && os.Args[1] == "dnsquery" {
+		if err := dnsQuery(os.Args[2], os.Args[3], os.Args[4], os.Args[5]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 4 && os.Args[1] == "dnsforward" {
+		errc := make(chan error, 2)
+		for _, network := range []string{"udp", "tcp"} {
+			srv := &dns.Server{Addr: os.Args[2], Net: network, Handler: forwardingDNS(os.Args[3])}
+			go func() { errc <- srv.ListenAndServe() }()
+		}
+		fmt.Fprintln(os.Stderr, <-errc)
+		os.Exit(1)
+	}
 	if len(os.Args) == 3 && os.Args[1] == "echo" {
 		fmt.Fprintln(os.Stderr, "helper echo:", echo(os.Args[2]))
 		os.Exit(1)
