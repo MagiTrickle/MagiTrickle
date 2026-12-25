@@ -13,11 +13,16 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // ErrTooManySubscribers — достигнут предел одновременных подписчиков.
 var ErrTooManySubscribers = errors.New("too many dns journal subscribers")
+
+// defaultIdleGrace — сколько журнал продолжает писать после ухода последнего
+// подписчика, чтобы переключение вкладки не теряло запросы.
+const defaultIdleGrace = 60 * time.Second
 
 // Answer — запись из ответа, который получил клиент.
 type Answer struct {
@@ -61,26 +66,34 @@ type Entry struct {
 type Journal struct {
 	epoch          string
 	maxSubscribers int
+	idleGrace      time.Duration
+	size           atomic.Int32
+	recording      atomic.Bool
 
-	mu      sync.Mutex
-	entries []Entry // кольцо: start — самая старая запись
-	start   int
-	count   int
-	nextID  uint64
-	subs    map[chan struct{}]struct{}
+	mu        sync.Mutex
+	entries   []Entry // кольцо: start — самая старая запись
+	start     int
+	count     int
+	nextID    uint64
+	subs      map[chan struct{}]struct{}
+	idleTimer *time.Timer
+	idleGen   uint64
 }
 
 // New создаёт журнал на size записей; size 0 — журнал выключен.
 func New(size, maxSubscribers int) *Journal {
 	var epoch [4]byte
 	_, _ = rand.Read(epoch[:])
-	return &Journal{
+	j := &Journal{
 		epoch:          hex.EncodeToString(epoch[:]),
 		maxSubscribers: maxSubscribers,
+		idleGrace:      defaultIdleGrace,
 		entries:        make([]Entry, size),
 		nextID:         1,
 		subs:           make(map[chan struct{}]struct{}),
 	}
+	j.size.Store(int32(size))
+	return j
 }
 
 // Epoch отличает этот журнал от журнала прежнего запуска: ID записей
@@ -97,14 +110,18 @@ func (j *Journal) Size() int {
 	if j == nil {
 		return 0
 	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return len(j.entries)
+	return int(j.size.Load())
 }
 
-// Enabled сообщает, стоит ли собирать записи для Add.
+// Enabled сообщает, включён ли журнал в настройках.
 func (j *Journal) Enabled() bool {
 	return j.Size() > 0
+}
+
+// Recording сообщает, стоит ли собирать записи: журнал включён и активен
+// (есть подписчик или идёт grace-окно после его отключения).
+func (j *Journal) Recording() bool {
+	return j != nil && j.size.Load() > 0 && j.recording.Load()
 }
 
 // Resize меняет размер журнала, сохраняя самые новые записи.
@@ -124,6 +141,7 @@ func (j *Journal) Resize(size int) {
 	j.entries = make([]Entry, size)
 	copy(j.entries, kept)
 	j.start, j.count = 0, len(kept)
+	j.size.Store(int32(size))
 }
 
 // Add присваивает записи ID, кладёт её в журнал и будит подписчиков.
@@ -136,7 +154,23 @@ func (j *Journal) Add(entry Entry) {
 	if len(j.entries) == 0 {
 		return
 	}
+	j.addLocked(entry)
+}
 
+// AddIfRecording кладёт запись в журнал, только если он сейчас записывает.
+func (j *Journal) AddIfRecording(entry Entry) {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if len(j.entries) == 0 || !j.recording.Load() {
+		return
+	}
+	j.addLocked(entry)
+}
+
+func (j *Journal) addLocked(entry Entry) {
 	entry.ID = j.nextID
 	j.nextID++
 	if j.count < len(j.entries) {
@@ -203,9 +237,45 @@ func (j *Journal) Subscribe() (<-chan struct{}, func(), error) {
 	}
 	notify := make(chan struct{}, 1)
 	j.subs[notify] = struct{}{}
+	j.idleGen++
+	if j.idleTimer != nil {
+		j.idleTimer.Stop()
+		j.idleTimer = nil
+	}
+	j.recording.Store(true)
+	var once sync.Once
 	return notify, func() {
-		j.mu.Lock()
-		defer j.mu.Unlock()
-		delete(j.subs, notify)
+		once.Do(func() {
+			j.mu.Lock()
+			defer j.mu.Unlock()
+			delete(j.subs, notify)
+			if len(j.subs) == 0 {
+				if j.idleGrace <= 0 {
+					j.stopRecordingLocked()
+					return
+				}
+				j.idleGen++
+				gen := j.idleGen
+				j.idleTimer = time.AfterFunc(j.idleGrace, func() {
+					j.onIdleTimeout(gen)
+				})
+			}
+		})
 	}, nil
+}
+
+func (j *Journal) onIdleTimeout(gen uint64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if gen != j.idleGen || len(j.subs) > 0 {
+		return
+	}
+	j.idleTimer = nil
+	j.stopRecordingLocked()
+}
+
+func (j *Journal) stopRecordingLocked() {
+	clear(j.entries)
+	j.start, j.count = 0, 0
+	j.recording.Store(false)
 }

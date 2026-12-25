@@ -317,13 +317,8 @@ func (t *Table) AddAddresses(names []string, addresses []Address) []Match {
 	var matches []Match
 	for _, e := range t.entries {
 		if e.previous != nil {
-			for _, address := range matching(e.previous.ruleSet, names, addresses) {
-				if isPermanentHost(e.previous.ruleSet, address.IP) {
-					continue
-				}
-				if err := addAddress(e.previous.route, address); err != nil {
-					log.Error().Err(err).Str("address", address.IP.String()).Str("ruleSetId", e.ruleSet.Key()).Msg("failed to add address to the outgoing route")
-				}
+			if prevRouted := matching(e.previous.ruleSet, names, addresses); len(prevRouted) > 0 {
+				addAddressesToRoute(e.previous.route, e.previous.ruleSet, names[0], e.ruleSet.Key(), e.ruleSet.Name, prevRouted, nil, "failed to add address to the outgoing route")
 			}
 		}
 
@@ -350,33 +345,107 @@ func (t *Table) AddAddresses(names []string, addresses []Address) []Match {
 				Msg("matched rule set")
 		}
 
-		for _, address := range routed {
-			if isPermanentHost(e.ruleSet, address.IP) {
-				// Хост уже в маршруте бессрочно по subnet-правилу; временная
-				// запись из DNS заменила бы его и со временем истекла.
-				continue
-			}
-			t.journal(e.route, address)
-			if err := addAddress(e.route, address); err != nil {
-				log.Error().
-					Err(err).
-					Str("name", names[0]).
-					Str("address", address.IP.String()).
-					Str("ruleSetId", e.ruleSet.Key()).
-					Str("ruleSetName", e.ruleSet.Name).
-					Msg("failed to add address to routing")
-				continue
-			}
-			if ev := log.Debug(); ev.Enabled() {
-				ev.Str("name", names[0]).
-					Str("address", address.IP.String()).
-					Str("ruleSetId", e.ruleSet.Key()).
-					Str("ruleSetName", e.ruleSet.Name).
-					Msg("added to routing")
-			}
-		}
+		addAddressesToRoute(e.route, e.ruleSet, names[0], e.ruleSet.Key(), e.ruleSet.Name, routed, t.journal, "failed to add address to routing")
 	}
 	return matches
+}
+
+type entryBatchRoute interface {
+	AddIPv4Batch(entries []netfilterTools.IPv4Entry) error
+	AddIPv6Batch(entries []netfilterTools.IPv6Entry) error
+}
+
+func addAddressesToRoute(route Route, rs rulesets.RuleSet, name, key, rsName string, routed []Address, journal func(Route, Address), errMsg string) {
+	if len(routed) > 1 {
+		if batch, ok := route.(entryBatchRoute); ok {
+			var v4Arr [8]netfilterTools.IPv4Entry
+			var v6Arr [8]netfilterTools.IPv6Entry
+			v4 := v4Arr[:0]
+			v6 := v6Arr[:0]
+			for _, address := range routed {
+				if isPermanentHost(rs, address.IP) {
+					continue
+				}
+				switch len(address.IP) {
+				case net.IPv4len:
+					if journal != nil {
+						journal(route, address)
+					}
+					v4 = append(v4, netfilterTools.IPv4Entry{Subnet: netfilterTools.IPv4Subnet{Address: [4]byte(address.IP)}, Timeout: address.TTL})
+				case net.IPv6len:
+					if journal != nil {
+						journal(route, address)
+					}
+					v6 = append(v6, netfilterTools.IPv6Entry{Subnet: netfilterTools.IPv6Subnet{Address: [16]byte(address.IP)}, Timeout: address.TTL})
+				default:
+					log.Error().
+						Err(fmt.Errorf("unexpected address length %d", len(address.IP))).
+						Str("name", name).
+						Str("address", address.IP.String()).
+						Str("ruleSetId", key).
+						Str("ruleSetName", rsName).
+						Msg(errMsg)
+				}
+			}
+			if len(v4) > 0 {
+				if err := batch.AddIPv4Batch(v4); err != nil {
+					log.Error().Err(err).Str("name", name).Str("ruleSetId", key).Str("ruleSetName", rsName).Msg(errMsg)
+				} else if log.Debug().Enabled() {
+					for _, e := range v4 {
+						log.Debug().
+							Str("name", name).
+							Str("address", e.Subnet.String()).
+							Str("ruleSetId", key).
+							Str("ruleSetName", rsName).
+							Msg("added to routing")
+					}
+				}
+			}
+			if len(v6) > 0 {
+				if err := batch.AddIPv6Batch(v6); err != nil {
+					log.Error().Err(err).Str("name", name).Str("ruleSetId", key).Str("ruleSetName", rsName).Msg(errMsg)
+				} else if log.Debug().Enabled() {
+					for _, e := range v6 {
+						log.Debug().
+							Str("name", name).
+							Str("address", net.IP(e.Subnet.Address[:]).String()).
+							Str("ruleSetId", key).
+							Str("ruleSetName", rsName).
+							Msg("added to routing")
+					}
+				}
+			}
+			return
+		}
+	}
+
+	for _, address := range routed {
+		if isPermanentHost(rs, address.IP) {
+			// Хост уже в маршруте бессрочно по subnet-правилу; временная
+			// запись из DNS заменила бы его и со временем истекла.
+			continue
+		}
+		if journal != nil {
+			journal(route, address)
+		}
+		if err := addAddress(route, address); err != nil {
+			log.Error().
+				Err(err).
+				Str("name", name).
+				Str("address", address.IP.String()).
+				Str("ruleSetId", key).
+				Str("ruleSetName", rsName).
+				Msg(errMsg)
+			continue
+		}
+		if ev := log.Debug(); ev.Enabled() {
+			ev.Str("name", name).
+				Str("address", address.IP.String()).
+				Str("ruleSetId", key).
+				Str("ruleSetName", rsName).
+				Msg("added to routing")
+		}
+	}
 }
 
 // matching возвращает адреса, подпадающие под набор: все, если совпало имя, иначе те, чей настоящий адрес входит в

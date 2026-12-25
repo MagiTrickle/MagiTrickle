@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	"magitrickle/utils/iptables"
@@ -87,38 +88,222 @@ func TestIPSetRespectsEnabledFamilies(t *testing.T) {
 	}
 }
 
-func TestBuildIpsetBatchAddRequest(t *testing.T) {
+func TestEncodeIpsetAddAndZeroAllocs(t *testing.T) {
 	entries := []ipsetBatchEntry{
 		{ip: []byte{10, 0, 0, 0}, cidr: 8, timeout: 0},
 		{ip: []byte{1, 1, 1, 1}, cidr: 0, timeout: 3600},
 	}
-	req := buildIpsetBatchAddRequest("mt_test-0_4", nl.IPSET_ATTR_IPADDR_IPV4, entries, nil)
-	raw := req.Serialize()
+	raw := encodeIpsetBatchAdd(nil, 7, "mt_test-0_4", nl.IPSET_ATTR_IPADDR_IPV4, entries)
 
 	wantType := uint16(nl.IPSET_CMD_ADD | (unix.NFNL_SUBSYS_IPSET << 8))
-	if req.Type != wantType {
-		t.Fatalf("msg type = %#x, want %#x", req.Type, wantType)
+	if gotLen := binary.NativeEndian.Uint32(raw[0:4]); int(gotLen) != len(raw) {
+		t.Fatalf("nlmsg_len = %d, want %d", gotLen, len(raw))
 	}
-	if req.Flags&unix.NLM_F_EXCL != 0 {
-		t.Fatalf("unexpected NLM_F_EXCL in replace batch flags: %#x", req.Flags)
+	if gotType := binary.NativeEndian.Uint16(raw[4:6]); gotType != wantType {
+		t.Fatalf("msg type = %#x, want %#x", gotType, wantType)
 	}
-	if req.Flags&unix.NLM_F_ACK == 0 {
-		t.Fatalf("missing NLM_F_ACK in flags: %#x", req.Flags)
+	flags := binary.NativeEndian.Uint16(raw[6:8])
+	if flags&unix.NLM_F_EXCL != 0 {
+		t.Fatalf("unexpected NLM_F_EXCL in replace batch flags: %#x", flags)
+	}
+	if flags&unix.NLM_F_ACK == 0 {
+		t.Fatalf("missing NLM_F_ACK in flags: %#x", flags)
 	}
 	if !bytes.Contains(raw, []byte("mt_test-0_4\x00")) {
 		t.Fatal("serialized request missing set name")
 	}
-	// Verify IPSET_ATTR_ADT nested attribute is present in serialized payload.
 	adtHdr := make([]byte, 2)
-	nl.NativeEndian().PutUint16(adtHdr, uint16(nl.IPSET_ATTR_ADT|nl.NLA_F_NESTED))
+	binary.NativeEndian.PutUint16(adtHdr, uint16(nl.IPSET_ATTR_ADT|nl.NLA_F_NESTED))
 	if !bytes.Contains(raw[unix.SizeofNlMsghdr:], adtHdr) {
 		t.Fatal("serialized request missing IPSET_ATTR_ADT attribute")
 	}
-	// Verify 3600s timeout (network byte order) is present.
 	timeoutBytes := make([]byte, 4)
 	binary.BigEndian.PutUint32(timeoutBytes, 3600)
 	if !bytes.Contains(raw[unix.SizeofNlMsghdr:], timeoutBytes) {
 		t.Fatal("serialized request missing entry timeout")
+	}
+
+	single := encodeIpsetSingleAdd(nil, 8, "mt_test-0_4", nl.IPSET_ATTR_IPADDR_IPV4, []byte{1, 1, 1, 1}, 0, 3600)
+	if gotLen := binary.NativeEndian.Uint32(single[0:4]); int(gotLen) != len(single) {
+		t.Fatalf("single nlmsg_len = %d, want %d", gotLen, len(single))
+	}
+	if !bytes.Contains(single[unix.SizeofNlMsghdr:], timeoutBytes) {
+		t.Fatal("single add missing timeout")
+	}
+
+	buf := make([]byte, 0, 512)
+	ip4 := []byte{1, 1, 1, 1}
+	if allocs := testing.AllocsPerRun(100, func() {
+		buf = encodeIpsetSingleAdd(buf[:0], 1, "mt_test-0_4", nl.IPSET_ATTR_IPADDR_IPV4, ip4, 0, 3600)
+	}); allocs != 0 {
+		t.Fatalf("encodeIpsetSingleAdd allocs = %v, want 0", allocs)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		buf = encodeIpsetBatchAdd(buf[:0], 2, "mt_test-0_4", nl.IPSET_ATTR_IPADDR_IPV4, entries)
+	}); allocs != 0 {
+		t.Fatalf("encodeIpsetBatchAdd allocs = %v, want 0", allocs)
+	}
+}
+
+func TestParseNetlinkAck(t *testing.T) {
+	makeErrMsg := func(seq, pid uint32, errno int32) []byte {
+		b := make([]byte, 20)
+		binary.NativeEndian.PutUint32(b[0:4], 20)
+		binary.NativeEndian.PutUint16(b[4:6], unix.NLMSG_ERROR)
+		binary.NativeEndian.PutUint32(b[8:12], seq)
+		binary.NativeEndian.PutUint32(b[12:16], pid)
+		binary.NativeEndian.PutUint32(b[16:20], uint32(errno))
+		return b
+	}
+
+	// Stale seq followed by matching OK ACK.
+	combined := append(makeErrMsg(1, 42, -int32(unix.EEXIST)), makeErrMsg(2, 42, 0)...)
+	if done, err := parseNetlinkAck(combined, 2, 42); !done || err != nil {
+		t.Fatalf("matching ACK after stale msg = (%v, %v), want (true, nil)", done, err)
+	}
+	if done, err := parseNetlinkAck(makeErrMsg(1, 42, 0), 2, 42); done || err != nil {
+		t.Fatalf("wrong seq = (%v, %v), want (false, nil)", done, err)
+	}
+	if done, err := parseNetlinkAck(makeErrMsg(3, 42, -int32(unix.ENOENT)), 3, 42); !done || !errors.Is(err, syscall.ENOENT) {
+		t.Fatalf("ENOENT ack = (%v, %v), want (true, ENOENT)", done, err)
+	}
+	if done, err := parseNetlinkAck(makeErrMsg(4, 42, -int32(nl.IPSET_ERR_EXIST)), 4, 42); !done || !errors.Is(err, nl.IPSetError(nl.IPSET_ERR_EXIST)) {
+		t.Fatalf("IPSET_ERR_EXIST ack = (%v, %v), want (true, IPSET_ERR_EXIST)", done, err)
+	}
+	// Truncated NLMSG_ERROR (large echoed request cut off) must still decode errno.
+	truncated := makeErrMsg(5, 42, -int32(nl.IPSET_ERR_EXIST))
+	binary.NativeEndian.PutUint32(truncated[0:4], 13408)
+	if done, err := parseNetlinkAck(truncated, 5, 42); !done || !errors.Is(err, nl.IPSetError(nl.IPSET_ERR_EXIST)) {
+		t.Fatalf("truncated NLMSG_ERROR = (%v, %v), want (true, IPSET_ERR_EXIST)", done, err)
+	}
+}
+
+func TestIPSetSeenPruneAmortized(t *testing.T) {
+	var seen ipsetSeen[IPv4Subnet]
+	for i := range ipsetCacheHardMax {
+		seen.record(IPv4Subnet{Address: [4]byte{10, byte(i >> 8), byte(i), 0}, CIDR: 24}, 0, 100)
+	}
+	if len(seen.entries) != ipsetCacheHardMax || seen.nextPruneAt != ipsetCacheHardMax {
+		t.Fatalf("at hard max: len=%d nextPruneAt=%d", len(seen.entries), seen.nextPruneAt)
+	}
+	// Next insert past hard max with no expired entries clears the cache and resets the threshold.
+	seen.record(IPv4Subnet{Address: [4]byte{10, 255, 255, 0}, CIDR: 24}, 0, 100)
+	if len(seen.entries) != 1 || seen.nextPruneAt != ipsetCachePruneAt {
+		t.Fatalf("after hard max clear: len=%d nextPruneAt=%d", len(seen.entries), seen.nextPruneAt)
+	}
+
+	// Trickle expiry at hard max (only 1 expired) must still clear rather than rescanning on every insert.
+	seen.reset()
+	seen.record(IPv4Subnet{Address: [4]byte{192, 0, 2, 1}}, 10, 100)
+	for i := range ipsetCacheHardMax - 1 {
+		seen.record(IPv4Subnet{Address: [4]byte{10, byte(i >> 8), byte(i), 0}, CIDR: 24}, 0, 100)
+	}
+	seen.record(IPv4Subnet{Address: [4]byte{198, 51, 100, 1}}, 60, 200)
+	if len(seen.entries) != 1 || seen.nextPruneAt != ipsetCachePruneAt {
+		t.Fatalf("after trickle expiry at hard max: len=%d nextPruneAt=%d", len(seen.entries), seen.nextPruneAt)
+	}
+
+	// Expired timed entries are pruned without clearing the fresh entry.
+	seen.reset()
+	for i := range ipsetCachePruneAt {
+		seen.record(IPv4Subnet{Address: [4]byte{192, 0, byte(i >> 8), byte(i)}}, 10, 100)
+	}
+	seen.record(IPv4Subnet{Address: [4]byte{198, 51, 100, 1}}, 60, 200)
+	if len(seen.entries) != 1 {
+		t.Fatalf("after pruning expired entries: len=%d, want 1", len(seen.entries))
+	}
+}
+
+func TestIPSetTTLDeduplication(t *testing.T) {
+	now := int64(100)
+	s := &IPSet{ipsetName: "mt_test-0", ipv4: true, nowFn: func() int64 { return now }}
+	s.enabled.Store(true)
+
+	h1 := IPv4Subnet{Address: [4]byte{1, 1, 1, 1}}
+	h2 := IPv4Subnet{Address: [4]byte{2, 2, 2, 2}}
+	var batches [][]ipsetBatchEntry
+	var singles []IPv4Subnet
+	runBatch := func(entries []IPv4Entry) error {
+		return addEntriesBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, entries, &s.seen4,
+			func(e *IPv4Entry) (IPv4Subnet, []byte, uint8, uint32) {
+				return e.Subnet, e.Subnet.Address[:], e.Subnet.CIDR, e.Timeout
+			},
+			func(_ string, _ int, enc []ipsetBatchEntry) error {
+				cp := append([]ipsetBatchEntry(nil), enc...)
+				batches = append(batches, cp)
+				return nil
+			},
+			func(sub IPv4Subnet, _ IPSetTimeout) error {
+				singles = append(singles, sub)
+				return nil
+			},
+		)
+	}
+
+	// First batch writes both entries in one batch call.
+	if err := runBatch([]IPv4Entry{{Subnet: h1, Timeout: 3660}, {Subnet: h2, Timeout: 3660}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 1 || len(batches[0]) != 2 || len(singles) != 0 {
+		t.Fatalf("initial batch: batches=%d singles=%d", len(batches), len(singles))
+	}
+
+	// Immediate repeat (within 60s refresh window) is completely skipped.
+	now = 120
+	if err := runBatch([]IPv4Entry{{Subnet: h1, Timeout: 3660}, {Subnet: h2, Timeout: 3660}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 1 || len(singles) != 0 {
+		t.Fatalf("fresh repeat should skip kernel writes: batches=%d singles=%d", len(batches), len(singles))
+	}
+
+	// Much longer TTL refreshes immediately (only h1 -> single add).
+	if err := runBatch([]IPv4Entry{{Subnet: h1, Timeout: 7200}, {Subnet: h2, Timeout: 3660}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(singles) != 1 || singles[0] != h1 {
+		t.Fatalf("longer TTL should refresh h1 via single add: singles=%v", singles)
+	}
+
+	// After 60s elapsed since h2 was added at t=100, h2 refreshes while h1 (added at t=120) stays cached.
+	now = 160
+	if err := runBatch([]IPv4Entry{{Subnet: h1, Timeout: 7200}, {Subnet: h2, Timeout: 3660}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(singles) != 2 || singles[1] != h2 {
+		t.Fatalf("after 60s h2 should refresh: singles=%v", singles)
+	}
+
+	// Shorter TTL does not overwrite a longer fresh entry.
+	now = 165
+	if err := runBatch([]IPv4Entry{{Subnet: h2, Timeout: 120}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(singles) != 2 {
+		t.Fatalf("shorter TTL should not refresh longer cached entry: singles=%v", singles)
+	}
+
+	// Permanent promotion (timeout=0) must write even while timed entry is fresh, then repeat permanent skips.
+	if err := runBatch([]IPv4Entry{{Subnet: h2, Timeout: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(singles) != 3 || singles[2] != h2 {
+		t.Fatalf("permanent promotion must write: singles=%v", singles)
+	}
+	if err := runBatch([]IPv4Entry{{Subnet: h2, Timeout: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(singles) != 3 {
+		t.Fatalf("repeat permanent must skip: singles=%v", singles)
+	}
+
+	// Deleting from seen cache forces next add to hit kernel.
+	s.seen4.delete(h2)
+	if err := runBatch([]IPv4Entry{{Subnet: h2, Timeout: 3660}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(singles) != 4 {
+		t.Fatalf("after cache delete must write: singles=%v", singles)
 	}
 }
 
@@ -147,7 +332,7 @@ func TestAddSubnetsBatchChunkingAndFallback(t *testing.T) {
 	} {
 		var sizes []int
 		fallbacks := 0
-		err := addSubnetsBatch(makeSet(), "_4", nl.IPSET_ATTR_IPADDR_IPV4, makeWant(tc.count), extract,
+		err := addSubnetsBatch(makeSet(), "_4", nl.IPSET_ATTR_IPADDR_IPV4, makeWant(tc.count), nil, extract,
 			func(_ string, _ int, entries []ipsetBatchEntry) error {
 				sizes = append(sizes, len(entries))
 				return nil
@@ -174,7 +359,7 @@ func TestAddSubnetsBatchChunkingAndFallback(t *testing.T) {
 	batchCalls := 0
 	added := make(map[IPv4Subnet]bool)
 	failCount := 0
-	err := addSubnetsBatch(makeSet(), "_4", nl.IPSET_ATTR_IPADDR_IPV4, makeWant(257), extract,
+	err := addSubnetsBatch(makeSet(), "_4", nl.IPSET_ATTR_IPADDR_IPV4, makeWant(257), nil, extract,
 		func(_ string, _ int, entries []ipsetBatchEntry) error {
 			batchCalls++
 			if batchCalls == 1 {
@@ -246,7 +431,7 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 		}
 		first256[subnet] = timeout
 	}
-	if err := addSubnetsBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, first256,
+	if err := addSubnetsBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, first256, &s.seen4,
 		func(x *IPv4Subnet) ([]byte, uint8) { return x.Address[:], x.CIDR },
 		s.execIpsetBatchAdd,
 		func(x IPv4Subnet, _ IPSetTimeout) error {
@@ -258,7 +443,7 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 	got4, err := s.ListIPv4Subnets()
 	checkKernelSet(t, got4, err, first256)
 
-	if err := addSubnetsBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, v4,
+	if err := addSubnetsBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, v4, &s.seen4,
 		func(x *IPv4Subnet) ([]byte, uint8) { return x.Address[:], x.CIDR },
 		s.execIpsetBatchAdd,
 		func(x IPv4Subnet, _ IPSetTimeout) error {
@@ -270,7 +455,7 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 	got4, err = s.ListIPv4Subnets()
 	checkKernelSet(t, got4, err, v4)
 
-	if err := addSubnetsBatch(s, "_6", nl.IPSET_ATTR_IPADDR_IPV6, v6,
+	if err := addSubnetsBatch(s, "_6", nl.IPSET_ATTR_IPADDR_IPV6, v6, &s.seen6,
 		func(x *IPv6Subnet) ([]byte, uint8) { return x.Address[:], x.CIDR },
 		s.execIpsetBatchAdd,
 		func(x IPv6Subnet, _ IPSetTimeout) error {
@@ -287,7 +472,7 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 		{Address: [4]byte{192, 0, 2, 0}, CIDR: 24}: nil,
 		{Address: [4]byte{198, 51, 100, 7}}:        &ttl,
 	}
-	err = addSubnetsBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, fallback,
+	err = addSubnetsBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, fallback, &s.seen4,
 		func(x *IPv4Subnet) ([]byte, uint8) { return x.Address[:], x.CIDR },
 		func(string, int, []ipsetBatchEntry) error { return errors.New("simulated batch error") },
 		s.addIPv4SubnetLocked,

@@ -8,7 +8,6 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"github.com/vishvananda/netlink"
-	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
 
@@ -36,9 +35,9 @@ type Helper struct {
 	// FakeIP — адрес назначения меняется DNAT'ом уже после выбора маршрута (см. FakeNAT). Задаётся до создания маршрутов.
 	FakeIP bool
 
-	nlMu      sync.RWMutex
-	nlHandle  *netlink.Handle
-	ipsetSock *nl.SocketHandle
+	nlMu     sync.RWMutex
+	nlHandle *netlink.Handle
+	ipsetNL  *ipsetNetlink
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
@@ -67,13 +66,10 @@ func (nh *Helper) initNetlink() {
 	} else {
 		log.Debug().Err(err).Msg("failed to open persistent netlink handle, falling back to per-call sockets")
 	}
-	// -1 == netns.None(): open in current network namespace without importing netns directly.
-	if s, err := nl.GetNetlinkSocketAt(-1, -1, unix.NETLINK_NETFILTER); err == nil {
-		_ = s.SetSendTimeout(&nl.SocketTimeoutTv)
-		_ = s.SetReceiveTimeout(&nl.SocketTimeoutTv)
-		nh.ipsetSock = &nl.SocketHandle{Socket: s}
+	if s, err := newIPSetNetlink(); err == nil {
+		nh.ipsetNL = s
 	} else {
-		log.Debug().Err(err).Msg("failed to open persistent ipset batch socket")
+		log.Debug().Err(err).Msg("failed to open persistent ipset netlink socket")
 	}
 }
 
@@ -88,13 +84,13 @@ func (nh *Helper) Close() {
 		nh.nlHandle.Close()
 		nh.nlHandle = nil
 	}
-	if nh.ipsetSock != nil {
-		nh.ipsetSock.Close()
-		nh.ipsetSock = nil
+	if nh.ipsetNL != nil {
+		nh.ipsetNL.Close()
+		nh.ipsetNL = nil
 	}
 }
 
-// nl returns the netlink handle and a release func; Close waits until release is called. Do not call nl or batchSock
+// nl returns the netlink handle and a release func; Close waits until release is called. Do not call nl or ipsetSender
 // again before release: a nested RLock deadlocks once Close is waiting for the lock.
 func (nh *Helper) nl() (*netlink.Handle, func()) {
 	if nh == nil {
@@ -107,13 +103,13 @@ func (nh *Helper) nl() (*netlink.Handle, func()) {
 	return defaultNetlinkHandle, nh.nlMu.RUnlock
 }
 
-// batchSock is like nl for the ipset batch socket; nil means a per-call socket.
-func (nh *Helper) batchSock() (*nl.SocketHandle, func()) {
+// ipsetSender returns the persistent IPSET_CMD_ADD netlink sender; nil means a per-call socket.
+func (nh *Helper) ipsetSender() (*ipsetNetlink, func()) {
 	if nh == nil {
 		return nil, func() {}
 	}
 	nh.nlMu.RLock()
-	return nh.ipsetSock, nh.nlMu.RUnlock
+	return nh.ipsetNL, nh.nlMu.RUnlock
 }
 
 func newHelper(chainPrefix, ipsetPrefix string, ipt4, ipt6 *iptables.IPTables, startIdx uint32) (*Helper, error) {
