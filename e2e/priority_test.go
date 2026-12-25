@@ -30,7 +30,7 @@ func TestPriorityDecidesWhereTheTrafficGoes(t *testing.T) {
 		t.Fatalf("default priorities: group %+v, subscription %+v", group, sub)
 	}
 
-	setSub := func(priority uint16) {
+	setSub := func(priority int) {
 		t.Helper()
 		sub.Priority = &priority
 		api.OK(t, "PUT", "/subscriptions", map[string]any{"subscriptions": []Subscription{sub}}, nil)
@@ -45,15 +45,27 @@ func TestPriorityDecidesWhereTheTrafficGoes(t *testing.T) {
 	expectPath(t, "default priorities", addr, "mtvpn1")
 	setSub(301)
 	expectBlocked("subscription above the group")
-	Restart(t)
-	one(t, "priority.test", "A")
-	expectBlocked("subscription above the group after a restart")
 	setSub(300)
 	expectPath(t, "equal priorities", addr, "mtvpn1")
 
-	group.Priority = ptr(uint16(299))
-	api.OK(t, "PUT", "/groups/"+group.ID, group, nil)
+	group.Priority = ptr(299)
+	api.OK(t, "PUT", "/groups/"+group.ID+"?save=true", group, nil)
 	expectBlocked("group below the subscription")
+
+	// Both non-default priorities survive a restart.
+	Restart(t)
+	if g, s := api.Group(t, group.ID), api.Subscriptions(t)[0]; g.Priority == nil || *g.Priority != 299 || s.Priority == nil || *s.Priority != 300 {
+		t.Fatalf("priorities after restart: group %+v, subscription %+v", g, s)
+	}
+	one(t, "priority.test", "A")
+	expectBlocked("group below the subscription after a restart")
+
+	// PUT /subscriptions without priority keeps the stored value.
+	sub.Priority = nil
+	api.OK(t, "PUT", "/subscriptions", map[string]any{"subscriptions": []Subscription{sub}}, nil)
+	if got := api.Subscriptions(t)[0]; got.Priority == nil || *got.Priority != 300 {
+		t.Errorf("PUT /subscriptions without priority changed it: %+v", got)
+	}
 }
 
 // Among groups with the same priority the later one in the list wins, as before priorities.
@@ -78,7 +90,7 @@ func TestPriorityOrdersGroups(t *testing.T) {
 	}
 
 	expectOrder("equal priorities", first.ID, second.ID)
-	first.Priority = ptr(uint16(301))
+	first.Priority = ptr(301)
 	api.OK(t, "PUT", "/groups/"+first.ID, first, nil)
 	expectOrder("first group raised", second.ID, first.ID)
 
@@ -86,14 +98,26 @@ func TestPriorityOrdersGroups(t *testing.T) {
 	first.Priority, first.Name = nil, "renamed"
 	api.OK(t, "PUT", "/groups/"+first.ID, first, nil)
 	expectOrder("update without priority", second.ID, first.ID)
+	api.OK(t, "PUT", "/groups", map[string]any{"groups": []Group{first, second}}, nil)
+	expectOrder("bulk update without priority", second.ID, first.ID)
 
-	for _, priority := range []uint16{0, 1000} {
+	for _, priority := range []int{-1, 0, 1000, 70000} {
 		first.Priority = &priority
+		if c := api.Status(t, "POST", "/groups", Group{Name: "bad", Interface: wan, Priority: &priority}); c != 400 {
+			t.Errorf("POST group with priority %d = %d, want 400", priority, c)
+		}
 		if c := api.Status(t, "PUT", "/groups/"+first.ID, first); c != 400 {
 			t.Errorf("PUT group with priority %d = %d, want 400", priority, c)
 		}
-		if c := api.Status(t, "POST", "/subscriptions", Subscription{Name: "s", Interface: wan, URL: listURL + "x", Priority: &priority}); c != 400 {
+		if c := api.Status(t, "PUT", "/groups", map[string]any{"groups": []Group{first, second}}); c != 400 {
+			t.Errorf("PUT groups with priority %d = %d, want 400", priority, c)
+		}
+		badSub := Subscription{Name: "s", Interface: wan, URL: listURL + "x", Priority: &priority}
+		if c := api.Status(t, "POST", "/subscriptions", badSub); c != 400 {
 			t.Errorf("POST subscription with priority %d = %d, want 400", priority, c)
+		}
+		if c := api.Status(t, "PUT", "/subscriptions", map[string]any{"subscriptions": []Subscription{badSub}}); c != 400 {
+			t.Errorf("PUT subscriptions with priority %d = %d, want 400", priority, c)
 		}
 	}
 	if got := api.Group(t, first.ID); *got.Priority != 301 {

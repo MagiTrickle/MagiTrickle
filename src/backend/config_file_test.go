@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"magitrickle/constant"
+	"magitrickle/models"
 )
 
 func TestWriteFileAtomicReplacesContentAndLeavesNoTempFile(t *testing.T) {
@@ -137,4 +138,90 @@ func TestWriteFileAtomicStreamRemovesTempOnWriteError(t *testing.T) {
 		t.Errorf("target content = %q, want old", got)
 	}
 	assertNoTempFiles(t, path)
+}
+
+func TestLoadConfigFileRepairsOutOfRangePriorities(t *testing.T) {
+	content := `configVersion: 0.9.0
+app: {}
+groups:
+  - id: "00000001"
+    name: missing
+    interface: wg0
+  - id: "00000002"
+    name: zero
+    interface: wg0
+    priority: 0
+  - id: "00000003"
+    name: negative
+    interface: wg0
+    priority: -1
+  - id: "00000004"
+    name: too-high
+    interface: wg0
+    priority: 1000
+  - id: "00000005"
+    name: overflow-u16
+    interface: wg0
+    priority: 70000
+  - id: "00000006"
+    name: valid
+    interface: wg0
+    priority: 1
+subscriptions:
+  - id: "00000011"
+    name: missing
+    interface: wg0
+    url: https://example.com/1
+  - id: "00000012"
+    name: negative
+    interface: wg0
+    priority: -5
+    url: https://example.com/2
+  - id: "00000013"
+    name: overflow-u16
+    interface: wg0
+    priority: 70000
+    url: https://example.com/3
+  - id: "00000014"
+    name: valid
+    interface: wg0
+    priority: 999
+    url: https://example.com/4
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{}
+	defaults := constant.DefaultAppConfig
+	a.config.Store(&defaults)
+	if err := a.loadConfigFile(path); err != nil {
+		t.Fatalf("loadConfigFile failed on out-of-range priorities: %v", err)
+	}
+
+	wantGroups := []int{
+		models.DefaultGroupPriority,
+		models.DefaultGroupPriority,
+		models.DefaultGroupPriority,
+		models.DefaultGroupPriority,
+		models.DefaultGroupPriority,
+		1,
+	}
+	for i, want := range wantGroups {
+		if got := a.Groups()[i].Priority; got != want {
+			t.Errorf("group[%d] priority = %d, want %d", i, got, want)
+		}
+	}
+	wantSubs := []int{
+		models.DefaultSubscriptionPriority,
+		models.DefaultSubscriptionPriority,
+		models.DefaultSubscriptionPriority,
+		999,
+	}
+	for i, want := range wantSubs {
+		if got := a.Subscriptions()[i].Priority; got != want {
+			t.Errorf("subscription[%d] priority = %d, want %d", i, got, want)
+		}
+	}
 }

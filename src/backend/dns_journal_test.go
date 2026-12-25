@@ -32,14 +32,14 @@ func TestJournalRecordsWinningGroup(t *testing.T) {
 	a.config.Store(&defaults)
 
 	err := a.ReplaceSubscriptions([]*models.Subscription{{
-		ID: intID.ID{0xa}, Name: "List", Interface: "wg0", Enable: true,
+		ID: intID.ID{0xa}, Name: "List", Interface: "wg0", Enable: true, Priority: models.DefaultSubscriptionPriority,
 		Rules: []*models.SubscriptionRule{{ID: intID.ID{0xa, 1}, Type: models.RuleTypeNamespace, Rule: "cdn.net", Enable: true}},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = a.ReplaceGroups([]*models.Group{{
-		ID: intID.ID{0x1a, 0x2b, 0x3c, 0x4e}, Name: "Google", Interface: "wg1", Enable: true,
+		ID: intID.ID{0x1a, 0x2b, 0x3c, 0x4e}, Name: "Google", Interface: "wg1", Enable: true, Priority: models.DefaultGroupPriority,
 		Rules: []*models.Rule{{ID: intID.ID{0xb, 1}, Type: models.RuleTypeWildcard, Rule: "*google.com", Enable: true}},
 	}})
 	if err != nil {
@@ -133,7 +133,7 @@ func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 	a.config.Store(&defaults)
 
 	if err := a.ReplaceGroups([]*models.Group{{
-		ID: intID.ID{1}, Name: "Yandex", Interface: "wg0", Enable: true,
+		ID: intID.ID{1}, Name: "Yandex", Interface: "wg0", Enable: true, Priority: models.DefaultGroupPriority,
 		Rules: []*models.Rule{{ID: intID.ID{2}, Type: models.RuleTypeDomain, Rule: "ya.ru", Enable: true}},
 	}}); err != nil {
 		t.Fatal(err)

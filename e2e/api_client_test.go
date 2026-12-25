@@ -25,7 +25,7 @@ type Group struct {
 	Color     string  `json:"color"`
 	Interface string  `json:"interface"`
 	Enable    *bool   `json:"enable,omitempty"`
-	Priority  *uint16 `json:"priority,omitempty"`
+	Priority  *int    `json:"priority,omitempty"`
 	Rules     *[]Rule `json:"rules,omitempty"`
 }
 
@@ -43,7 +43,7 @@ type Subscription struct {
 	// FetchInterface: the list is downloaded through this interface ("" — directly).
 	FetchInterface string     `json:"fetchInterface"`
 	Enable         *bool      `json:"enable,omitempty"`
-	Priority       *uint16    `json:"priority,omitempty"`
+	Priority       *int       `json:"priority,omitempty"`
 	URL            string     `json:"url"`
 	Interval       *uint32    `json:"interval,omitempty"`
 	LastUpdate     *uint32    `json:"lastUpdate,omitempty"`

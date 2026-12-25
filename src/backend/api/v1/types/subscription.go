@@ -47,7 +47,7 @@ type SubscriptionReq struct {
 	// TODO: Make required after 1.0.0.
 	Enable *bool `json:"enable" example:"true"`
 	// Priority — чем больше число, тем важнее подписка; не задан — 100 у новой подписки, прежний у существующей.
-	Priority   *uint16 `json:"priority" example:"100" minimum:"1" maximum:"999"`
+	Priority   *int    `json:"priority" example:"100" minimum:"1" maximum:"999"`
 	URL        string  `json:"url" example:"https://example.com/list.txt"`
 	Interval   *uint32 `json:"interval" example:"86400"`
 	LastUpdate *uint32 `json:"lastUpdate" example:"1700000000"`
@@ -60,7 +60,7 @@ type SubscriptionRes struct {
 	Interface      string   `json:"interface" example:"nwg0"`
 	FetchInterface string   `json:"fetchInterface" example:"nwg1"`
 	Enable         bool     `json:"enable" example:"true"`
-	Priority       uint16   `json:"priority" example:"100"`
+	Priority       int      `json:"priority" example:"100"`
 	URL            string   `json:"url" example:"https://example.com/list.txt"`
 	Interval       uint32   `json:"interval" example:"86400"`
 	LastUpdate     uint32   `json:"lastUpdate" example:"1700000000"`

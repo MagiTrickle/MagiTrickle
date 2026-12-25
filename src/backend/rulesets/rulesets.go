@@ -22,7 +22,7 @@ type RuleSet struct {
 	ID        intID.ID
 	Name      string
 	Interface string
-	Priority  uint16
+	Priority  int
 	// Subscription — набор собран из подписки, а не из группы.
 	Subscription bool
 	Domains      *Matcher       // все правила, кроме подсетей
@@ -191,7 +191,7 @@ func (b *Builder) Build(subscriptions []*models.Subscription, groups []*models.G
 // cachedOrBuild возвращает прежний набор с обновлёнными именем, интерфейсом
 // и приоритетом, если правила те же объекты в том же порядке, иначе собирает
 // набор заново.
-func cachedOrBuild[R any](prev built[R], cached bool, rules []*R, name, iface string, priority uint16, build func() RuleSet) RuleSet {
+func cachedOrBuild[R any](prev built[R], cached bool, rules []*R, name, iface string, priority int, build func() RuleSet) RuleSet {
 	if !cached || !slices.Equal(prev.rules, rules) {
 		return build()
 	}

@@ -30,9 +30,10 @@ func TestSyncSubscriptionByIDUsesOverrideURLAndPersistsURL(t *testing.T) {
 	app := &App{
 		subscriptions: []*models.Subscription{
 			{
-				ID:     subID,
-				Enable: true,
-				URL:    server.URL + "/old",
+				ID:       subID,
+				Enable:   true,
+				Priority: models.DefaultSubscriptionPriority,
+				URL:      server.URL + "/old",
 				Rules: []*models.SubscriptionRule{
 					{
 						ID:     intID.ID{0x11, 0x22, 0x33, 0x44},
@@ -90,6 +91,7 @@ func TestSyncDueSubscriptionsRetriesFailedApplyAfterDelay(t *testing.T) {
 	sub := &models.Subscription{
 		ID:        intID.ID{1, 2, 3, 4},
 		Enable:    true,
+		Priority:  models.DefaultSubscriptionPriority,
 		Interface: "wg0",
 		URL:       server.URL,
 		Interval:  24 * 3600,
@@ -142,7 +144,7 @@ func newListServer(t *testing.T, fetches *int) *httptest.Server {
 
 func dueSubscription(id byte, iface, url string) *models.Subscription {
 	return &models.Subscription{
-		ID: intID.ID{id}, Enable: true, Interface: iface, URL: url, Interval: 3600,
+		ID: intID.ID{id}, Enable: true, Priority: models.DefaultSubscriptionPriority, Interface: iface, URL: url, Interval: 3600,
 		Rules: []*models.SubscriptionRule{{ID: intID.ID{id, 1}, Rule: "old.example.com", Type: models.RuleTypeDomain, Enable: true}},
 	}
 }
@@ -332,7 +334,7 @@ func TestSyncSubscriptionByIDUsesFetchInterface(t *testing.T) {
 	subID := intID.ID{0xa1, 0xb2, 0xc3, 0xd4}
 	a := &App{
 		subscriptions: []*models.Subscription{
-			{ID: subID, Enable: true, URL: server.URL, FetchInterface: "mt-no-such0"},
+			{ID: subID, Enable: true, Priority: models.DefaultSubscriptionPriority, URL: server.URL, FetchInterface: "mt-no-such0"},
 		},
 	}
 
@@ -366,6 +368,7 @@ func TestSyncUnchangedListReportsLastCheckWithoutUpdatingLastUpdate(t *testing.T
 			{
 				ID:         subID,
 				Enable:     true,
+				Priority:   models.DefaultSubscriptionPriority,
 				URL:        server.URL,
 				Interval:   3600,
 				LastUpdate: 1700000000,

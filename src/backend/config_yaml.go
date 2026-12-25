@@ -96,6 +96,13 @@ func (w *yamlWriter) writeUint32(v uint32) {
 	w.writeBytes(strconv.AppendUint(w.numBuf[:0], uint64(v), 10))
 }
 
+func (w *yamlWriter) writeInt(v int) {
+	if w.err != nil {
+		return
+	}
+	w.writeBytes(strconv.AppendInt(w.numBuf[:0], int64(v), 10))
+}
+
 func (w *yamlWriter) writeScalar(s string) {
 	if w.err != nil {
 		return
@@ -210,7 +217,7 @@ func (w *yamlWriter) writeGroups(groups []*models.Group) {
 		w.writeString("\n  enable: ")
 		w.writeBool(group.Enable)
 		w.writeString("\n  priority: ")
-		w.writeUint32(uint32(group.Priority))
+		w.writeInt(group.Priority)
 		if len(group.Rules) == 0 {
 			w.writeString("\n  rules: []\n")
 			continue
@@ -258,7 +265,7 @@ func (w *yamlWriter) writeSubscriptions(subs []*models.Subscription) {
 		w.writeString("\n  enable: ")
 		w.writeBool(sub.Enable)
 		w.writeString("\n  priority: ")
-		w.writeUint32(uint32(sub.Priority))
+		w.writeInt(sub.Priority)
 		w.writeString("\n  url: ")
 		w.writeScalar(sub.URL)
 		w.writeString("\n  interval: ")

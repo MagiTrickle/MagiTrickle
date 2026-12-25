@@ -51,6 +51,7 @@ groups:
     name: Example
     interface: nwg0
     enable: false
+    priority: 300
     rules:
       - id: 6f34ee91
         type: wildcard

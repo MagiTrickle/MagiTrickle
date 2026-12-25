@@ -19,21 +19,21 @@ func TestGroupAndSubscriptionIDsDoNotCollide(t *testing.T) {
 	id := intID.ID{0xde, 0xad, 0xbe, 0xef}
 
 	a := &App{}
-	if err := a.AddSubscription(&models.Subscription{ID: id}); err != nil {
+	if err := a.AddSubscription(&models.Subscription{ID: id, Priority: models.DefaultSubscriptionPriority}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.AddGroup(&models.Group{ID: id}); !errors.Is(err, app.ErrGroupIDConflict) {
+	if err := a.AddGroup(&models.Group{ID: id, Priority: models.DefaultGroupPriority}); !errors.Is(err, app.ErrGroupIDConflict) {
 		t.Fatalf("AddGroup with a subscription's ID = %v, want ErrGroupIDConflict", err)
 	}
 
 	a = &App{}
-	if err := a.AddGroup(&models.Group{ID: id}); err != nil {
+	if err := a.AddGroup(&models.Group{ID: id, Priority: models.DefaultGroupPriority}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.AddSubscription(&models.Subscription{ID: id}); !errors.Is(err, app.ErrSubscriptionConflict) {
+	if err := a.AddSubscription(&models.Subscription{ID: id, Priority: models.DefaultSubscriptionPriority}); !errors.Is(err, app.ErrSubscriptionConflict) {
 		t.Fatalf("AddSubscription with a group's ID = %v, want ErrSubscriptionConflict", err)
 	}
-	if err := a.ReplaceSubscriptions([]*models.Subscription{{ID: id}}); !errors.Is(err, app.ErrSubscriptionConflict) {
+	if err := a.ReplaceSubscriptions([]*models.Subscription{{ID: id, Priority: models.DefaultSubscriptionPriority}}); !errors.Is(err, app.ErrSubscriptionConflict) {
 		t.Fatalf("ReplaceSubscriptions with a group's ID = %v, want ErrSubscriptionConflict", err)
 	}
 }
@@ -41,7 +41,7 @@ func TestGroupAndSubscriptionIDsDoNotCollide(t *testing.T) {
 func TestUpdateGroupDoesNotLoseConcurrentChanges(t *testing.T) {
 	id := intID.ID{1, 2, 3, 4}
 	a := &App{}
-	if err := a.AddGroup(&models.Group{ID: id}); err != nil {
+	if err := a.AddGroup(&models.Group{ID: id, Priority: models.DefaultGroupPriority}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,8 +124,8 @@ func newRunningApp(t *testing.T, router *fakeRouter) *App {
 func TestBrokenGroupDoesNotBlockOtherGroups(t *testing.T) {
 	router := &fakeRouter{broken: map[string]bool{}}
 	a := newRunningApp(t, router)
-	broken := &models.Group{ID: intID.ID{1}, Interface: "wg-broken", Enable: true}
-	healthy := &models.Group{ID: intID.ID{2}, Interface: "wg0", Enable: true}
+	broken := &models.Group{ID: intID.ID{1}, Interface: "wg-broken", Enable: true, Priority: models.DefaultGroupPriority}
+	healthy := &models.Group{ID: intID.ID{2}, Interface: "wg0", Enable: true, Priority: models.DefaultGroupPriority}
 	if err := a.ReplaceGroups([]*models.Group{broken, healthy}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestBrokenGroupDoesNotBlockOtherGroups(t *testing.T) {
 func TestFailedChangeIsRolledBack(t *testing.T) {
 	router := &fakeRouter{broken: map[string]bool{"wg-broken": true}}
 	a := newRunningApp(t, router)
-	group := &models.Group{ID: intID.ID{1}, Interface: "wg0", Enable: true}
+	group := &models.Group{ID: intID.ID{1}, Interface: "wg0", Enable: true, Priority: models.DefaultGroupPriority}
 	if err := a.AddGroup(group); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestFailedChangeIsRolledBack(t *testing.T) {
 func TestUpdateGroupRejectsNilResult(t *testing.T) {
 	id := intID.ID{1}
 	a := &App{}
-	if err := a.AddGroup(&models.Group{ID: id}); err != nil {
+	if err := a.AddGroup(&models.Group{ID: id, Priority: models.DefaultGroupPriority}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := a.UpdateGroup(id, func(*models.Group) (*models.Group, error) { return nil, nil })
@@ -186,12 +186,24 @@ func TestUpdateGroupRejectsNilResult(t *testing.T) {
 
 func TestSubscriptionRuleIDsMustBeUnique(t *testing.T) {
 	a := &App{}
-	err := a.AddSubscription(&models.Subscription{ID: intID.ID{1}, Rules: []*models.SubscriptionRule{
+	err := a.AddSubscription(&models.Subscription{ID: intID.ID{1}, Priority: models.DefaultSubscriptionPriority, Rules: []*models.SubscriptionRule{
 		{ID: intID.ID{9}, Rule: "a.com"},
 		{ID: intID.ID{9}, Rule: "b.com"},
 	}})
 	if !errors.Is(err, app.ErrRuleIDConflict) {
 		t.Fatalf("AddSubscription with duplicate rule IDs = %v, want ErrRuleIDConflict", err)
+	}
+}
+
+func TestAppRejectsInvalidPriority(t *testing.T) {
+	a := &App{}
+	for _, priority := range []int{-1, 0, 1000, 70000} {
+		if err := a.AddGroup(&models.Group{ID: intID.ID{1}, Priority: priority}); err == nil {
+			t.Errorf("AddGroup accepted priority %d", priority)
+		}
+		if err := a.AddSubscription(&models.Subscription{ID: intID.ID{2}, Priority: priority}); err == nil {
+			t.Errorf("AddSubscription accepted priority %d", priority)
+		}
 	}
 }
 
@@ -239,23 +251,27 @@ func TestRepairConfigFixesHandEditedLeftovers(t *testing.T) {
 func TestRepairConfigFixesPriorities(t *testing.T) {
 	groups := []*models.Group{
 		{ID: intID.ID{1}},
-		{ID: intID.ID{2}, Priority: 1000},
-		{ID: intID.ID{3}, Priority: 1},
+		{ID: intID.ID{2}, Priority: -1},
+		{ID: intID.ID{3}, Priority: 1000},
+		{ID: intID.ID{4}, Priority: 70000},
+		{ID: intID.ID{5}, Priority: 1},
 	}
 	subs := []*models.Subscription{
-		{ID: intID.ID{4}},
-		{ID: intID.ID{5}, Priority: 1000},
-		{ID: intID.ID{6}, Priority: 999},
+		{ID: intID.ID{6}},
+		{ID: intID.ID{7}, Priority: -1},
+		{ID: intID.ID{8}, Priority: 1000},
+		{ID: intID.ID{9}, Priority: 70000},
+		{ID: intID.ID{10}, Priority: 999},
 	}
 
 	groups, subs = repairConfig(groups, subs)
 
-	for i, want := range []uint16{models.DefaultGroupPriority, models.DefaultGroupPriority, 1} {
+	for i, want := range []int{models.DefaultGroupPriority, models.DefaultGroupPriority, models.DefaultGroupPriority, models.DefaultGroupPriority, 1} {
 		if got := groups[i].Priority; got != want {
 			t.Errorf("group %s priority = %d, want %d", groups[i].ID, got, want)
 		}
 	}
-	for i, want := range []uint16{models.DefaultSubscriptionPriority, models.DefaultSubscriptionPriority, 999} {
+	for i, want := range []int{models.DefaultSubscriptionPriority, models.DefaultSubscriptionPriority, models.DefaultSubscriptionPriority, models.DefaultSubscriptionPriority, 999} {
 		if got := subs[i].Priority; got != want {
 			t.Errorf("subscription %s priority = %d, want %d", subs[i].ID, got, want)
 		}
@@ -265,7 +281,7 @@ func TestRepairConfigFixesPriorities(t *testing.T) {
 func TestRetryRoutingRecoversFailedRuleSets(t *testing.T) {
 	router := &fakeRouter{broken: map[string]bool{}}
 	a := newRunningApp(t, router)
-	group := &models.Group{ID: intID.ID{1}, Interface: "wg0", Enable: true}
+	group := &models.Group{ID: intID.ID{1}, Interface: "wg0", Enable: true, Priority: models.DefaultGroupPriority}
 	if err := a.AddGroup(group); err != nil {
 		t.Fatal(err)
 	}

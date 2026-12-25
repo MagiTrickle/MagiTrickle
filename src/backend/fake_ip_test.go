@@ -70,7 +70,7 @@ func fakeIPApp(t *testing.T, cfg models.AppConfigFakeIP) (*App, *setRouter) {
 }
 
 func fakeIPGroup(id byte, ruleType string, rules ...string) *models.Group {
-	group := &models.Group{ID: intID.ID{0, 0, 0, id}, Interface: "tun", Enable: true}
+	group := &models.Group{ID: intID.ID{0, 0, 0, id}, Interface: "tun", Enable: true, Priority: models.DefaultGroupPriority}
 	for i, rule := range rules {
 		group.Rules = append(group.Rules, &models.Rule{ID: intID.ID{1, 0, 0, byte(i)}, Type: ruleType, Rule: rule, Enable: true})
 	}

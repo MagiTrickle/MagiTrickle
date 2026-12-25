@@ -50,12 +50,13 @@ func TestBuildOrdersByPriority(t *testing.T) {
 		{ID: intID.ID{0, 0, 0, 5}, Interface: "wg0", Enable: true, Priority: 301},
 		{ID: intID.ID{0, 0, 0, 6}, Interface: "wg0", Enable: true, Priority: 300},
 		{ID: intID.ID{0, 0, 0, 7}, Interface: "wg0", Enable: true, Priority: 100},
+		{ID: intID.ID{0, 0, 0, 8}, Interface: "wg0", Enable: true, Priority: 100},
 	}
 
 	// Побеждает последний: при равном числе подписка уступает группе, а
-	// группа — той, что ниже в списке.
+	// подписка или группа — той, что ниже в списке.
 	got := keys(Build(subs, groups))
-	want := []string{"00000004", "00000007", "00000006", "00000002", "00000003", "00000005", "00000001"}
+	want := []string{"00000004", "00000007", "00000008", "00000006", "00000002", "00000003", "00000005", "00000001"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Build order = %v, want %v", got, want)
 	}
