@@ -54,6 +54,8 @@ type RouteSpec struct {
 type routeSet interface {
 	AddIPv4Subnet(subnet IPv4Subnet, ttl IPSetTimeout) error
 	AddIPv6Subnet(subnet IPv6Subnet, ttl IPSetTimeout) error
+	AddIPv4Batch(entries []IPv4Entry) error
+	AddIPv6Batch(entries []IPv6Entry) error
 	AddIPv4Subnets(want map[IPv4Subnet]IPSetTimeout) error
 	AddIPv6Subnets(want map[IPv6Subnet]IPSetTimeout) error
 

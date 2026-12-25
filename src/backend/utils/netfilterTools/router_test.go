@@ -224,6 +224,18 @@ func (s *fakeSet) AddIPv4Subnet(subnet IPv4Subnet, ttl IPSetTimeout) error {
 	return nil
 }
 func (s *fakeSet) AddIPv6Subnet(IPv6Subnet, IPSetTimeout) error { return nil }
+func (s *fakeSet) AddIPv4Batch(entries []IPv4Entry) error {
+	for _, e := range entries {
+		var t IPSetTimeout
+		if e.Timeout != 0 {
+			v := e.Timeout
+			t = &v
+		}
+		s.content[e.Subnet] = t
+	}
+	return nil
+}
+func (s *fakeSet) AddIPv6Batch([]IPv6Entry) error { return nil }
 func (s *fakeSet) AddIPv4Subnets(want map[IPv4Subnet]IPSetTimeout) error {
 	for subnet, ttl := range want {
 		s.content[subnet] = ttl

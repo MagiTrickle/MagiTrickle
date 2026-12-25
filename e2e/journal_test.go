@@ -279,8 +279,8 @@ func TestJournalShowsWhereTheQueryWent(t *testing.T) {
 	waitMembers(t, ipsetName(google.ID, false), "203.0.113.140")
 }
 
-// A query the journal page did not see live is still there when the page is opened later, and a reconnect
-// with Last-Event-ID gets only what it missed.
+// Queries made before any subscriber connects are not recorded; while at least one subscriber is active,
+// entries are buffered so a reconnect with Last-Event-ID gets only what it missed.
 func TestJournalKeepsHistoryAndResumes(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	SetZone(t,
@@ -290,17 +290,23 @@ func TestJournalKeepsHistoryAndResumes(t *testing.T) {
 	)
 	query(t, "before.journal.test", "A")
 
+	keeper := openJournal(t, "", "")
+	if names := keeper.Names(1 * time.Second); len(names) != 0 {
+		t.Fatalf("recorded queries before any subscriber connected: %v", names)
+	}
+
 	first := openJournal(t, "", "")
-	e := first.Wait(t, "before.journal.test", "A", 10*time.Second)
+	query(t, "live.journal.test", "A")
+	e := first.Wait(t, "live.journal.test", "A", 10*time.Second)
 	if len(e.Matches) != 0 {
 		t.Errorf("a name without rules matched %+v", e.Matches)
 	}
-	query(t, "live.journal.test", "A")
-	first.Wait(t, "live.journal.test", "A", 10*time.Second)
 	lastID := first.LastEventID()
 	first.Close()
 
+	// keeper stays open, so the journal remains active and buffers missed.journal.test.
 	query(t, "missed.journal.test", "A")
+	keeper.Wait(t, "missed.journal.test", "A", 10*time.Second)
 	resumed := openJournal(t, "", lastID)
 	if !resumed.Hello.Resumed {
 		t.Fatal("a known Last-Event-ID must resume the stream")
@@ -438,7 +444,7 @@ func TestJournalDisabled(t *testing.T) {
 	}
 }
 
-// A small journal keeps only the newest answers.
+// A small journal keeps only the newest answers while active.
 func TestJournalSizeFromConfig(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, JournalSize: ptr(2)})
 	var zone []ZoneRecord
@@ -446,9 +452,11 @@ func TestJournalSizeFromConfig(t *testing.T) {
 		zone = append(zone, ZoneRecord{Name: fmt.Sprintf("s%d.journal.test", i), Type: "A", Value: fmt.Sprintf("203.0.113.%d", 150+i)})
 	}
 	SetZone(t, zone...)
+	keeper := openJournal(t, "", "")
 	for i := 1; i <= 4; i++ {
 		query(t, fmt.Sprintf("s%d.journal.test", i), "A")
 	}
+	keeper.Wait(t, "s4.journal.test", "A", 10*time.Second)
 	stream := openJournal(t, "", "")
 	if stream.Hello.Size != 2 {
 		t.Fatalf("hello = %+v, want size 2", stream.Hello)
@@ -493,9 +501,9 @@ func TestJournalRematchesHistoryOnConnect(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	name := "p2p-fra1.discovery.steamserver.net"
 	SetZone(t, ZoneRecord{Name: name, Type: "A", Value: "203.0.113.170"})
+	keeper := openJournal(t, "", "")
 	query(t, name, "A")
-
-	if e := openJournal(t, "", "").Wait(t, name, "A", 10*time.Second); len(e.Matches) != 0 {
+	if e := keeper.Wait(t, name, "A", 10*time.Second); len(e.Matches) != 0 {
 		t.Fatalf("matched before any rule: %+v", e.Matches)
 	}
 
@@ -527,9 +535,10 @@ func TestJournalFollowsSubscriptions(t *testing.T) {
 	url := publishList(t, "journal.txt", "unrelated.example\n")
 	sub := createSub(t, Subscription{Name: "steam", Interface: wan, Enable: ptr(true), URL: url})
 	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil, nil)
+	keeper := openJournal(t, "", "")
 	query(t, name, "A")
-	if m := matchesNow(); len(m) != 0 {
-		t.Fatalf("matched before the list had the rule: %+v", m)
+	if e := keeper.Wait(t, name, "A", 10*time.Second); len(e.Matches) != 0 {
+		t.Fatalf("matched before the list had the rule: %+v", e.Matches)
 	}
 
 	// The list gains the rule: the old query now shows the subscription.
@@ -591,9 +600,10 @@ func TestJournalShowsSubnetMatches(t *testing.T) {
 		ZoneRecord{Name: v6Name, Type: "AAAA", Value: "2001:db8::5"},
 	)
 
-	// Query before any rules exist, then add a domain group followed by a subnet group.
+	// Query before any rules exist (with an active subscriber so it is buffered), then add domain + subnet groups.
+	keeper := openJournal(t, "", "")
 	query(t, v4Name, "A")
-	if e := openJournal(t, "", "").Wait(t, v4Name, "A", 10*time.Second); len(e.Matches) != 0 {
+	if e := keeper.Wait(t, v4Name, "A", 10*time.Second); len(e.Matches) != 0 {
 		t.Fatalf("matched before any rule: %+v", e.Matches)
 	}
 

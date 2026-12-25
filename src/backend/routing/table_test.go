@@ -783,3 +783,67 @@ func TestMatchSubnets(t *testing.T) {
 		t.Fatalf("Match v6 = %+v, want %+v", gotV6, wantV6)
 	}
 }
+
+type batchFakeRoute struct {
+	*fakeRoute
+	v4Batches [][]netfilterTools.IPv4Entry
+	v6Batches [][]netfilterTools.IPv6Entry
+}
+
+func (r *batchFakeRoute) AddIPv4Batch(entries []netfilterTools.IPv4Entry) error {
+	cp := append([]netfilterTools.IPv4Entry(nil), entries...)
+	r.v4Batches = append(r.v4Batches, cp)
+	for _, e := range entries {
+		ttl := e.Timeout
+		r.v4[e.Subnet] = &ttl
+	}
+	return nil
+}
+
+func (r *batchFakeRoute) AddIPv6Batch(entries []netfilterTools.IPv6Entry) error {
+	cp := append([]netfilterTools.IPv6Entry(nil), entries...)
+	r.v6Batches = append(r.v6Batches, cp)
+	for _, e := range entries {
+		ttl := e.Timeout
+		r.v6[e.Subnet] = &ttl
+	}
+	return nil
+}
+
+type singleBatchRouter struct{ route *batchFakeRoute }
+
+func (r singleBatchRouter) Prepare(specs []netfilterTools.RouteSpec, _ map[string]bool) ([]Route, error) {
+	return []Route{r.route}, nil
+}
+func (r singleBatchRouter) Commit([]Route) error { return nil }
+
+func TestAddAddressesUsesBatchRouteAndSkipsPermanentHosts(t *testing.T) {
+	route := &batchFakeRoute{fakeRoute: newFakeRoute("00000001")}
+	table := New(singleBatchRouter{route: route}, recordsCache.New())
+	rs := ruleSet(1, "wg0",
+		&models.Rule{Type: models.RuleTypeSubnet, Rule: "1.1.1.1", Enable: true},
+		domain("example.com"))
+	if err := table.Apply([]rulesets.RuleSet{rs}); err != nil {
+		t.Fatal(err)
+	}
+	route.adds = 0
+
+	table.AddAddresses([]string{"example.com"}, []Address{
+		{IP: net.IPv4(1, 1, 1, 1).To4(), TTL: 60}, // permanent host -> skipped
+		{IP: net.IPv4(1, 1, 1, 2).To4(), TTL: 60},
+		{IP: net.IPv4(1, 1, 1, 3).To4(), TTL: 90},
+		{IP: net.ParseIP("2001:db8::1"), TTL: 60},
+	})
+	if route.adds != 0 {
+		t.Fatalf("per-entry adds = %d, want 0 (should use batch)", route.adds)
+	}
+	if len(route.v4Batches) != 1 || len(route.v4Batches[0]) != 2 {
+		t.Fatalf("v4Batches = %+v, want 1 batch of 2 entries", route.v4Batches)
+	}
+	if len(route.v6Batches) != 1 || len(route.v6Batches[0]) != 1 {
+		t.Fatalf("v6Batches = %+v, want 1 batch of 1 entry", route.v6Batches)
+	}
+	if ttl := route.v4[host4(1, 1, 1, 1)]; ttl != nil {
+		t.Fatalf("permanent host overwritten with ttl=%d", *ttl)
+	}
+}
