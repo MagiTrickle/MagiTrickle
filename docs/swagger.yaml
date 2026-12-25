@@ -263,6 +263,17 @@ definitions:
       settings:
         $ref: '#/definitions/types.KeeneticPolicySettings'
     type: object
+  types.KeeneticRCITokenReq:
+    properties:
+      token:
+        type: string
+    type: object
+  types.KeeneticRCITokenRes:
+    properties:
+      configured:
+        example: true
+        type: boolean
+    type: object
   types.NetfilterDHookReq:
     properties:
       table:
@@ -1008,7 +1019,8 @@ paths:
       - rules
   /api/v1/keenetic/policies:
     get:
-      description: Возвращает список политик маршрутизации Keenetic из локального RCI
+      description: Возвращает список политик маршрутизации Keenetic из локального
+        RCI
       produces:
       - application/json
       responses:
@@ -1025,7 +1037,8 @@ paths:
       - keenetic
   /api/v1/keenetic/policy:
     get:
-      description: Возвращает текущие настройки и runtime-статус фильтра политики Keenetic
+      description: Возвращает текущие настройки и runtime-статус фильтра политики
+        Keenetic
       produces:
       - application/json
       responses:
@@ -1039,7 +1052,8 @@ paths:
     put:
       consumes:
       - application/json
-      description: Обновляет настройки фильтра политики Keenetic, применяет их к netfilter и сохраняет конфиг
+      description: Обновляет настройки фильтра политики Keenetic, применяет их к netfilter
+        и сохраняет конфиг
       parameters:
       - description: Настройки политики
         in: body
@@ -1067,6 +1081,66 @@ paths:
           schema:
             $ref: '#/definitions/types.KeeneticPolicyErrorRes'
       summary: Обновить настройки фильтра по политике Keenetic
+      tags:
+      - keenetic
+  /api/v1/keenetic/token:
+    delete:
+      description: Удаляет сохранённый RCI-токен Keenetic
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.KeeneticRCITokenRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Удалить RCI-токен Keenetic
+      tags:
+      - keenetic
+    get:
+      description: Возвращает, задан ли RCI-токен для запросов к локальному RCI API
+        Keenetic
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.KeeneticRCITokenRes'
+      summary: Статус RCI-токена Keenetic
+      tags:
+      - keenetic
+    put:
+      consumes:
+      - application/json
+      description: Сохраняет или очищает (при пустой строке) RCI-токен для локального
+        RCI API Keenetic
+      parameters:
+      - description: RCI токен
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/types.KeeneticRCITokenReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.KeeneticRCITokenRes'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Сохранить RCI-токен Keenetic
       tags:
       - keenetic
   /api/v1/subscriptions:

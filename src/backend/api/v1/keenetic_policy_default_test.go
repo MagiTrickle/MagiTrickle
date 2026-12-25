@@ -18,6 +18,9 @@ func TestKeeneticPolicyEndpointsAbsentWithoutBuildTag(t *testing.T) {
 		{http.MethodGet, "/keenetic/policies"},
 		{http.MethodGet, "/keenetic/policy"},
 		{http.MethodPut, "/keenetic/policy"},
+		{http.MethodGet, "/keenetic/token"},
+		{http.MethodPut, "/keenetic/token"},
+		{http.MethodDelete, "/keenetic/token"},
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(tc[0], tc[1], nil))

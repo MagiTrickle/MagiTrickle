@@ -87,7 +87,7 @@ func TestPriorityChangesWinningRuleSet(t *testing.T) {
 	if err := a.ReplaceGroups([]*models.Group{group}); err != nil {
 		t.Fatal(err)
 	}
-	if m := a.MatchDNSNames([]string{"example.com"}); len(m) != 2 || m[1].ID != group.ID.String() {
+	if m := a.MatchDNS([]string{"example.com"}, nil); len(m) != 2 || m[1].ID != group.ID.String() {
 		t.Fatalf("matches = %+v, want the group last", m)
 	}
 
@@ -99,7 +99,7 @@ func TestPriorityChangesWinningRuleSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := a.MatchDNSNames([]string{"example.com"}); len(m) != 2 || m[1].ID != sub.ID.String() {
+	if m := a.MatchDNS([]string{"example.com"}, nil); len(m) != 2 || m[1].ID != sub.ID.String() {
 		t.Fatalf("matches = %+v, want the subscription last", m)
 	}
 }
@@ -174,7 +174,7 @@ func TestJournalRecordsSubnetMatches(t *testing.T) {
 	a.config.Store(&defaults)
 
 	err := a.ReplaceGroups([]*models.Group{{
-		ID: intID.ID{0x24, 0x10, 0xcb, 0xbd}, Name: "Steam", Interface: "wg0", Enable: true,
+		ID: intID.ID{0x24, 0x10, 0xcb, 0xbd}, Name: "Steam", Interface: "wg0", Enable: true, Priority: models.DefaultGroupPriority,
 		Rules: []*models.Rule{
 			{ID: intID.ID{0x11}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19", Enable: true},
 			{ID: intID.ID{0x12}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::/32", Enable: true},

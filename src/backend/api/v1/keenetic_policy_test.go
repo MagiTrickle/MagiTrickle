@@ -18,11 +18,13 @@ import (
 
 type fakeKeeneticApp struct {
 	app.Main
-	policies []models.KeeneticPolicy
-	listErr  error
-	status   models.KeeneticPolicyStatus
-	setErr   error
-	lastSet  models.AppConfigKeeneticPolicy
+	policies   []models.KeeneticPolicy
+	listErr    error
+	status     models.KeeneticPolicyStatus
+	setErr     error
+	lastSet    models.AppConfigKeeneticPolicy
+	token      string
+	tokenErr   error
 }
 
 func (f *fakeKeeneticApp) ListKeeneticPolicies(context.Context) ([]models.KeeneticPolicy, error) {
@@ -36,6 +38,26 @@ func (f *fakeKeeneticApp) KeeneticPolicyStatus() models.KeeneticPolicyStatus {
 func (f *fakeKeeneticApp) SetKeeneticPolicy(_ context.Context, settings models.AppConfigKeeneticPolicy) (models.KeeneticPolicyStatus, error) {
 	f.lastSet = settings
 	return f.status, f.setErr
+}
+
+func (f *fakeKeeneticApp) HasKeeneticRCIToken() bool {
+	return f.token != ""
+}
+
+func (f *fakeKeeneticApp) SetKeeneticRCIToken(token string) error {
+	if f.tokenErr != nil {
+		return f.tokenErr
+	}
+	f.token = token
+	return nil
+}
+
+func (f *fakeKeeneticApp) DeleteKeeneticRCIToken() error {
+	if f.tokenErr != nil {
+		return f.tokenErr
+	}
+	f.token = ""
+	return nil
 }
 
 func TestKeeneticPolicyEndpoints(t *testing.T) {
@@ -129,5 +151,35 @@ func TestKeeneticPolicyEndpoints(t *testing.T) {
 	}
 	if errRes.Code != "PERSISTENCE_FAILED" || !errRes.Applied || errRes.Runtime.State != "ready" {
 		t.Fatalf("unexpected persistence error response: %+v", errRes)
+	}
+
+	// GET/PUT/DELETE /keenetic/token
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/keenetic/token", nil))
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"configured":false`)) {
+		t.Fatalf("GET /keenetic/token = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/keenetic/token", bytes.NewBufferString(`{"token":"my-rci-token"}`)))
+	if rec.Code != http.StatusOK || fa.token != "my-rci-token" || !bytes.Contains(rec.Body.Bytes(), []byte(`"configured":true`)) {
+		t.Fatalf("PUT /keenetic/token = %d %s (stored=%q)", rec.Code, rec.Body.String(), fa.token)
+	}
+	if bytes.Contains(rec.Body.Bytes(), []byte("my-rci-token")) {
+		t.Fatal("PUT /keenetic/token response must not echo token")
+	}
+
+	fa.tokenErr = app.ErrKeeneticRCITokenInvalid
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/keenetic/token", bytes.NewBufferString(`{"token":"bad token"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT invalid token = %d, want 400", rec.Code)
+	}
+	fa.tokenErr = nil
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/keenetic/token", nil))
+	if rec.Code != http.StatusOK || fa.token != "" || !bytes.Contains(rec.Body.Bytes(), []byte(`"configured":false`)) {
+		t.Fatalf("DELETE /keenetic/token = %d %s", rec.Code, rec.Body.String())
 	}
 }
