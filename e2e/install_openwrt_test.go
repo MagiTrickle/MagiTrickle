@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -120,5 +122,84 @@ func TestOpenWrtRemoveStopsDaemon(t *testing.T) {
 	WaitFor(t, 15*time.Second, "daemon stopped by prerm", func() bool { return pidOf(t) == "" })
 	if out, _ := rt.Run("iptables-save | grep -c MT_"); strings.TrimSpace(out) != "0" {
 		t.Errorf("iptables rules left after removal: %s", out)
+	}
+}
+
+// Upgrading in-place from r1 to r2 while the daemon is running under procd must preserve config.yaml and UCI,
+// trigger post-upgrade (on apk) / postinst (on opkg), and restart magitrickled onto the new binary.
+func TestOpenWrtLiveUpgrade(t *testing.T) {
+	upgradePath := os.Getenv("E2E_UPGRADE_PKG")
+	if upgradePath == "" {
+		t.Skip("E2E_UPGRADE_PKG is not set")
+	}
+	data, err := os.ReadFile(upgradePath)
+	if err != nil {
+		t.Fatalf("read E2E_UPGRADE_PKG: %v", err)
+	}
+
+	restoreServiceState(t)
+	remoteUpgrade := "/opt/tmp/magitrickle-upgrade.ipk"
+	if useAPK {
+		remoteUpgrade = "/opt/tmp/magitrickle-upgrade.apk"
+	}
+	t.Cleanup(func() {
+		rt.Run("uci set magitrickle.main.user=root; uci commit magitrickle; rm -f " +
+			remoteUpgrade + " " + configPath + ".apk-new " + pkgConf + ".apk-new")
+		// Downgrade back to r1 so later tests see the base package revision.
+		_, _ = pkgRemove()
+		_, _ = pkgInstall(false)
+	})
+
+	StopAll(t)
+	marker := DaemonConfig{LogLevel: "info"}.YAML() + "# e2e-upgrade-marker\n"
+	rt.MustPut(t, configPath, []byte(marker), 0o644)
+	rt.MustRun(t, "uci set magitrickle.main.user=e2euser && uci commit magitrickle")
+	rt.MustRun(t, initd+" enable && "+initd+" start")
+
+	var pid1 string
+	WaitFor(t, 20*time.Second, "initial daemon", func() bool {
+		pid1 = pidOf(t)
+		if pid1 == "" {
+			return false
+		}
+		c, _, err := api.Do("GET", "/system/update", nil)
+		return err == nil && c == 200
+	})
+	var info1 struct {
+		InstalledRevision uint32 `json:"installed_revision"`
+	}
+	api.OK(t, "GET", "/system/update", nil, &info1)
+	if info1.InstalledRevision != 1 {
+		t.Fatalf("initial installed_revision = %d, want 1", info1.InstalledRevision)
+	}
+
+	rt.MustPut(t, remoteUpgrade, data, 0o644)
+	if useAPK {
+		rt.MustRun(t, "apk add --allow-untrusted "+remoteUpgrade+" 2>&1")
+	} else {
+		rt.MustRun(t, "opkg install "+remoteUpgrade+" 2>&1")
+	}
+
+	WaitFor(t, 30*time.Second, "upgraded daemon (revision 2)", func() bool {
+		pid2 := pidOf(t)
+		if pid2 == "" || pid2 == pid1 {
+			return false
+		}
+		c, body, err := api.Do("GET", "/system/update", nil)
+		if err != nil || c != 200 {
+			return false
+		}
+		var info2 struct {
+			InstalledRevision uint32 `json:"installed_revision"`
+		}
+		return json.Unmarshal(body, &info2) == nil && info2.InstalledRevision == 2
+	})
+
+	rt.MustRun(t, initd+" enabled")
+	if got := rt.MustRun(t, "cat "+configPath); !strings.Contains(got, "# e2e-upgrade-marker") {
+		t.Errorf("config.yaml was overwritten by live upgrade:\n%s", got)
+	}
+	if got := rt.MustRun(t, "uci get magitrickle.main.user"); strings.TrimSpace(got) != "e2euser" {
+		t.Errorf("UCI config was overwritten by live upgrade: %q", got)
 	}
 }

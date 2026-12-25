@@ -139,6 +139,8 @@ jobs:
           target: magitrickle
           reuse: true
 
+      - uses: ./src/frontend
+
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
@@ -179,6 +181,10 @@ jobs:
           pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.${{ matrix.pkg_type }}" | head -n1)
           test -n "$pkg"
           echo "path=$(realpath "$pkg")" >> "$GITHUB_OUTPUT"
+          make build ${{ matrix.make_target }} PKG_REVISION=2
+          upgrade_pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.${{ matrix.pkg_type }}" ! -samefile "$pkg" | head -n1)
+          test -n "$upgrade_pkg"
+          echo "upgrade_path=$(realpath "$upgrade_pkg")" >> "$GITHUB_OUTPUT"
 
       - name: Start OpenWrt ${{ matrix.openwrt }} (${{ matrix.preset }})
         id: router
@@ -188,8 +194,7 @@ jobs:
           openwrt-version: ${{ matrix.openwrt }}
           wan-mode: user
           lan-mode: user
-          lan-forwards: '8022:22,8081:8080,8053:53'
-          lan-extra: ',hostfwd=udp:127.0.0.1:8053-192.168.1.1:53'
+          lan-forwards: '8022:22,8081:8080,8053:53,8053:53/udp'
 
       - name: Prepare OpenWrt environment
         run: |
@@ -198,27 +203,32 @@ jobs:
             -o UserKnownHostsFile=/dev/null \
             -o BatchMode=yes \
             -p "${{ steps.router.outputs.ssh-port }}" \
-            root@127.0.0.1 <<'EOF'
+            root@127.0.0.1 "sh -s '$(date -u '+%Y-%m-%d %H:%M:%S')'" <<'EOF'
           set -eu
+          date -u -s "$1" >/dev/null
           printf 'openwrt\nopenwrt\n' | passwd root
           mkdir -p /opt /tmp/e2e
           ln -sfn /tmp/e2e /opt/tmp
           if [ "$(df -k / | awk 'NR==2{print $4}')" -lt 20480 ]; then
-            cp -a /usr /tmp/usr
-            mount -o bind /tmp/usr /usr
+            cp -a /usr /tmp/e2e-usr
+            mount -o bind /tmp/e2e-usr /usr
           fi
           PKGS="ip-full ipset iptables-nft ip6tables-nft iptables-mod-conntrack-extra iptables-mod-nfqueue kmod-ipt-nat kmod-ipt-ipset kmod-nft-queue kmod-veth kmod-dummy curl ca-bundle bind-dig socat"
+          retry() {
+            n=$1; shift
+            for i in $(seq "$n"); do "$@" && return 0; sleep 3; done
+            return 1
+          }
           if command -v apk >/dev/null 2>&1; then
-            ok=0
-            for i in $(seq 20); do apk update && ok=1 && break; sleep 3; done
-            [ "$ok" -eq 1 ]
-            apk add $PKGS
+            retry 20 apk update
+            retry 3 apk add $PKGS
           else
-            ok=0
-            for i in $(seq 20); do opkg update && ok=1 && break; sleep 3; done
-            [ "$ok" -eq 1 ]
-            opkg install $PKGS
+            retry 20 opkg update
+            retry 3 opkg install $PKGS
           fi
+          uci set network.wan.defaultroute='0'
+          uci commit network
+          ip route del default 2>/dev/null || true
           EOF
 
       - name: Run OpenWrt E2E tests
@@ -227,4 +237,9 @@ jobs:
           E2E_REUSE: '1'
           E2E_SSH_KEY: ${{ steps.router.outputs.ssh-key }}
           E2E_PKG: ${{ steps.build_pkg.outputs.path }}
-        run: go test -count=1 -timeout 50m -v .
+          E2E_UPGRADE_PKG: ${{ steps.build_pkg.outputs.upgrade_path }}
+          E2E_WEBUI_SMOKE: '1'
+        run: |
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
+          test -n "$CHROME_PATH"
+          go test -count=1 -timeout 50m -v .

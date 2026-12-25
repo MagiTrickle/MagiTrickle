@@ -16,6 +16,8 @@ import (
 //	E2E_REUSE=1         use an already running emulator (see emulator-openwrt.sh start) instead of booting one
 //	E2E_KEEP=1          leave the emulator running after the tests
 //	E2E_PKG=path        install this package (.ipk or .apk) instead of building one (alias: E2E_IPK)
+//	E2E_UPGRADE_PKG=p   revision-2 package (.ipk or .apk) for TestOpenWrtLiveUpgrade
+//	E2E_WEBUI_SMOKE=1   run Playwright browser smoke test against the live router WebUI
 //	E2E_SKIP_INSTALL=1  keep the package already installed on the router
 //	E2E_SSH_KEY=path    SSH private key for router authentication (falls back to password)
 //	E2E_GOARCH=arch     override helper GOARCH (auto-detected via uname -m when unset)
