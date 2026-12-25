@@ -19,7 +19,7 @@ type GroupReq struct {
 	Interface string    `json:"interface" example:"nwg0"`
 	Enable    *bool     `json:"enable" example:"true" TODO:"Make required after 1.0.0"`
 	// Priority — чем больше число, тем важнее группа; не задан — 300 у новой группы, прежний у существующей.
-	Priority *uint16 `json:"priority" example:"300" minimum:"1" maximum:"999"`
+	Priority *int `json:"priority" example:"300" minimum:"1" maximum:"999"`
 	RulesReq
 }
 
@@ -29,6 +29,6 @@ type GroupRes struct {
 	Color     string   `json:"color" example:"#ffffff"`
 	Interface string   `json:"interface" example:"nwg0"`
 	Enable    bool     `json:"enable" example:"true"`
-	Priority  uint16   `json:"priority" example:"300"`
+	Priority  int      `json:"priority" example:"300"`
 	RulesRes
 }

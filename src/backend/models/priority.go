@@ -15,7 +15,7 @@ const (
 )
 
 // ValidatePriority проверяет, что приоритет в допустимых границах.
-func ValidatePriority(priority uint16) error {
+func ValidatePriority(priority int) error {
 	if priority < MinPriority || priority > MaxPriority {
 		return fmt.Errorf("priority %d must be between %d and %d", priority, MinPriority, MaxPriority)
 	}

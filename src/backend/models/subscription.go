@@ -20,7 +20,7 @@ type Subscription struct {
 	// FetchInterface — интерфейс, через который скачивается список; пусто — по обычным маршрутам.
 	FetchInterface string              `yaml:"fetch_interface,omitempty"`
 	Enable         bool                `yaml:"enable"`
-	Priority       uint16              `yaml:"priority"`
+	Priority       int                 `yaml:"priority"`
 	URL            string              `yaml:"url"`
 	Interval       uint32              `yaml:"interval"`
 	LastUpdate     uint32              `yaml:"last_update"`

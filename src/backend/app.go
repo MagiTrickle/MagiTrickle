@@ -326,8 +326,8 @@ func groupIndex(groups []*models.Group, id intID.ID) int {
 }
 
 // validateGroups проверяет, что ID групп уникальны и не заняты подписками,
-// а ID правил уникальны внутри каждой группы. ID групп и подписок общие:
-// по ID маршрутизация именует ipset и цепочки.
+// ID правил уникальны внутри каждой группы, а приоритеты в допустимых границах.
+// ID групп и подписок общие: по ID маршрутизация именует ipset и цепочки.
 func validateGroups(groups []*models.Group, subscriptions []*models.Subscription) error {
 	taken := subscriptionIDs(subscriptions)
 	seen := make(map[intID.ID]struct{}, len(groups))
@@ -343,12 +343,16 @@ func validateGroups(groups []*models.Group, subscriptions []*models.Subscription
 		if err := uniqueRuleIDs(group.Rules, func(rule *models.Rule) intID.ID { return rule.ID }); err != nil {
 			return fmt.Errorf("group %s: %w", group.ID, err)
 		}
+		if err := models.ValidatePriority(group.Priority); err != nil {
+			return fmt.Errorf("group %s: %w", group.ID, err)
+		}
 	}
 	return nil
 }
 
 // validateSubscriptions проверяет, что ID подписок уникальны и не заняты
-// группами, а ID правил уникальны внутри каждой подписки.
+// группами, ID правил уникальны внутри каждой подписки, а приоритеты в
+// допустимых границах.
 func validateSubscriptions(subscriptions []*models.Subscription, groups []*models.Group) error {
 	taken := make(map[intID.ID]struct{}, len(groups))
 	for _, group := range groups {
@@ -365,6 +369,9 @@ func validateSubscriptions(subscriptions []*models.Subscription, groups []*model
 		seen[sub.ID] = struct{}{}
 
 		if err := uniqueRuleIDs(sub.Rules, func(rule *models.SubscriptionRule) intID.ID { return rule.ID }); err != nil {
+			return fmt.Errorf("subscription %s: %w", sub.ID, err)
+		}
+		if err := models.ValidatePriority(sub.Priority); err != nil {
 			return fmt.Errorf("subscription %s: %w", sub.ID, err)
 		}
 	}

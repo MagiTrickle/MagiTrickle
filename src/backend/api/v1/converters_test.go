@@ -2,8 +2,10 @@ package v1
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"magitrickle/app"
@@ -82,12 +84,12 @@ func TestGroupFromReqPriority(t *testing.T) {
 	if group, err := GroupFromReq(types.GroupReq{}, existing); err != nil || group.Priority != 500 {
 		t.Errorf("update without priority = %+v, %v, want it unchanged", group, err)
 	}
-	for _, priority := range []uint16{models.MinPriority, models.MaxPriority} {
+	for _, priority := range []int{models.MinPriority, models.MaxPriority} {
 		if group, err := GroupFromReq(types.GroupReq{Priority: &priority}, existing); err != nil || group.Priority != priority {
 			t.Errorf("priority %d = %+v, %v", priority, group, err)
 		}
 	}
-	for _, priority := range []uint16{models.MinPriority - 1, models.MaxPriority + 1} {
+	for _, priority := range []int{-1, models.MinPriority - 1, models.MaxPriority + 1, 70000} {
 		if _, err := GroupFromReq(types.GroupReq{Priority: &priority}, existing); err == nil {
 			t.Errorf("GroupFromReq accepted priority %d", priority)
 		}
@@ -102,12 +104,12 @@ func TestSubscriptionFromReqPriority(t *testing.T) {
 	if sub, err := SubscriptionFromReq(types.SubscriptionReq{}, existing); err != nil || sub.Priority != 500 {
 		t.Errorf("update without priority = %+v, %v, want it unchanged", sub, err)
 	}
-	for _, priority := range []uint16{models.MinPriority, models.MaxPriority} {
+	for _, priority := range []int{models.MinPriority, models.MaxPriority} {
 		if sub, err := SubscriptionFromReq(types.SubscriptionReq{Priority: &priority}, existing); err != nil || sub.Priority != priority {
 			t.Errorf("priority %d = %+v, %v", priority, sub, err)
 		}
 	}
-	for _, priority := range []uint16{models.MinPriority - 1, models.MaxPriority + 1} {
+	for _, priority := range []int{-1, models.MinPriority - 1, models.MaxPriority + 1, 70000} {
 		if _, err := SubscriptionFromReq(types.SubscriptionReq{Priority: &priority}, existing); err == nil {
 			t.Errorf("SubscriptionFromReq accepted priority %d", priority)
 		}
@@ -272,5 +274,65 @@ func TestSubscriptionFromReqResetsTimestampsOnURLChange(t *testing.T) {
 	}
 	if changedWithTimestamp.LastUpdate != fresh || changedWithTimestamp.LastCheck != 0 {
 		t.Fatalf("changed URL with fresh timestamp = (%d, %d), want (%d, 0)", changedWithTimestamp.LastUpdate, changedWithTimestamp.LastCheck, fresh)
+	}
+}
+
+type priorityTestApp struct {
+	app.Main
+	groups []*models.Group
+	subs   []*models.Subscription
+}
+
+func (a *priorityTestApp) Groups() []*models.Group              { return a.groups }
+func (a *priorityTestApp) ReplaceGroups(g []*models.Group) error { a.groups = g; return nil }
+func (a *priorityTestApp) Subscriptions() []*models.Subscription { return a.subs }
+func (a *priorityTestApp) ReplaceSubscriptions(s []*models.Subscription) error {
+	a.subs = s
+	return nil
+}
+func (a *priorityTestApp) SaveConfig() error { return nil }
+
+func TestPutGroupsAndSubscriptionsPriority(t *testing.T) {
+	groupID := intID.ID{1, 2, 3, 4}
+	subID := intID.ID{5, 6, 7, 8}
+	a := &priorityTestApp{
+		groups: []*models.Group{{ID: groupID, Name: "g", Interface: "wg0", Priority: 450}},
+		subs:   []*models.Subscription{{ID: subID, Name: "s", Interface: "wg0", URL: "https://example.com/list.txt", Priority: 250}},
+	}
+	h := NewHandler(a)
+
+	// Обновление без поля priority сохраняет прежнее значение.
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPut, "/groups", strings.NewReader(`{"groups":[{"id":"01020304","name":"g2","interface":"wg0"}]}`))
+	h.PutGroups(w, r)
+	if w.Code != http.StatusOK || a.groups[0].Priority != 450 {
+		t.Fatalf("PUT /groups without priority = %d, priority %d, want 200 and 450", w.Code, a.groups[0].Priority)
+	}
+
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodPut, "/subscriptions?save=false", strings.NewReader(`{"subscriptions":[{"id":"05060708","name":"s2","interface":"wg0","url":"https://example.com/list.txt"}]}`))
+	h.PutSubscriptions(w, r)
+	if w.Code != http.StatusOK || a.subs[0].Priority != 250 {
+		t.Fatalf("PUT /subscriptions without priority = %d, priority %d, want 200 and 250", w.Code, a.subs[0].Priority)
+	}
+
+	// Невалидные приоритеты (включая < 0 и > 65535) отклоняются с доменной ошибкой 400.
+	for _, priority := range []int{-1, 0, 1000, 70000} {
+		w = httptest.NewRecorder()
+		body := fmt.Sprintf(`{"groups":[{"id":"01020304","name":"g","interface":"wg0","priority":%d}]}`, priority)
+		h.PutGroups(w, httptest.NewRequest(http.MethodPut, "/groups", strings.NewReader(body)))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "must be between") {
+			t.Errorf("PUT /groups priority %d = %d %q, want 400 with range message", priority, w.Code, w.Body.String())
+		}
+
+		w = httptest.NewRecorder()
+		body = fmt.Sprintf(`{"subscriptions":[{"id":"05060708","name":"s","interface":"wg0","url":"https://example.com/list.txt","priority":%d}]}`, priority)
+		h.PutSubscriptions(w, httptest.NewRequest(http.MethodPut, "/subscriptions?save=false", strings.NewReader(body)))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "must be between") {
+			t.Errorf("PUT /subscriptions priority %d = %d %q, want 400 with range message", priority, w.Code, w.Body.String())
+		}
+	}
+	if a.groups[0].Priority != 450 || a.subs[0].Priority != 250 {
+		t.Errorf("rejected requests mutated stored priorities: group=%d sub=%d", a.groups[0].Priority, a.subs[0].Priority)
 	}
 }

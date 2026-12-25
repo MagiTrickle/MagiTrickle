@@ -272,6 +272,8 @@ func (t *Table) Pending() bool {
 }
 
 // changed сообщает, отличается ли набор от запрошенного в прошлом Apply.
+// Priority намеренно не учитывается: правка приоритета набора со сломанным
+// маршрутом должна сохраняться и применяться, когда маршрут восстановится.
 func (t *Table) changed(rs rulesets.RuleSet) bool {
 	prev, ok := t.requested[rs.Key()]
 	return !ok || prev.Interface != rs.Interface || !prev.SameRules(rs)
