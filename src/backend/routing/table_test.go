@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"reflect"
 	"testing"
 
@@ -289,7 +290,7 @@ func TestAddAddressesRoutesMatchingRuleSetsByAlias(t *testing.T) {
 		[]string{"cdn.net", "www.example.com"},
 		[]Address{{IP: net.IPv4(4, 4, 4, 4).To4(), TTL: 60}, {IP: net.ParseIP("2001:db8::1"), TTL: 60}},
 	)
-	if want := table.Match([]string{"cdn.net", "www.example.com"}); !reflect.DeepEqual(matches, want) {
+	if want := table.Match([]string{"cdn.net", "www.example.com"}, nil); !reflect.DeepEqual(matches, want) {
 		t.Errorf("AddAddresses matches = %+v, want %+v", matches, want)
 	}
 	if empty := table.AddAddresses([]string{"www.example.com"}, nil); empty != nil {
@@ -713,5 +714,72 @@ func TestDNSDoesNotReplacePermanentHost(t *testing.T) {
 	table.AddAddresses([]string{"example.com"}, []Address{{IP: net.IPv4(1, 1, 1, 1).To4(), TTL: 60}})
 	if ttl := ttlOf(t, router.routes["00000001"], host4(1, 1, 1, 1)); ttl != nil {
 		t.Errorf("DNS answer made a permanent host temporary: %d", *ttl)
+	}
+}
+
+func TestMatchSubnets(t *testing.T) {
+	router := newFakeRouter()
+	table := New(router, recordsCache.New())
+
+	if table.HasSubnets() {
+		t.Fatal("empty table reported HasSubnets = true")
+	}
+	err := table.Apply([]rulesets.RuleSet{
+		ruleSet(1, "wg0", &models.Rule{ID: intID.ID{1}, Type: models.RuleTypeNamespace, Rule: "steamcontent.com", Enable: true}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table.HasSubnets() {
+		t.Fatal("domain-only table reported HasSubnets = true")
+	}
+
+	err = table.Apply([]rulesets.RuleSet{
+		ruleSet(1, "wg0", &models.Rule{ID: intID.ID{1}, Type: models.RuleTypeNamespace, Rule: "steamcontent.com", Enable: true}),
+		ruleSet(2, "wg1",
+			&models.Rule{ID: intID.ID{2}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19", Enable: true},
+			&models.Rule{ID: intID.ID{3}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::/32", Enable: true},
+		),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !table.HasSubnets() {
+		t.Fatal("table with subnets reported HasSubnets = false")
+	}
+
+	// Группа 1 совпала по домену, группа 2 — по subnet и перебила первую;
+	// при AddAddresses в ipset группы 2 обычный хост не дописывается.
+	realV4 := net.IPv4(155, 133, 230, 5).To4()
+	table.AddAddresses([]string{"cache1-waw2.steamcontent.com"}, []Address{{IP: realV4, TTL: 60}})
+	if _, ok := router.routes["00000002"].v4[host4(155, 133, 230, 5)]; ok {
+		t.Error("non-fake IP was redundantly added to subnet route ipset")
+	}
+
+	wantV4 := []Match{
+		{
+			RuleSetID: intID.ID{0, 0, 0, 1},
+			Name:      "cache1-waw2.steamcontent.com",
+			Rule:      rulesets.MatchedRule{ID: intID.ID{1}, Type: models.RuleTypeNamespace, Rule: "steamcontent.com"},
+		},
+		{
+			RuleSetID: intID.ID{0, 0, 0, 2},
+			Name:      "155.133.230.5",
+			Rule:      rulesets.MatchedRule{ID: intID.ID{2}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19"},
+		},
+	}
+	if got := table.Match([]string{"cache1-waw2.steamcontent.com"}, []netip.Addr{netip.MustParseAddr("155.133.230.5")}); !reflect.DeepEqual(got, wantV4) {
+		t.Fatalf("Match v4 = %+v, want %+v", got, wantV4)
+	}
+
+	// IPv6 subnet6.
+	v6 := netip.MustParseAddr("2001:db8::42")
+	wantV6 := []Match{{
+		RuleSetID: intID.ID{0, 0, 0, 2},
+		Name:      "2001:db8::42",
+		Rule:      rulesets.MatchedRule{ID: intID.ID{3}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::/32"},
+	}}
+	if gotV6 := table.Match([]string{"v6.example"}, []netip.Addr{v6}); !reflect.DeepEqual(gotV6, wantV6) {
+		t.Fatalf("Match v6 = %+v, want %+v", gotV6, wantV6)
 	}
 }

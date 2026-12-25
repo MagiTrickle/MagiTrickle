@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"net"
+	"net/netip"
 	"testing"
 
 	"magitrickle/models"
@@ -161,6 +162,69 @@ func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 	entries := a.dnsJournal.Since(0)
 	if len(entries) != 1 || entries[0].Name != "ya.ru" || len(entries[0].Matches) != 1 || entries[0].Matches[0].Rule != "ya.ru" {
 		t.Fatalf("unexpected journal entries: %+v", entries)
+	}
+}
+
+func TestJournalRecordsSubnetMatches(t *testing.T) {
+	a := newRunningApp(t, &fakeRouter{})
+	a.recordsCache = recordsCache.New()
+	a.dnsJournal = dnsJournal.New(10, 0)
+	defaults := *a.cfg()
+	defaults.DNSProxy.DisableDropAAAA = true
+	a.config.Store(&defaults)
+
+	err := a.ReplaceGroups([]*models.Group{{
+		ID: intID.ID{0x24, 0x10, 0xcb, 0xbd}, Name: "Steam", Interface: "wg0", Enable: true,
+		Rules: []*models.Rule{
+			{ID: intID.ID{0x11}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19", Enable: true},
+			{ID: intID.ID{0x12}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::/32", Enable: true},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var v4 dns.Msg
+	v4.SetQuestion("cache1-waw2.steamcontent.com.", dns.TypeA)
+	v4.Response = true
+	v4.Answer = []dns.RR{
+		&dns.A{Hdr: dns.RR_Header{Name: "cache1-waw2.steamcontent.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 9048}, A: net.ParseIP("155.133.230.5").To4()},
+	}
+	if _, err := a.dnsResponseHook(nil, dns.Msg{}, v4, "udp"); err != nil {
+		t.Fatal(err)
+	}
+
+	var v6 dns.Msg
+	v6.SetQuestion("v6.steamcontent.com.", dns.TypeAAAA)
+	v6.Response = true
+	v6.Answer = []dns.RR{
+		&dns.AAAA{Hdr: dns.RR_Header{Name: "v6.steamcontent.com.", Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60}, AAAA: net.ParseIP("2001:db8::5")},
+	}
+	if _, err := a.dnsResponseHook(nil, dns.Msg{}, v6, "udp"); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := a.dnsJournal.Since(0)
+	if len(entries) != 2 {
+		t.Fatalf("journal has %d entries, want 2", len(entries))
+	}
+	if len(entries[0].Matches) != 1 {
+		t.Fatalf("v4 matches = %+v, want 1", entries[0].Matches)
+	}
+	m4 := entries[0].Matches[0]
+	if m4.ID != "2410cbbd" || m4.RuleID != "11000000" || m4.RuleType != models.RuleTypeSubnet || m4.Rule != "155.133.224.0/19" || m4.Domain != "155.133.230.5" {
+		t.Errorf("v4 match = %+v", m4)
+	}
+	if len(entries[0].Addrs) != 1 || entries[0].Addrs[0] != netip.MustParseAddr("155.133.230.5") {
+		t.Errorf("v4 addrs = %v", entries[0].Addrs)
+	}
+
+	if len(entries[1].Matches) != 1 {
+		t.Fatalf("v6 matches = %+v, want 1", entries[1].Matches)
+	}
+	m6 := entries[1].Matches[0]
+	if m6.ID != "2410cbbd" || m6.RuleID != "12000000" || m6.RuleType != models.RuleTypeSubnet6 || m6.Rule != "2001:db8::/32" || m6.Domain != "2001:db8::5" {
+		t.Errorf("v6 match = %+v", m6)
 	}
 }
 

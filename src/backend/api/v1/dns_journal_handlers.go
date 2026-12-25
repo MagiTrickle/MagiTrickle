@@ -96,7 +96,7 @@ func (h *Handler) DNSJournal(w http.ResponseWriter, r *http.Request) {
 			// Правила могли измениться после запросов: записи из буфера показывают, куда такие ответы
 			// ушли бы сейчас. Since возвращает копии, сам журнал не меняется.
 			for i := range entries {
-				entries[i].Matches = h.app.MatchDNSNames(entries[i].Names)
+				entries[i].Matches = h.app.MatchDNS(entries[i].Names, entries[i].Addrs)
 			}
 			backlog = false
 		}

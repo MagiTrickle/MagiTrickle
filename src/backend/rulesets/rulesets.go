@@ -27,6 +27,7 @@ type RuleSet struct {
 	Subscription bool
 	Domains      *Matcher       // все правила, кроме подсетей
 	Subnets      []netip.Prefix // правила subnet и subnet6
+	subnetRules  []MatchedRule  // метаданные правил из Subnets в том же порядке
 
 	// hosts — одиночные адреса из Subnets: они бессрочны, и временная
 	// запись из DNS не должна их вытеснять.
@@ -85,23 +86,34 @@ func (rs RuleSet) Find(names []string) (name string, rule MatchedRule, ok bool) 
 	return "", MatchedRule{}, false
 }
 
+// FindAddr возвращает первое subnet-правило набора, содержащее addr.
+func (rs RuleSet) FindAddr(addr netip.Addr) (MatchedRule, bool) {
+	for i, rule := range rs.subnetRules {
+		if i < len(rs.Subnets) && rs.Subnets[i].Contains(addr) {
+			return rule, true
+		}
+	}
+	return MatchedRule{}, false
+}
+
 func (rs *RuleSet) add(id intID.ID, ruleType, rule string) {
 	switch ruleType {
 	case models.RuleTypeSubnet:
 		if prefix, ok := parsePrefix(rule); ok && prefix.Addr().Is4() {
-			rs.addSubnet(prefix)
+			rs.addSubnet(prefix, MatchedRule{ID: id, Type: ruleType, Rule: rule})
 		}
 	case models.RuleTypeSubnet6:
 		if prefix, ok := parsePrefix(rule); ok && prefix.Addr().Is6() {
-			rs.addSubnet(prefix)
+			rs.addSubnet(prefix, MatchedRule{ID: id, Type: ruleType, Rule: rule})
 		}
 	default:
 		rs.Domains.add(id, ruleType, rule)
 	}
 }
 
-func (rs *RuleSet) addSubnet(prefix netip.Prefix) {
+func (rs *RuleSet) addSubnet(prefix netip.Prefix, rule MatchedRule) {
 	rs.Subnets = append(rs.Subnets, prefix)
+	rs.subnetRules = append(rs.subnetRules, rule)
 	if prefix.IsSingleIP() {
 		if rs.hosts == nil {
 			rs.hosts = make(map[netip.Addr]struct{})

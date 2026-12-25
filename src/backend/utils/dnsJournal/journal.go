@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -34,7 +35,7 @@ type Match struct {
 	RuleID       string
 	RuleType     string
 	Rule         string
-	// Domain — имя из ответа, подпавшее под правило.
+	// Domain — имя или IP-адрес из ответа, подпавшие под правило.
 	Domain string
 }
 
@@ -51,6 +52,8 @@ type Entry struct {
 	DroppedAAAA bool
 	// Names — имена, по которым ответ сопоставляется с правилами: вопрос и вся цепочка ответа.
 	Names []string
+	// Addrs — реальные IP-адреса ответа для сопоставления с правилами подсетей.
+	Addrs []netip.Addr
 	// Matches — совпавшие наборы в порядке применения: действует последний.
 	Matches []Match
 }

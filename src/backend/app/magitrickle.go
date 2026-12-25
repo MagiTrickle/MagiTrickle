@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 
 	"magitrickle/models"
@@ -63,8 +64,8 @@ type SubscriptionSyncResult struct {
 type Main interface {
 	Config() models.AppConfig
 	DNSJournal() *dnsJournal.Journal
-	// MatchDNSNames — куда сейчас ушли бы ответы с этими именами (см. dnsJournal.Entry.Matches).
-	MatchDNSNames(names []string) []dnsJournal.Match
+	// MatchDNS — куда сейчас ушли бы ответы с этими именами и адресами (см. dnsJournal.Entry.Matches).
+	MatchDNS(names []string, addrs []netip.Addr) []dnsJournal.Match
 
 	// Группы и подписки, которые возвращает Main, после публикации не
 	// изменяются: их можно читать без блокировок, но менять нельзя. Изменения
