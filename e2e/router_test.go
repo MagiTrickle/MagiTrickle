@@ -24,9 +24,22 @@ type Router struct {
 }
 
 func dialRouter(addr string) (*Router, error) {
+	var auth []ssh.AuthMethod
+	if keyPath := os.Getenv("E2E_SSH_KEY"); keyPath != "" {
+		key, err := os.ReadFile(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("read E2E_SSH_KEY: %w", err)
+		}
+		signer, err := ssh.ParsePrivateKey(key)
+		if err != nil {
+			return nil, fmt.Errorf("parse E2E_SSH_KEY: %w", err)
+		}
+		auth = append(auth, ssh.PublicKeys(signer))
+	}
+	auth = append(auth, ssh.Password(sshPass))
 	cfg := &ssh.ClientConfig{
 		User:            sshUser,
-		Auth:            []ssh.AuthMethod{ssh.Password(sshPass)},
+		Auth:            auth,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         10 * time.Second,
 	}

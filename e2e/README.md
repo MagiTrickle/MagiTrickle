@@ -71,5 +71,6 @@ Playwright tests (`test:e2e:mt:kn`).
 
 ## CI
 
-The suite is not run in CI: it needs QEMU with KVM. Run it locally before merging changes to the netfilter, DNS proxy,
-API or packaging code.
+The suite runs in `.github/workflows/check.yml` (`e2e_openwrt` job) via `spatiumstas/action-router-emulator@v1` against
+real emulated OpenWrt firmware: ARM64 (`aarch64_cortex-a53`, 24.10.5 `.ipk` and 25.12.5 `.apk`) and MIPS
+(`mipsel_24kc`, 24.10.5 `.ipk`). It can also be run locally on an x86_64 KVM VM as described above.

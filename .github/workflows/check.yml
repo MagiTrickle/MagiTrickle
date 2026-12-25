@@ -6,6 +6,7 @@ on:
       - '**.md'
       - '.github/**'
       - '!.github/workflows/check.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -95,3 +96,135 @@ jobs:
           cd src/frontend
           PW_PREVIEW_DIR="$ROOT/.build/frontend-magitrickle" bun run test:e2e:mt --workers=2
           PW_PREVIEW_DIR="$ROOT/.build/frontend-magitrickle-keenetic" bun run test:e2e:mt:kn --workers=2
+
+  e2e_openwrt:
+    name: OpenWrt E2E (${{ matrix.openwrt }} / ${{ matrix.arch }} / ${{ matrix.pkg_type }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - openwrt: '24.10.5'
+            preset: xiaomi-redmi-ax6000
+            arch: aarch64
+            config: config/openwrt/aarch64_cortex-a53.config
+            pkg_type: ipk
+            make_target: package_ipk
+          - openwrt: '25.12.5'
+            preset: cudy-wr3000p-v1
+            arch: aarch64
+            config: config/openwrt/aarch64_cortex-a53.config
+            pkg_type: apk
+            make_target: package_apk
+          - openwrt: '24.10.5'
+            preset: zbtlink-zbt-wg3526-16m
+            arch: mipsel
+            config: config/openwrt/mipsel_24kc.config
+            pkg_type: ipk
+            make_target: package_ipk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: true
+
+      - uses: ./src/frontend
+        with:
+          target: magitrickle
+          reuse: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: |
+            src/backend/go.sum
+            e2e/go.sum
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot upx
+
+      - name: Build apk-tools
+        if: ${{ matrix.pkg_type == 'apk' }}
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config libssl-dev zlib1g-dev libzstd-dev
+          git clone --depth 1 --branch v3.0.7 https://github.com/alpinelinux/apk-tools.git /tmp/apk-tools
+          cd /tmp/apk-tools
+          meson setup build -Dpython=disabled -Dtests=disabled -Ddocs=disabled
+          ninja -C build
+          sudo ninja -C build install
+          sudo ldconfig
+
+      - name: Build OpenWrt package
+        id: build_pkg
+        run: |
+          mkdir -p .build
+          make --no-print-directory _return_export_dynamic_env > .build/package.env
+          set -a
+          . .build/package.env
+          set +a
+          mv src/frontend/dist/magitrickle .build/frontend-magitrickle
+          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle
+          cp "${{ matrix.config }}" .config
+          export PREBUILT_WEBUI=.build/frontend-magitrickle
+          make build ${{ matrix.make_target }}
+          pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.${{ matrix.pkg_type }}" | head -n1)
+          test -n "$pkg"
+          echo "path=$(realpath "$pkg")" >> "$GITHUB_OUTPUT"
+
+      - name: Start OpenWrt ${{ matrix.openwrt }} (${{ matrix.preset }})
+        id: router
+        uses: spatiumstas/action-router-emulator@v1
+        with:
+          preset: ${{ matrix.preset }}
+          openwrt-version: ${{ matrix.openwrt }}
+          wan-mode: user
+          lan-mode: user
+          lan-forwards: '8022:22,8081:8080,8053:53'
+          lan-extra: ',hostfwd=udp:127.0.0.1:8053-192.168.1.1:53'
+
+      - name: Prepare OpenWrt environment
+        run: |
+          ssh -i "${{ steps.router.outputs.ssh-key }}" \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o BatchMode=yes \
+            -p "${{ steps.router.outputs.ssh-port }}" \
+            root@127.0.0.1 <<'EOF'
+          set -eu
+          printf 'openwrt\nopenwrt\n' | passwd root
+          mkdir -p /opt /tmp/e2e
+          ln -sfn /tmp/e2e /opt/tmp
+          if [ "$(df -k / | awk 'NR==2{print $4}')" -lt 20480 ]; then
+            cp -a /usr /tmp/usr
+            mount -o bind /tmp/usr /usr
+          fi
+          PKGS="ip-full ipset iptables-nft ip6tables-nft iptables-mod-conntrack-extra iptables-mod-nfqueue kmod-ipt-nat kmod-ipt-ipset kmod-nft-queue kmod-veth kmod-dummy curl ca-bundle bind-dig socat"
+          if command -v apk >/dev/null 2>&1; then
+            ok=0
+            for i in $(seq 20); do apk update && ok=1 && break; sleep 3; done
+            [ "$ok" -eq 1 ]
+            apk add $PKGS
+          else
+            ok=0
+            for i in $(seq 20); do opkg update && ok=1 && break; sleep 3; done
+            [ "$ok" -eq 1 ]
+            opkg install $PKGS
+          fi
+          EOF
+
+      - name: Run OpenWrt E2E tests
+        working-directory: e2e
+        env:
+          E2E_REUSE: '1'
+          E2E_SSH_KEY: ${{ steps.router.outputs.ssh-key }}
+          E2E_PKG: ${{ steps.build_pkg.outputs.path }}
+        run: go test -count=1 -timeout 50m -v .

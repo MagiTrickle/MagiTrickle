@@ -26,7 +26,9 @@ func restoreServiceState(t *testing.T) {
 
 func TestOpenWrtServiceIsEnabledByPackage(t *testing.T) {
 	restoreServiceState(t)
-	rt.MustRun(t, "opkg install --force-reinstall "+ipkOnDisk)
+	if out, err := pkgInstall(true); err != nil {
+		t.Fatalf("package reinstall failed: %v\n%s", err, out)
+	}
 	rt.MustRun(t, initd+" enabled")
 	WaitFor(t, 20*time.Second, "daemon started by the package", func() bool { return pidOf(t) != "" })
 	WaitFor(t, 20*time.Second, "API", func() bool {
@@ -76,23 +78,22 @@ func TestOpenWrtProcdRespawnsKilledDaemon(t *testing.T) {
 func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
 	restoreServiceState(t)
 	StopAll(t)
-	conf := rt.MustRun(t, "cat "+opkgInfo+"/magitrickle.conffiles")
-	for _, f := range []string{configPath, pkgConf} {
-		if !strings.Contains(conf, f) {
-			t.Errorf("%s is not a conffile: %s", f, conf)
-		}
-	}
+	checkConffiles(t)
 	marker := DaemonConfig{LogLevel: "warn"}.YAML() + "# e2e-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
 	rt.MustRun(t, "uci set magitrickle.main.user=e2euser && uci commit magitrickle")
-	rt.MustRun(t, "opkg install --force-reinstall "+ipkOnDisk+" 2>&1")
+	t.Cleanup(func() {
+		rt.Run("uci set magitrickle.main.user=root; uci commit magitrickle; rm -f " + configPath + ".apk-new " + pkgConf + ".apk-new")
+	})
+	if out, err := pkgInstall(true); err != nil {
+		t.Fatalf("package upgrade failed: %v\n%s", err, out)
+	}
 	if got := rt.MustRun(t, "cat "+configPath); !strings.Contains(got, "# e2e-marker") {
 		t.Errorf("config.yaml was overwritten by the upgrade:\n%s", got)
 	}
 	if got := rt.MustRun(t, "uci get magitrickle.main.user"); strings.TrimSpace(got) != "e2euser" {
 		t.Errorf("UCI config was overwritten by the upgrade: %q", got)
 	}
-	rt.MustRun(t, "uci set magitrickle.main.user=root && uci commit magitrickle")
 }
 
 // sysupgrade keeps what keep.d lists, so the config must be there.
@@ -108,12 +109,14 @@ func TestOpenWrtSysupgradeKeepList(t *testing.T) {
 // Removing the package stops the daemon (prerm) and takes the DNS interception with it.
 func TestOpenWrtRemoveStopsDaemon(t *testing.T) {
 	restoreServiceState(t)
-	t.Cleanup(func() { rt.Run("opkg install " + ipkOnDisk) })
+	t.Cleanup(func() { _, _ = pkgInstall(false) })
 	StopAll(t)
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
 	rt.MustRun(t, initd+" start")
 	WaitFor(t, 20*time.Second, "daemon", func() bool { return pidOf(t) != "" })
-	rt.MustRun(t, "opkg remove magitrickle")
+	if out, err := pkgRemove(); err != nil {
+		t.Fatalf("package remove failed: %v\n%s", err, out)
+	}
 	WaitFor(t, 15*time.Second, "daemon stopped by prerm", func() bool { return pidOf(t) == "" })
 	if out, _ := rt.Run("iptables-save | grep -c MT_"); strings.TrimSpace(out) != "0" {
 		t.Errorf("iptables rules left after removal: %s", out)

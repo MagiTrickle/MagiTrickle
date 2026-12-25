@@ -18,11 +18,99 @@ var (
 	initd      = "/etc/init.d/magitrickle"
 	pkgConf    = "/etc/config/magitrickle"
 	opkgInfo   = "/usr/lib/opkg/info"
+	apkInfo    = "/lib/apk/packages"
 	// lanIface is the LAN bridge: a valid routing target that is always there.
 	lanIface = "br-lan"
 
-	ipkOnDisk = "/opt/tmp/magitrickle.ipk"
+	useAPK    bool
+	pkgOnDisk = "/opt/tmp/magitrickle.ipk"
 )
+
+func detectPkgManager() {
+	if _, err := rt.Run("command -v apk >/dev/null 2>&1"); err == nil {
+		useAPK = true
+		pkgOnDisk = "/opt/tmp/magitrickle.apk"
+		return
+	}
+	useAPK = false
+	pkgOnDisk = "/opt/tmp/magitrickle.ipk"
+}
+
+func pkgInstall(reinstall bool) (string, error) {
+	if useAPK {
+		if reinstall {
+			// apk skips same-version local files; del without --purge keeps modified /etc files.
+			return rt.Run("apk del magitrickle >/dev/null 2>&1; apk add --allow-untrusted " + pkgOnDisk)
+		}
+		return rt.Run("apk add --allow-untrusted " + pkgOnDisk)
+	}
+	if reinstall {
+		return rt.Run("opkg install --force-reinstall " + pkgOnDisk + " 2>&1")
+	}
+	return rt.Run("opkg install " + pkgOnDisk + " 2>&1")
+}
+
+func pkgRemove() (string, error) {
+	if useAPK {
+		return rt.Run("apk del magitrickle")
+	}
+	return rt.Run("opkg remove magitrickle")
+}
+
+func pkgCheckInstalled(t testing.TB) {
+	t.Helper()
+	if useAPK {
+		if out := rt.MustRun(t, "apk info -e magitrickle"); !strings.Contains(out, "magitrickle") {
+			t.Errorf("apk info -e: %s", out)
+		}
+		return
+	}
+	if out := rt.MustRun(t, "opkg status magitrickle"); !strings.Contains(out, "installed") {
+		t.Errorf("opkg status: %s", out)
+	}
+}
+
+func pkgFiles(t testing.TB) string {
+	t.Helper()
+	if useAPK {
+		return rt.MustRun(t, "apk info -L magitrickle")
+	}
+	return rt.MustRun(t, "opkg files magitrickle")
+}
+
+func checkConffiles(t testing.TB) {
+	t.Helper()
+	infoDir := opkgInfo
+	if useAPK {
+		infoDir = apkInfo
+	}
+	conf := rt.MustRun(t, "cat "+infoDir+"/magitrickle.conffiles")
+	lines := strings.Split(conf, "\n")
+	for _, f := range []string{configPath, pkgConf} {
+		matched := false
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == f || (strings.HasSuffix(line, "/") && strings.HasPrefix(f, line)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%s is not a conffile: %s", f, conf)
+		}
+	}
+}
+
+func pkgExtractConfig(t testing.TB) string {
+	t.Helper()
+	if useAPK {
+		const dir = "/opt/tmp/pkg-extract"
+		rt.MustRun(t, "rm -rf "+dir+" && mkdir -p "+dir+" && apk extract --allow-untrusted --destination "+dir+" "+pkgOnDisk+" >/dev/null")
+		t.Cleanup(func() { rt.Run("rm -rf " + dir) })
+		return rt.MustRun(t, "cat "+dir+configPath)
+	}
+	return rt.MustRun(t, "tar -xzOf "+pkgOnDisk+" ./data.tar.gz | tar -xzO ."+configPath)
+}
 
 // newVPN creates a dummy device standing in for a tunnel: the daemon only looks at the device, its address and routes.
 func newVPN(t testing.TB, dev string) {
