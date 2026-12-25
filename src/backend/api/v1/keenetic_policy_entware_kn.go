@@ -14,15 +14,22 @@ import (
 	"magitrickle/models"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog/log"
 )
 
-const keeneticPolicyReqLimit = 4096
+const (
+	keeneticPolicyReqLimit = 4096
+	keeneticTokenReqLimit  = 8192
+)
 
 func (h *Handler) registerKeeneticRoutes(r chi.Router) {
 	r.Route("/keenetic", func(r chi.Router) {
 		r.Get("/policies", h.GetKeeneticPolicies)
 		r.Get("/policy", h.GetKeeneticPolicy)
 		r.Put("/policy", h.PutKeeneticPolicy)
+		r.Get("/token", h.GetKeeneticToken)
+		r.Put("/token", h.PutKeeneticToken)
+		r.Delete("/token", h.DeleteKeeneticToken)
 	})
 }
 
@@ -62,6 +69,7 @@ func (h *Handler) GetKeeneticPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 	policies, err := ctrl.ListKeeneticPolicies(r.Context())
 	if err != nil {
+		log.Debug().Err(err).Msg("failed to list keenetic policies")
 		utils.WriteJson(w, http.StatusBadGateway, types.KeeneticPolicyErrorRes{
 			Code:  "KEENETIC_RCI_UNAVAILABLE",
 			Error: "Cannot read Keenetic policies through the local RCI API",
@@ -170,4 +178,94 @@ func (h *Handler) PutKeeneticPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	utils.WriteJson(w, http.StatusOK, respFromKeeneticStatus(status))
+}
+
+// GetKeeneticToken
+//
+//	@Summary		Статус RCI-токена Keenetic
+//	@Description	Возвращает, задан ли RCI-токен для запросов к локальному RCI API Keenetic
+//	@Tags			keenetic
+//	@Produce		json
+//	@Success		200	{object}	types.KeeneticRCITokenRes
+//	@Router			/api/v1/keenetic/token [get]
+func (h *Handler) GetKeeneticToken(w http.ResponseWriter, r *http.Request) {
+	ctrl, ok := h.keeneticController()
+	if !ok {
+		utils.WriteError(w, http.StatusNotFound, "keenetic RCI token is not supported")
+		return
+	}
+	utils.WriteJson(w, http.StatusOK, types.KeeneticRCITokenRes{Configured: ctrl.HasKeeneticRCIToken()})
+}
+
+// PutKeeneticToken
+//
+//	@Summary		Сохранить RCI-токен Keenetic
+//	@Description	Сохраняет или очищает (при пустой строке) RCI-токен для локального RCI API Keenetic
+//	@Tags			keenetic
+//	@Accept			json
+//	@Produce		json
+//	@Param			json	body		types.KeeneticRCITokenReq	true	"RCI токен"
+//	@Success		200		{object}	types.KeeneticRCITokenRes
+//	@Failure		400		{object}	types.ErrorRes
+//	@Failure		500		{object}	types.ErrorRes
+//	@Router			/api/v1/keenetic/token [put]
+func (h *Handler) PutKeeneticToken(w http.ResponseWriter, r *http.Request) {
+	ctrl, ok := h.keeneticController()
+	if !ok {
+		utils.WriteError(w, http.StatusNotFound, "keenetic RCI token is not supported")
+		return
+	}
+
+	dec := json.NewDecoder(io.LimitReader(r.Body, keeneticTokenReqLimit+1))
+	dec.DisallowUnknownFields()
+	var req types.KeeneticRCITokenReq
+	if err := dec.Decode(&req); err != nil || req.Token == nil {
+		utils.WriteError(w, http.StatusBadRequest, "Expected token (string)")
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		utils.WriteError(w, http.StatusBadRequest, "Expected a single JSON object")
+		return
+	}
+
+	if *req.Token == "" {
+		if err := ctrl.DeleteKeeneticRCIToken(); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		utils.WriteJson(w, http.StatusOK, types.KeeneticRCITokenRes{Configured: false})
+		return
+	}
+
+	if err := ctrl.SetKeeneticRCIToken(*req.Token); err != nil {
+		if errors.Is(err, app.ErrKeeneticRCITokenInvalid) {
+			utils.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		utils.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	utils.WriteJson(w, http.StatusOK, types.KeeneticRCITokenRes{Configured: true})
+}
+
+// DeleteKeeneticToken
+//
+//	@Summary		Удалить RCI-токен Keenetic
+//	@Description	Удаляет сохранённый RCI-токен Keenetic
+//	@Tags			keenetic
+//	@Produce		json
+//	@Success		200	{object}	types.KeeneticRCITokenRes
+//	@Failure		500	{object}	types.ErrorRes
+//	@Router			/api/v1/keenetic/token [delete]
+func (h *Handler) DeleteKeeneticToken(w http.ResponseWriter, r *http.Request) {
+	ctrl, ok := h.keeneticController()
+	if !ok {
+		utils.WriteError(w, http.StatusNotFound, "keenetic RCI token is not supported")
+		return
+	}
+	if err := ctrl.DeleteKeeneticRCIToken(); err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	utils.WriteJson(w, http.StatusOK, types.KeeneticRCITokenRes{Configured: false})
 }

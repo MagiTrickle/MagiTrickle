@@ -23,8 +23,9 @@ var (
 	ErrSubscriptionFetch    = errors.New("subscription fetch failed")
 	ErrSubscriptionChanged  = errors.New("subscription was changed while it was being fetched")
 
-	ErrKeeneticPolicyInvalid  = errors.New("invalid keenetic policy settings")
-	ErrKeeneticRCIUnavailable = errors.New("keenetic RCI is unavailable")
+	ErrKeeneticPolicyInvalid   = errors.New("invalid keenetic policy settings")
+	ErrKeeneticRCIUnavailable  = errors.New("keenetic RCI is unavailable")
+	ErrKeeneticRCITokenInvalid = errors.New("invalid keenetic RCI token")
 )
 
 const (
@@ -53,6 +54,9 @@ type KeeneticPolicyController interface {
 	ListKeeneticPolicies(ctx context.Context) ([]models.KeeneticPolicy, error)
 	KeeneticPolicyStatus() models.KeeneticPolicyStatus
 	SetKeeneticPolicy(ctx context.Context, settings models.AppConfigKeeneticPolicy) (models.KeeneticPolicyStatus, error)
+	HasKeeneticRCIToken() bool
+	SetKeeneticRCIToken(token string) error
+	DeleteKeeneticRCIToken() error
 }
 
 type SubscriptionSyncResult struct {

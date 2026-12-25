@@ -19,6 +19,9 @@ func TestKeeneticPolicyNotExposedOnOpenWrt(t *testing.T) {
 		{http.MethodGet, "/keenetic/policies"},
 		{http.MethodGet, "/keenetic/policy"},
 		{http.MethodPut, "/keenetic/policy"},
+		{http.MethodGet, "/keenetic/token"},
+		{http.MethodPut, "/keenetic/token"},
+		{http.MethodDelete, "/keenetic/token"},
 	} {
 		if got := api.Status(t, tc.method, tc.path, nil); got != http.StatusNotFound {
 			t.Errorf("%s %s = %d, want 404 on openwrt build", tc.method, tc.path, got)
@@ -28,4 +31,8 @@ func TestKeeneticPolicyNotExposedOnOpenWrt(t *testing.T) {
 
 func TestKeeneticPolicyFiltering(t *testing.T) {
 	t.Skip("requires entware_kn build and Keenetic RCI (http://127.0.0.1:79/rci/show/ip/policy); OpenWrt emulator builds the openwrt target without entware_kn")
+}
+
+func TestKeeneticRCIAuthToken(t *testing.T) {
+	t.Skip("requires entware_kn build and Keenetic RCI (http://127.0.0.1:79/rci/); OpenWrt emulator builds the openwrt target without entware_kn")
 }

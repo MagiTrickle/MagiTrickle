@@ -57,12 +57,13 @@ the helper (`helper ask`, `helper echo`), which sends raw frames. The same CDN a
 and directly, and the answer tells which way the packet took and what source address the server saw. Every path check
 sends 50 packets in one connection.
 
-## Keenetic policy filter
+## Keenetic policy filter & RCI auth
 
 The OpenWrt VM builds and installs the `openwrt` target (without `entware_kn`), so `keenetic_policy_test.go` checks
 that `/api/v1/keenetic/*` routes stay disabled and an imported `keeneticPolicy` block does not break startup; full
-RCI-driven policy filtering (`TestKeeneticPolicyFiltering`) is skipped on the OpenWrt emulator and covered by backend
-unit tests (`go test -tags "testing entware_kn" ./...`) and Playwright tests (`test:e2e:mt:kn`).
+RCI-driven policy filtering (`TestKeeneticPolicyFiltering`) and Keenetic RCI token auth (`TestKeeneticRCIAuthToken`)
+are skipped on the OpenWrt emulator and covered by backend unit tests (`go test -tags "testing entware_kn" ./...`) and
+Playwright tests (`test:e2e:mt:kn`).
 
 ## Coverage
 

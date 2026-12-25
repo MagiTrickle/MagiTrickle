@@ -210,6 +210,25 @@ func (a *App) ListKeeneticPolicies(ctx context.Context) ([]models.KeeneticPolicy
 	return policies, nil
 }
 
+func (a *App) HasKeeneticRCIToken() bool {
+	return interfaces.HasKeeneticRCIToken()
+}
+
+func (a *App) SetKeeneticRCIToken(token string) error {
+	if err := interfaces.SetKeeneticRCIToken(token); err != nil {
+		if errors.Is(err, interfaces.ErrInvalidKeeneticRCIToken) {
+			return app.ErrKeeneticRCITokenInvalid
+		}
+		return err
+	}
+	a.requestKeeneticPolicySync()
+	return nil
+}
+
+func (a *App) DeleteKeeneticRCIToken() error {
+	return interfaces.DeleteKeeneticRCIToken()
+}
+
 // KeeneticPolicyStatus returns current policy filter settings and runtime state.
 func (a *App) KeeneticPolicyStatus() models.KeeneticPolicyStatus {
 	a.keeneticPolicy.mu.Lock()

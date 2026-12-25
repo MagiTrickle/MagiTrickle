@@ -44,3 +44,11 @@ type KeeneticPolicyApplyErrorRes struct {
 	Settings KeeneticPolicySettings `json:"settings"`
 	Runtime  KeeneticPolicyRuntime  `json:"runtime"`
 }
+
+type KeeneticRCITokenRes struct {
+	Configured bool `json:"configured" example:"true"`
+}
+
+type KeeneticRCITokenReq struct {
+	Token *string `json:"token"`
+}

@@ -11,11 +11,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"magitrickle/constant"
 	"magitrickle/models"
 )
 
@@ -23,15 +26,21 @@ const (
 	keeneticRCIBaseURL        = "http://127.0.0.1:79"
 	keeneticRCIDialTimeout    = 500 * time.Millisecond
 	keeneticRCITimeout        = 2 * time.Second
+	keeneticRCITokenHeader    = "X-NDMA-TKN"
+	keeneticRCITokenFileName  = "keenetic-rci.token"
+	keeneticRCITokenMaxBytes  = 4096
 	keeneticPolicyBodyLimit   = 1 << 20 // 1 MiB
 	keeneticPolicyListLimit   = 256
 	keeneticPolicyMarkMask    = 0x0fffffff
 	keeneticPolicyMaxNameSize = 256
 )
 
+var ErrInvalidKeeneticRCIToken = errors.New("invalid keenetic RCI token")
+
 type KeeneticRouterSpecificAPI struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL   string
+	Client    *http.Client
+	TokenPath string
 }
 
 type keeneticInterfaceMeta struct {
@@ -78,10 +87,7 @@ func NewKeeneticRouterSpecificAPI() *KeeneticRouterSpecificAPI {
 }
 
 func (a *KeeneticRouterSpecificAPI) GetIfaceAliases() (map[string]string, error) {
-	client := a.httpClient()
-	baseURL := a.baseURL()
-
-	interfaces, err := a.interfaceList(client, baseURL)
+	interfaces, err := a.interfaceList()
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +98,7 @@ func (a *KeeneticRouterSpecificAPI) GetIfaceAliases() (map[string]string, error)
 	}
 	sort.Strings(interfaceIDs) // map order would make the choice between duplicate system names random
 
-	systemNames, err := a.interfaceSystemNames(client, baseURL, interfaceIDs)
+	systemNames, err := a.interfaceSystemNames(interfaceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -134,16 +140,120 @@ func (a *KeeneticRouterSpecificAPI) httpClient() *http.Client {
 	return newKeeneticHTTPClient()
 }
 
-// GetPolicies queries Keenetic RCI (/rci/show/ip/policy) and returns normalized policies sorted by ID.
-func (a *KeeneticRouterSpecificAPI) GetPolicies(ctx context.Context) ([]models.KeeneticPolicy, error) {
+func (a *KeeneticRouterSpecificAPI) tokenPath() string {
+	if a != nil && a.TokenPath != "" {
+		return a.TokenPath
+	}
+	return filepath.Join(constant.AppStateDir, keeneticRCITokenFileName)
+}
+
+func validateKeeneticRCIToken(raw string) (string, error) {
+	token := strings.TrimSuffix(raw, "\r\n")
+	if len(token) == len(raw) {
+		token = strings.TrimSuffix(raw, "\n")
+	}
+	if len(token) == 0 || len(token) > keeneticRCITokenMaxBytes {
+		return "", ErrInvalidKeeneticRCIToken
+	}
+	for i := 0; i < len(token); i++ {
+		if token[i] < 0x21 || token[i] > 0x7e {
+			return "", ErrInvalidKeeneticRCIToken
+		}
+	}
+	return token, nil
+}
+
+func (a *KeeneticRouterSpecificAPI) readToken() (string, error) {
+	data, err := os.ReadFile(a.tokenPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", errors.New("failed to read keenetic RCI token")
+	}
+	return validateKeeneticRCIToken(string(data))
+}
+
+func (a *KeeneticRouterSpecificAPI) HasToken() bool {
+	tok, err := a.readToken()
+	return err == nil && tok != ""
+}
+
+func (a *KeeneticRouterSpecificAPI) SetToken(raw string) error {
+	token, err := validateKeeneticRCIToken(raw)
+	if err != nil {
+		return err
+	}
+	p := a.tokenPath()
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create keenetic RCI token dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, keeneticRCITokenFileName+".*")
+	if err != nil {
+		return fmt.Errorf("create temp keenetic RCI token: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod keenetic RCI token: %w", err)
+	}
+	if _, err := tmp.WriteString(token); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write keenetic RCI token: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close keenetic RCI token: %w", err)
+	}
+	if err := os.Rename(tmpPath, p); err != nil {
+		return fmt.Errorf("save keenetic RCI token: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+func (a *KeeneticRouterSpecificAPI) DeleteToken() error {
+	if err := os.Remove(a.tokenPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("delete keenetic RCI token: %w", err)
+	}
+	return nil
+}
+
+func (a *KeeneticRouterSpecificAPI) doRCIRequest(ctx context.Context, method, path, contentType string, body []byte) (*http.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL()+"/rci/show/ip/policy", nil)
+	token, err := a.readToken()
 	if err != nil {
-		return nil, fmt.Errorf("build policy request: %w", err)
+		return nil, err
 	}
-	resp, err := a.httpClient().Do(req)
+	var bodyReader io.Reader
+	if body != nil {
+		bodyReader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, a.baseURL()+path, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("build RCI request: %w", err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if token != "" {
+		// Keenetic RCI expects exact uppercase header; Header.Set canonicalizes to X-Ndma-Tkn.
+		req.Header[keeneticRCITokenHeader] = []string{token}
+	}
+	return a.httpClient().Do(req)
+}
+
+// GetPolicies queries Keenetic RCI (/rci/show/ip/policy) and returns normalized policies sorted by ID.
+func (a *KeeneticRouterSpecificAPI) GetPolicies(ctx context.Context) ([]models.KeeneticPolicy, error) {
+	resp, err := a.doRCIRequest(ctx, http.MethodGet, "/rci/show/ip/policy", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -277,8 +387,8 @@ func (a *KeeneticRouterSpecificAPI) baseURL() string {
 	return keeneticRCIBaseURL
 }
 
-func (a *KeeneticRouterSpecificAPI) interfaceList(client *http.Client, baseURL string) (map[string]keeneticInterfaceMeta, error) {
-	resp, err := client.Get(baseURL + "/rci/show/interface")
+func (a *KeeneticRouterSpecificAPI) interfaceList() (map[string]keeneticInterfaceMeta, error) {
+	resp, err := a.doRCIRequest(context.Background(), http.MethodGet, "/rci/show/interface", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +416,7 @@ func (a *KeeneticRouterSpecificAPI) interfaceList(client *http.Client, baseURL s
 	return interfaces, nil
 }
 
-func (a *KeeneticRouterSpecificAPI) interfaceSystemNames(client *http.Client, baseURL string, interfaceIDs []string) (map[string]string, error) {
+func (a *KeeneticRouterSpecificAPI) interfaceSystemNames(interfaceIDs []string) (map[string]string, error) {
 	if len(interfaceIDs) == 0 {
 		return map[string]string{}, nil
 	}
@@ -323,7 +433,7 @@ func (a *KeeneticRouterSpecificAPI) interfaceSystemNames(client *http.Client, ba
 		return nil, fmt.Errorf("encode interface system-name request: %w", err)
 	}
 
-	resp, err := client.Post(baseURL+"/rci/", "application/json", bytes.NewReader(body))
+	resp, err := a.doRCIRequest(context.Background(), http.MethodPost, "/rci/", "application/json", body)
 	if err != nil {
 		return nil, err
 	}
