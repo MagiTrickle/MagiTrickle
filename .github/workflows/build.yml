@@ -134,11 +134,21 @@ jobs:
           name: webui-magitrickle
           path: .build
 
+      - name: Select Go build target
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          cp "$CONFIG" .config
+          # setup-go keys on the runner CPU. Share objects only across compatible targets.
+          grep '^GO' .config | LC_ALL=C sort > .build/go-target
+
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version: '1.23'
-          cache-dependency-path: src/backend/go.sum
+          cache-dependency-path: |
+            src/backend/go.sum
+            .build/go-target
 
       - name: Install dependencies
         run: |
@@ -164,7 +174,6 @@ jobs:
           set -a
           . .build/package.env
           set +a
-          cp "${{ matrix.config }}" .config
           if grep -qE '^TARGET=.*_kn$' .config; then
             export PREBUILT_WEBUI=.build/frontend-magitrickle-keenetic
           else
