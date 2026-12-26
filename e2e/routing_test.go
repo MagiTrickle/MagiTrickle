@@ -227,7 +227,26 @@ func TestNetlinkOverflow(t *testing.T) {
 	t.Cleanup(func() { rt.Run("ip link del mtflood0") })
 	rt.MustRun(t, "killall -STOP magitrickled")
 	t.Cleanup(func() { rt.Run("killall -CONT magitrickled") })
-	rt.MustRun(t, "i=0; while [ $i -lt 1500 ]; do echo link set mtflood0 up; echo link set mtflood0 down; i=$((i+1)); done > /opt/tmp/flood; ip -batch /opt/tmp/flood")
+	// Stop once both netlink sockets have dropped messages. Match the daemon's
+	// socket inodes because /proc/net/netlink also lists other subscribers.
+	// If the kernel lacks these counters, send the full 1,500 pairs.
+	rt.MustRun(t, `
+i=0
+while [ "$i" -lt 300 ]; do
+	echo link set mtflood0 up
+	echo link set mtflood0 down
+	i=$((i+1))
+done > /opt/tmp/flood || exit 1
+for batch in 1 2 3 4 5; do
+	ip -batch /opt/tmp/flood || exit 1
+	if ls -l /proc/$(pidof magitrickled)/fd | awk '
+		NR == FNR {owned[$NF] = 1; next}
+		$2 == 0 && $9 > 0 && ("socket:[" $10 "]" in owned) {dropped[$4] = 1}
+		END {exit !(dropped["00000001"] && dropped["00000110"])}
+	' - /proc/net/netlink; then
+		break
+	fi
+done`)
 	// Happens while nobody listens: only the resync after the new subscription can repair it.
 	rt.MustRun(t, "ip link set "+gwDev+" down; ip link set "+gwDev+" up; ip route replace 10.78.0.0/24 via 10.77.0.1 dev "+gwDev)
 	rt.MustRun(t, "killall -CONT magitrickled")
