@@ -29,6 +29,8 @@ func restoreServiceState(t *testing.T) {
 func TestOpenWrtServiceIsEnabledByPackage(t *testing.T) {
 	requireOpenWrt(t)
 	restoreServiceState(t)
+	// Reinstall keeps config.yaml, including HTTP auth enabled by earlier tests.
+	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
 	if out, err := pkgInstall(true); err != nil {
 		t.Fatalf("package reinstall failed: %v\n%s", err, out)
 	}
