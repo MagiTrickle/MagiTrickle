@@ -75,10 +75,10 @@ jobs:
           make --no-print-directory _return_export_dynamic_env > .build/package.env
           set -a
           . .build/package.env
-          mv src/frontend/dist/magitrickle .build/frontend-magitrickle
-          mv src/frontend/dist/magitrickle-keenetic .build/frontend-magitrickle-keenetic
-          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle
-          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle-keenetic
+          for target in magitrickle magitrickle-keenetic; do
+            mv "src/frontend/dist/$target" ".build/frontend-$target"
+            make -C src/frontend set-version OUT_DIR="$PWD/.build/frontend-$target"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
