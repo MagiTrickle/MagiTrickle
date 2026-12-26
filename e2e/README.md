@@ -44,14 +44,6 @@ NFQUEUE interception has its own tests:
   queue takes every interface but `lo`); answers to queries redirected to another port; AAAA dropping and untouched
   PTR; DNS surviving `kill -9`.
 
-## DNS journal
-
-Run `go test -count=1 -run '^(TestJournal|TestNFQueueJournal)' -v .` to check the journal in the VM.
-The tests send DNS queries before and after explicit recording starts, with and without connected viewers.
-They check that clearing history resets every viewer and keeps recording active, that stopping clears history
-and disables recording, and that restarting the daemon invalidates old cursors and leaves recording off.
-They also cover authentication, the configured size limit, replay, rule changes and NFQUEUE where available.
-
 ## Subscriptions fetched through an interface
 
 `fetch_interface_test.go` needs a list reachable only through one interface: the list server runs in a network
