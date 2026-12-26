@@ -90,10 +90,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  apk-tools:
+    name: Build apk-tools
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config libssl-dev zlib1g-dev libzstd-dev
+
+      - name: Build host apk with libapk linked in
+        run: |
+          git clone --depth 1 --branch v3.0.7 https://github.com/alpinelinux/apk-tools.git
+          cd apk-tools
+          meson setup build --default-library=static -Dpython=disabled -Dtests=disabled -Ddocs=disabled
+          ninja -C build src/apk
+          strip build/src/apk
+          build/src/apk --version
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk-tools
+          path: apk-tools/build/src/apk
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Build packages (${{ matrix.name }})
-    needs: prepare
-    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
+    needs: [prepare, apk-tools]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -119,16 +143,19 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y fakeroot upx meson ninja-build pkg-config libssl-dev zlib1g-dev libzstd-dev
+          sudo apt-get install -y fakeroot upx
 
-      - name: Building apk-tools
+      - uses: actions/download-artifact@v8
+        if: startsWith(matrix.name, 'openwrt/')
+        with:
+          name: apk-tools
+          path: ${{ runner.temp }}/apk-tools
+
+      - name: Set up apk
+        if: startsWith(matrix.name, 'openwrt/')
         run: |
-          git clone --depth 1 --branch v3.0.7 https://github.com/alpinelinux/apk-tools.git /tmp/apk-tools
-          cd /tmp/apk-tools
-          meson setup build -Dpython=disabled -Dtests=disabled -Ddocs=disabled
-          ninja -C build
-          sudo ninja -C build install
-          sudo ldconfig
+          chmod +x "$RUNNER_TEMP/apk-tools/apk"
+          echo "$RUNNER_TEMP/apk-tools" >> "$GITHUB_PATH"
 
       - name: Build and package
         env:
