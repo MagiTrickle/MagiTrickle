@@ -174,7 +174,7 @@ jobs:
           . .build/package.env
           set +a
           mv src/frontend/dist/magitrickle .build/frontend-magitrickle
-          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle
+          make -C src/frontend set-version OUT_DIR="$PWD/.build/frontend-magitrickle"
           cp "${{ matrix.config }}" .config
           export PREBUILT_WEBUI=.build/frontend-magitrickle
           make build ${{ matrix.make_target }}
@@ -306,7 +306,7 @@ jobs:
           . .build/package.env
           set +a
           mv src/frontend/dist/magitrickle-keenetic .build/frontend-magitrickle-keenetic
-          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle-keenetic
+          make -C src/frontend set-version OUT_DIR="$PWD/.build/frontend-magitrickle-keenetic"
           cp "${{ matrix.config }}" .config
           export PREBUILT_WEBUI=.build/frontend-magitrickle-keenetic
           make build package_ipk
