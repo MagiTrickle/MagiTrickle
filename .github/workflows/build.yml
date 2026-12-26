@@ -75,10 +75,10 @@ jobs:
           make --no-print-directory _return_export_dynamic_env > .build/package.env
           set -a
           . .build/package.env
-          mv src/frontend/dist/magitrickle .build/frontend-magitrickle
-          mv src/frontend/dist/magitrickle-keenetic .build/frontend-magitrickle-keenetic
-          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle
-          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle-keenetic
+          for target in magitrickle magitrickle-keenetic; do
+            mv "src/frontend/dist/$target" ".build/frontend-$target"
+            make -C src/frontend set-version OUT_DIR="$PWD/.build/frontend-$target"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
@@ -90,10 +90,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  apk-tools:
+    name: Build apk-tools
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config libssl-dev zlib1g-dev libzstd-dev
+
+      - name: Build host apk with libapk linked in
+        run: |
+          git clone --depth 1 --branch v3.0.7 https://github.com/alpinelinux/apk-tools.git
+          cd apk-tools
+          meson setup build --default-library=static -Dpython=disabled -Dtests=disabled -Ddocs=disabled
+          ninja -C build src/apk
+          strip build/src/apk
+          build/src/apk --version
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk-tools
+          path: apk-tools/build/src/apk
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Build packages (${{ matrix.name }})
-    needs: prepare
-    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
+    needs: [prepare, apk-tools]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -110,25 +134,38 @@ jobs:
           name: webui-magitrickle
           path: .build
 
+      - name: Select Go build target
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          cp "$CONFIG" .config
+          # setup-go keys on the runner CPU. Share objects only across compatible targets.
+          grep '^GO' .config | LC_ALL=C sort > .build/go-target
+
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version: '1.23'
-          cache-dependency-path: src/backend/go.sum
+          cache-dependency-path: |
+            src/backend/go.sum
+            .build/go-target
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y fakeroot upx meson ninja-build pkg-config libssl-dev zlib1g-dev libzstd-dev
+          sudo apt-get install -y fakeroot upx
 
-      - name: Building apk-tools
+      - uses: actions/download-artifact@v8
+        if: startsWith(matrix.name, 'openwrt/')
+        with:
+          name: apk-tools
+          path: ${{ runner.temp }}/apk-tools
+
+      - name: Set up apk
+        if: startsWith(matrix.name, 'openwrt/')
         run: |
-          git clone --depth 1 --branch v3.0.7 https://github.com/alpinelinux/apk-tools.git /tmp/apk-tools
-          cd /tmp/apk-tools
-          meson setup build -Dpython=disabled -Dtests=disabled -Ddocs=disabled
-          ninja -C build
-          sudo ninja -C build install
-          sudo ldconfig
+          chmod +x "$RUNNER_TEMP/apk-tools/apk"
+          echo "$RUNNER_TEMP/apk-tools" >> "$GITHUB_PATH"
 
       - name: Build and package
         env:
@@ -137,7 +174,6 @@ jobs:
           set -a
           . .build/package.env
           set +a
-          cp "${{ matrix.config }}" .config
           if grep -qE '^TARGET=.*_kn$' .config; then
             export PREBUILT_WEBUI=.build/frontend-magitrickle-keenetic
           else
