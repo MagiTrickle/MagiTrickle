@@ -71,16 +71,28 @@ try {
     throw new Error(`persisted group name = ${JSON.stringify(persistedName)}, want ${JSON.stringify(groupName)}`);
   }
 
-  // 4. Open DNS Journal, start live SSE recording, then ask Go to send a real LAN DNS query.
+  // 4. Start recording, then wait for the live SSE connection before asking Go for a LAN query.
   const menuBtn = page.locator(".mobile-dropdown-btn");
   if (await menuBtn.isVisible()) await menuBtn.click();
-  await page.getByRole("tab", { name: "Journal" }).click();
-
-  const sseReady = page.waitForResponse(
-    (r) => r.url().includes("/api/v1/dns/journal") && r.status() === 200,
+  const tab = (name) => page.getByRole("tab", { name, exact: true });
+  const streamReady = () => page.waitForResponse(
+    (r) => r.url().endsWith("/api/v1/dns/journal") && r.status() === 200,
   );
-  await page.getByRole("button", { name: "Start recording", exact: true }).click();
-  await sseReady;
+  const start = { name: "Start recording", exact: true };
+  let button = page.getByRole("button", start);
+  if (await tab("Journal").isVisible()) {
+    await tab("Journal").click();
+  } else {
+    // Settings opens an idle stream and replaces it when recording is confirmed.
+    const idle = streamReady();
+    await tab("Settings").click();
+    await tab("DNS queries").click();
+    await idle;
+    await button.click();
+    button = page.getByRole("dialog", { name: "Enable DNS recording?" }).getByRole("button", start);
+  }
+  await Promise.all([streamReady(), button.click()]);
+  await page.getByRole("button", { name: "Stop recording", exact: true }).waitFor();
 
   process.stdout.write("READY_FOR_DNS\n");
 

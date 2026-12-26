@@ -79,16 +79,16 @@ func snapshot(t testing.TB) mtState {
 	t.Helper()
 	sets := rt.MustRun(t, "ipset list -n | grep '^mt_' || true")
 	s := mtState{
-		filter4: mtRules(iptSave(t, "filter", false)),
-		mangle4: mtRules(iptSave(t, "mangle", false)),
-		nat4:    mtRules(iptSave(t, "nat", false)),
+		filter4: mtRules(t, "filter", false),
+		mangle4: mtRules(t, "mangle", false),
+		nat4:    mtRules(t, "nat", false),
 		sets:    strings.Fields(sets),
 		rules4:  mtIPRules(t, false),
 	}
 	if ipv6Supported {
-		s.filter6 = mtRules(iptSave(t, "filter", true))
-		s.mangle6 = mtRules(iptSave(t, "mangle", true))
-		s.nat6 = mtRules(iptSave(t, "nat", true))
+		s.filter6 = mtRules(t, "filter", true)
+		s.mangle6 = mtRules(t, "mangle", true)
+		s.nat6 = mtRules(t, "nat", true)
 		s.rules6 = mtIPRules(t, true)
 	}
 	return s
@@ -132,7 +132,7 @@ func TestNetfilterLayout(t *testing.T) {
 	newVPN(t, "nwg5")
 	StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "layout", Interface: "nwg5", Enable: ptr(true)})
-	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
+	WaitFor(t, 5*time.Second, "chains", func() bool { return count(mtRules(t, "mangle", false), g.ID) > 0 })
 	s := snapshot(t)
 	chain := routeChain(g.ID)
 	set4, set6 := ipsetName(g.ID, false), ipsetName(g.ID, true)
@@ -273,7 +273,7 @@ func TestDisableRemap53(t *testing.T) {
 func TestDisableIPv6(t *testing.T) {
 	StartDaemon(t, DaemonConfig{DisableIPv6: true})
 	g := api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
-	WaitFor(t, 5*time.Second, "v4 chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
+	WaitFor(t, 5*time.Second, "v4 chains", func() bool { return count(mtRules(t, "mangle", false), g.ID) > 0 })
 	s := snapshot(t)
 	if len(s.filter6)+len(s.mangle6)+len(s.nat6) != 0 {
 		t.Errorf("ip6tables rules with disableIPv6:\n%s", s)
@@ -292,7 +292,7 @@ func TestDisableIPv4(t *testing.T) {
 	requireIPv6(t)
 	StartDaemon(t, DaemonConfig{DisableIPv4: true})
 	g := api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
-	WaitFor(t, 5*time.Second, "v6 chains", func() bool { return count(snapshot(t).mangle6, g.ID) > 0 })
+	WaitFor(t, 5*time.Second, "v6 chains", func() bool { return count(mtRules(t, "mangle", true), g.ID) > 0 })
 	s := snapshot(t)
 	if len(s.filter4)+len(s.mangle4)+len(s.nat4) != 0 {
 		t.Errorf("iptables rules with disableIPv4:\n%s", s)
@@ -338,7 +338,7 @@ func TestGroupDisableEnableDelete(t *testing.T) {
 	// Changing the interface re-creates the filter rule for the new device.
 	g.Interface = lanIface
 	api.OK(t, "PUT", "/groups/"+g.ID, g, nil)
-	WaitFor(t, 5*time.Second, "interface change", func() bool { return count(snapshot(t).filter4, "-o "+lanIface) == 1 })
+	WaitFor(t, 5*time.Second, "interface change", func() bool { return count(mtRules(t, "filter", false), "-o "+lanIface) == 1 })
 	if s := snapshot(t); count(s.filter4, "-o "+wan) != 0 {
 		t.Errorf("old interface still in filter chain: %v", s.filter4)
 	}
@@ -377,7 +377,7 @@ func TestGracefulShutdownCleansUp(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "clean", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Type: "subnet", Rule: "192.0.2.11", Enable: true}}})
-	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
+	WaitFor(t, 5*time.Second, "chains", func() bool { return count(mtRules(t, "mangle", false), g.ID) > 0 })
 
 	if err := d.Stop(15 * time.Second); err != nil {
 		t.Fatal(err)
@@ -399,7 +399,7 @@ func TestStartupCleansStaleState(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "stale", Interface: wan, Enable: ptr(true)})
 	api.Save(t)
-	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
+	WaitFor(t, 5*time.Second, "chains", func() bool { return count(mtRules(t, "mangle", false), g.ID) > 0 })
 
 	d.Signal("KILL")
 	WaitFor(t, 5*time.Second, "daemon killed", d.Exited)
@@ -410,7 +410,7 @@ func TestStartupCleansStaleState(t *testing.T) {
 
 	d2 := spawnDaemon(t)
 	_ = d2
-	WaitFor(t, 5*time.Second, "chains again", func() bool { return count(snapshot(t).mangle4, g.ID) > 0 })
+	WaitFor(t, 5*time.Second, "chains again", func() bool { return count(mtRules(t, "mangle", false), g.ID) > 0 })
 	time.Sleep(time.Second)
 	s := snapshot(t)
 	for name, j := range map[string]struct {
@@ -493,7 +493,7 @@ func TestRestartRemovesStaleIPTablesEntries(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "doomed", Interface: wan, Enable: ptr(true)})
 	chain := routeChain(g.ID)
-	WaitFor(t, 5*time.Second, "chains", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", chain) == 1 })
+	WaitFor(t, 5*time.Second, "chains", func() bool { return jumps(mtRules(t, "mangle", false), "MT_ROUTING", chain) == 1 })
 
 	// Config on disk has no groups, so after the crash nobody will ever clean "doomed" except the startup sweep.
 	d.Signal("KILL")

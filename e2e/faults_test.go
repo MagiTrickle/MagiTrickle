@@ -82,7 +82,7 @@ func TestIPv6FallbackWhenIP6TablesUnavailable(t *testing.T) {
 	d.WaitLog(`IPv6 iptables unavailable, continuing without IPv6`, 5*time.Second)
 
 	g := api.CreateGroup(t, Group{Name: "v4only", Interface: wan, Enable: ptr(true)})
-	WaitFor(t, 5*time.Second, "IPv4 chain", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", routeChain(g.ID)) == 1 })
+	WaitFor(t, 5*time.Second, "IPv4 chain", func() bool { return jumps(mtRules(t, "mangle", false), "MT_ROUTING", routeChain(g.ID)) == 1 })
 	s := snapshot(t)
 	if len(s.filter6)+len(s.mangle6)+len(s.nat6) != 0 {
 		t.Errorf("ip6tables rules created after fallback:\n%s", s)
@@ -123,14 +123,14 @@ func TestIPTablesFailureAtRuntimeIsReportedAndRecoverable(t *testing.T) {
 	// Once iptables works again the daemon is usable without a restart.
 	failIPTables(t, false)
 	g := api.CreateGroup(t, Group{Name: "recovered", Interface: wan, Enable: ptr(true)})
-	WaitFor(t, 5*time.Second, "chains after recovery", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", routeChain(g.ID)) == 1 })
+	WaitFor(t, 5*time.Second, "chains after recovery", func() bool { return jumps(mtRules(t, "mangle", false), "MT_ROUTING", routeChain(g.ID)) == 1 })
 }
 
 func TestDisableFailsGracefullyWhenIPTablesIsBroken(t *testing.T) {
 	installFakeIPTables(t)
 	d := startWithFakeIPTables(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
-	WaitFor(t, 5*time.Second, "chains", func() bool { return jumps(snapshot(t).mangle4, "MT_ROUTING", routeChain(g.ID)) == 1 })
+	WaitFor(t, 5*time.Second, "chains", func() bool { return jumps(mtRules(t, "mangle", false), "MT_ROUTING", routeChain(g.ID)) == 1 })
 
 	failIPTables(t, true)
 	for name, call := range map[string]func() int{
