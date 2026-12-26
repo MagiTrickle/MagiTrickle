@@ -107,7 +107,8 @@ func hello(t *testing.T, e sseEvent) types.DNSJournalHelloRes {
 
 func TestDNSJournalStream(t *testing.T) {
 	journal := dnsJournal.New(10, 4)
-	journal.Add(dnsJournal.Entry{Name: "before.example"})
+	epoch := journal.SetRecording(true).Epoch
+	journal.Add(epoch, dnsJournal.Entry{Name: "before.example"})
 
 	srv := httptest.NewServer(NewRouter(journalApp{journal: journal}))
 	defer srv.Close()
@@ -120,7 +121,7 @@ func TestDNSJournalStream(t *testing.T) {
 	second := openJournal(t, ctx, url, "")
 	for _, reader := range []*bufio.Reader{first, second} {
 		events := readEvents(t, reader, 2)
-		if h := hello(t, events[0]); h.Size != 10 || h.Resumed {
+		if h := hello(t, events[0]); !h.Enabled || h.Size != 10 || h.Resumed {
 			t.Fatalf("hello = %+v", h)
 		}
 		var entry types.DNSJournalEntryRes
@@ -132,7 +133,7 @@ func TestDNSJournalStream(t *testing.T) {
 		}
 	}
 
-	journal.Add(dnsJournal.Entry{Name: "live.example"})
+	journal.Add(epoch, dnsJournal.Entry{Name: "live.example"})
 	var lastID string
 	for _, reader := range []*bufio.Reader{first, second} {
 		events := readEvents(t, reader, 1)
@@ -143,7 +144,7 @@ func TestDNSJournalStream(t *testing.T) {
 	}
 
 	// Переподключение продолжает с последнего полученного события.
-	journal.Add(dnsJournal.Entry{Name: "missed.example"})
+	journal.Add(epoch, dnsJournal.Entry{Name: "missed.example"})
 	resumed := readEvents(t, openJournal(t, ctx, url, lastID), 2)
 	if h := hello(t, resumed[0]); !h.Resumed {
 		t.Fatal("reconnect with a known Last-Event-ID must resume")
@@ -184,13 +185,14 @@ func TestDNSJournalLimitsSubscribers(t *testing.T) {
 // добавленное после запроса правило, и удалённое видны после переподключения.
 func TestDNSJournalRematchesBacklog(t *testing.T) {
 	journal := dnsJournal.New(10, 4)
-	journal.Add(dnsJournal.Entry{Name: "rematched.example", Names: []string{"rematched.example"}})
-	journal.Add(dnsJournal.Entry{
+	epoch := journal.SetRecording(true).Epoch
+	journal.Add(epoch, dnsJournal.Entry{Name: "rematched.example", Names: []string{"rematched.example"}})
+	journal.Add(epoch, dnsJournal.Entry{
 		Name:  "subnet.example",
 		Names: []string{"subnet.example"},
 		Addrs: []netip.Addr{netip.MustParseAddr("155.133.230.5")},
 	})
-	journal.Add(dnsJournal.Entry{
+	journal.Add(epoch, dnsJournal.Entry{
 		Name:    "removed.example",
 		Names:   []string{"removed.example"},
 		Matches: []dnsJournal.Match{{ID: "1a2b3c4e", Name: "Old"}},
@@ -229,7 +231,7 @@ func TestDNSJournalRematchesBacklog(t *testing.T) {
 	}
 
 	// Live entries keep the matches made at query time.
-	journal.Add(dnsJournal.Entry{
+	journal.Add(epoch, dnsJournal.Entry{
 		Name:    "live.example",
 		Names:   []string{"live.example"},
 		Matches: []dnsJournal.Match{{ID: "1a2b3c4e"}},

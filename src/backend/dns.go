@@ -73,6 +73,7 @@ func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.M
 // processResponse маршрутизирует и журналирует ответ в том виде, в каком его получит клиент, и возвращает этот вид;
 // changed — отличается ли он от исходного. При canModify == false ответ уйдёт как есть.
 func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, canModify bool) (reply dns.Msg, changed bool) {
+	capture := a.dnsJournal.State()
 	dropped := false
 	if canModify && !a.cfg().DNSProxy.DisableDropAAAA {
 		// Only what the client will actually receive is routed: a dropped AAAA must not end up in an ipset.
@@ -85,7 +86,9 @@ func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, 
 	} else {
 		matched = a.handleMessage(msg, clientAddr, network)
 	}
-	a.recordJournal(msg, clientAddr, network, dropped, matched)
+	if capture.Enabled {
+		a.recordJournal(capture.Epoch, msg, clientAddr, network, dropped, matched)
+	}
 	return msg, dropped || faked
 }
 

@@ -29,15 +29,11 @@ func TestJournalRecordsWinningGroup(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
 	a.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	a.dnsJournal.SetRecording(true)
 	defaults := *a.cfg()
 	a.config.Store(&defaults)
 
-	err = a.ReplaceSubscriptions([]*models.Subscription{{
+	err := a.ReplaceSubscriptions([]*models.Subscription{{
 		ID: intID.ID{0xa}, Name: "List", Interface: "wg0", Enable: true, Priority: models.DefaultSubscriptionPriority,
 		Rules: []*models.SubscriptionRule{{ID: intID.ID{0xa, 1}, Type: models.RuleTypeNamespace, Rule: "cdn.net", Enable: true}},
 	}})
@@ -109,10 +105,15 @@ func TestPriorityChangesWinningRuleSet(t *testing.T) {
 	}
 }
 
-func TestJournalSkipsWhenNoSubscribers(t *testing.T) {
+func TestJournalSkipsUntilEnabled(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
 	a.dnsJournal = dnsJournal.New(10, 0)
+	_, unsubscribe, err := a.dnsJournal.Subscribe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
 	defaults := *a.cfg()
 	a.config.Store(&defaults)
 
@@ -120,21 +121,17 @@ func TestJournalSkipsWhenNoSubscribers(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := a.dnsJournal.Since(0); len(got) != 0 {
-		t.Fatalf("journal recorded %d entries without subscribers, want 0", len(got))
+		t.Fatalf("journal recorded %d entries before explicit start, want 0", len(got))
 	}
 }
 
 func TestJournalSkipsOtherQuestionTypes(t *testing.T) {
 	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
-	a.recordJournal(ptrResponse(), nil, "udp", false, dnsMatchCache{})
+	a.dnsJournal.SetRecording(true)
+	a.processResponse(ptrResponse(), nil, "udp", false)
 	var txt dns.Msg
 	txt.SetQuestion("example.com.", dns.TypeTXT)
-	a.recordJournal(txt, nil, "udp", false, dnsMatchCache{})
+	a.processResponse(txt, nil, "udp", false)
 	if got := a.dnsJournal.Since(0); len(got) != 0 {
 		t.Fatalf("journal recorded %d non-routing answers", len(got))
 	}
@@ -142,11 +139,7 @@ func TestJournalSkipsOtherQuestionTypes(t *testing.T) {
 
 func TestJournalMarksDroppedAAAA(t *testing.T) {
 	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	a.dnsJournal.SetRecording(true)
 	if _, err := a.dnsResponseHook(nil, dns.Msg{}, aaaaResponse(), "udp"); err != nil {
 		t.Fatal(err)
 	}
@@ -160,11 +153,7 @@ func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
 	a.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	a.dnsJournal.SetRecording(true)
 	defaults := *a.cfg()
 	a.config.Store(&defaults)
 
@@ -204,16 +193,12 @@ func TestJournalRecordsSubnetMatches(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
 	a.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	a.dnsJournal.SetRecording(true)
 	defaults := *a.cfg()
 	defaults.DNSProxy.DisableDropAAAA = true
 	a.config.Store(&defaults)
 
-	err = a.ReplaceGroups([]*models.Group{{
+	err := a.ReplaceGroups([]*models.Group{{
 		ID: intID.ID{0x24, 0x10, 0xcb, 0xbd}, Name: "Steam", Interface: "wg0", Enable: true, Priority: models.DefaultGroupPriority,
 		Rules: []*models.Rule{
 			{ID: intID.ID{0x11}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19", Enable: true},

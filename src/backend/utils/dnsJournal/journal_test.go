@@ -4,7 +4,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 )
 
 func ids(entries []Entry) []uint64 {
@@ -29,8 +28,9 @@ func equal(a, b []uint64) bool {
 
 func TestJournalKeepsLastEntries(t *testing.T) {
 	j := New(3, 0)
+	epoch := j.SetRecording(true).Epoch
 	for range 5 {
-		j.Add(Entry{})
+		j.Add(epoch, Entry{})
 	}
 	if got := ids(j.Since(0)); !equal(got, []uint64{3, 4, 5}) {
 		t.Fatalf("Since(0) = %v, want [3 4 5]", got)
@@ -45,15 +45,17 @@ func TestJournalKeepsLastEntries(t *testing.T) {
 
 func TestJournalResizeKeepsNewest(t *testing.T) {
 	j := New(4, 0)
+	epoch := j.SetRecording(true).Epoch
 	for range 6 {
-		j.Add(Entry{})
+		j.Add(epoch, Entry{})
 	}
 	j.Resize(2)
 	if got := ids(j.Since(0)); !equal(got, []uint64{5, 6}) {
 		t.Fatalf("after shrink = %v, want [5 6]", got)
 	}
 	j.Resize(5)
-	j.Add(Entry{})
+	epoch = j.State().Epoch
+	j.Add(epoch, Entry{})
 	if got := ids(j.Since(0)); !equal(got, []uint64{5, 6, 7}) {
 		t.Fatalf("after grow = %v, want [5 6 7]", got)
 	}
@@ -61,15 +63,16 @@ func TestJournalResizeKeepsNewest(t *testing.T) {
 
 func TestJournalDisabled(t *testing.T) {
 	j := New(0, 0)
-	j.Add(Entry{})
-	if j.Enabled() || len(j.Since(0)) != 0 {
+	state := j.SetRecording(true)
+	j.Add(state.Epoch, Entry{})
+	if state.Enabled || len(j.Since(0)) != 0 {
 		t.Fatal("a journal of size 0 must keep nothing")
 	}
 
 	var nilJournal *Journal
-	nilJournal.Add(Entry{})
+	nilJournal.Add("", Entry{})
 	nilJournal.Resize(10)
-	if nilJournal.Enabled() || nilJournal.Since(0) != nil {
+	if nilJournal.State().Enabled || nilJournal.Since(0) != nil {
 		t.Fatal("nil journal must be a no-op")
 	}
 	if _, _, err := nilJournal.Subscribe(); err == nil {
@@ -77,22 +80,31 @@ func TestJournalDisabled(t *testing.T) {
 	}
 }
 
-func TestJournalKnown(t *testing.T) {
+func TestJournalResume(t *testing.T) {
 	j := New(2, 0)
-	j.Add(Entry{})
-	if !j.Known(j.Epoch(), 1) || !j.Known(j.Epoch(), 0) {
-		t.Fatal("issued IDs must be known")
-	}
-	if j.Known(j.Epoch(), 2) {
-		t.Fatal("an ID from the future means the server restarted")
-	}
-	if j.Known("other", 1) {
-		t.Fatal("an ID from another epoch must not be known")
+	epoch := j.SetRecording(true).Epoch
+	j.Add(epoch, Entry{})
+	for _, tc := range []struct {
+		epoch   string
+		id      uint64
+		resumed bool
+		count   int
+	}{
+		{epoch, 0, true, 1},
+		{epoch, 1, true, 0},
+		{epoch, 2, false, 1},
+		{"other", 1, false, 1},
+	} {
+		_, resumed, entries := j.Resume(tc.epoch, tc.id)
+		if resumed != tc.resumed || len(entries) != tc.count {
+			t.Errorf("Resume(%q, %d) = %v, %d entries", tc.epoch, tc.id, resumed, len(entries))
+		}
 	}
 }
 
 func TestJournalSubscribers(t *testing.T) {
 	j := New(10, 2)
+	epoch := j.SetRecording(true).Epoch
 	first, cancelFirst, err := j.Subscribe()
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +119,7 @@ func TestJournalSubscribers(t *testing.T) {
 
 	// Подписчик, который не читает сигналы, не блокирует Add.
 	for range 100 {
-		j.Add(Entry{})
+		j.Add(epoch, Entry{})
 	}
 	select {
 	case <-first:
@@ -124,88 +136,91 @@ func TestJournalSubscribers(t *testing.T) {
 	cancelFirst()
 }
 
-func TestJournalRecordingAndClearOnLastUnsubscribe(t *testing.T) {
+func TestJournalCaptureLifecycle(t *testing.T) {
 	j := New(4, 0)
-	j.idleGrace = 30 * time.Millisecond
-	if j.Recording() {
-		t.Fatal("journal with no subscribers must not report Recording")
+	off := j.State()
+	notify, cancel, err := j.Subscribe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	j.AddIfRecording(Entry{Name: "skipped.example"})
+	j.Add(off.Epoch, Entry{Name: "skipped.example"})
+	if off.Enabled || j.State() != off || j.entries != nil {
+		t.Fatal("opening the journal must not start recording or allocate the ring")
+	}
+
+	on := j.SetRecording(true)
+	if !on.Enabled || on.Epoch == off.Epoch {
+		t.Fatalf("start: %+v", on)
+	}
+	select {
+	case <-notify:
+	default:
+		t.Fatal("subscriber missed start")
+	}
+	cancel()
+	cancel()
+	j.Add(on.Epoch, Entry{Name: "a.example"})
+	if j.SetRecording(true) != on || len(j.Since(0)) != 1 {
+		t.Fatal("closing the last viewer and repeated start must preserve recording")
+	}
+	clear := j.Clear()
+	if !clear.Enabled || clear.Epoch == on.Epoch || len(j.Since(0)) != 0 {
+		t.Fatalf("clear: %+v", clear)
+	}
+	j.Add(on.Epoch, Entry{Name: "interrupted.example"})
+	j.Add(clear.Epoch, Entry{Name: "b.example"})
+	if state, resumed, rows := j.Resume(on.Epoch, 1); state != clear || resumed || len(rows) != 1 || rows[0].Name != "b.example" {
+		t.Fatalf("old cursor after clear: %+v %v %+v", state, resumed, rows)
+	}
+	stopped := j.SetRecording(false)
+	if stopped.Enabled || stopped.Epoch == clear.Epoch || j.entries != nil || len(j.Since(0)) != 0 {
+		t.Fatalf("stop: %+v", stopped)
+	}
+	j.SetRecording(true)
+	j.Add(clear.Epoch, Entry{Name: "stale.example"})
 	if len(j.Since(0)) != 0 {
-		t.Fatalf("AddIfRecording without subscribers wrote %d entries", len(j.Since(0)))
+		t.Fatal("a late answer from the previous recording entered the new buffer")
 	}
-	_, cancel1, err := j.Subscribe()
-	if err != nil {
-		t.Fatal(err)
+	j.Resize(0)
+	j.Resize(4)
+	if j.State().Enabled || j.entries != nil {
+		t.Fatal("reconfiguring the capacity must not reactivate recording")
 	}
-	if !j.Recording() {
-		t.Fatal("journal with subscriber must report Recording")
-	}
-	_, cancel2, err := j.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.AddIfRecording(Entry{Name: "a.example"})
-	id := j.Since(0)[0].ID
+}
 
-	// Unsubscribing one of two keeps recording, buffered entries, and cursor continuity.
-	cancel1()
-	cancel1() // idempotent
-	if !j.Recording() || len(j.Since(0)) != 1 || !j.Known(j.Epoch(), id) {
-		t.Fatalf("after first unsubscribe: recording=%v entries=%d known=%v", j.Recording(), len(j.Since(0)), j.Known(j.Epoch(), id))
+func TestJournalConcurrentResets(t *testing.T) {
+	j := New(20, 0)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				state := j.State()
+				j.Add(state.Epoch, Entry{Name: state.Epoch})
+				current, _, entries := j.Resume("", 0)
+				if len(entries) > current.Capacity || (!current.Enabled && len(entries) > 0) {
+					t.Errorf("invalid snapshot %+v with %d entries", current, len(entries))
+				}
+				for _, e := range entries {
+					if e.Name != current.Epoch {
+						t.Errorf("entry from %q in epoch %q", e.Name, current.Epoch)
+					}
+				}
+			}
+		}()
 	}
-
-	// Unsubscribing the last subscriber keeps recording during the grace window (tab switch).
-	cancel2()
-	if !j.Recording() {
-		t.Fatal("journal must stay Recording during idle grace window")
+	for range 100 {
+		j.SetRecording(true)
+		j.Clear()
+		j.SetRecording(false)
 	}
-	j.AddIfRecording(Entry{Name: "during-grace.example"})
-	if got := j.Since(id); len(got) != 1 || got[0].Name != "during-grace.example" {
-		t.Fatalf("entries during grace = %+v, want during-grace.example", got)
-	}
-
-	// Reconnecting before grace expires cancels cleanup and preserves buffered entries.
-	_, cancel3, err := j.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if !j.Recording() || len(j.Since(0)) != 2 {
-		t.Fatalf("reconnect must cancel idle clear: recording=%v entries=%d", j.Recording(), len(j.Since(0)))
-	}
-
-	// After the last subscriber leaves and grace elapses, recording stops and buffer is cleared,
-	// while keeping the epoch/cursor known so the UI does not wipe its local list on reconnect.
-	cancel3()
-	deadline := time.Now().Add(time.Second)
-	for j.Recording() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if j.Recording() || len(j.Since(0)) != 0 {
-		t.Fatalf("after idle grace: recording=%v entries=%d", j.Recording(), len(j.Since(0)))
-	}
-	if !j.Known(j.Epoch(), id) {
-		t.Fatal("cursor from the same epoch must stay Known so UI keeps its buffer on reconnect")
-	}
-	j.AddIfRecording(Entry{Name: "after-grace.example"})
-	if len(j.Since(0)) != 0 {
-		t.Fatalf("AddIfRecording after idle grace wrote %d entries", len(j.Since(0)))
-	}
-
-	disabled := New(0, 0)
-	_, cancelDisabled, err := disabled.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cancelDisabled()
-	if disabled.Recording() {
-		t.Fatal("size-0 journal must not report Recording even with a subscriber")
-	}
+	wg.Wait()
 }
 
 func TestJournalConcurrentUse(t *testing.T) {
 	j := New(50, 0)
+	epoch := j.SetRecording(true).Epoch
 	notify, cancel, err := j.Subscribe()
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +233,7 @@ func TestJournalConcurrentUse(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 200 {
-				j.Add(Entry{})
+				j.Add(epoch, Entry{})
 			}
 		}()
 	}

@@ -181,11 +181,7 @@ func TestFakeIPFollowsSubnetRules(t *testing.T) {
 
 	b, _ := fakeIPApp(t, models.AppConfigFakeIP{Enabled: true, Mode: models.FakeIPModeRouted})
 	b.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := b.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	b.dnsJournal.SetRecording(true)
 	if err := b.AddGroup(fakeIPGroup(1, models.RuleTypeSubnet, "192.0.2.0/24")); err != nil {
 		t.Fatal(err)
 	}

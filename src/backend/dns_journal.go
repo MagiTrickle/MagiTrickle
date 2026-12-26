@@ -28,8 +28,8 @@ type dnsMatchCache struct {
 // recordJournal записывает в журнал ответ, который получит клиент, и
 // наборы правил, под которые он подпал. Пишутся только вопросы A, AAAA и
 // CNAME — остальные на маршрутизацию не влияют.
-func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, droppedAAAA bool, cached dnsMatchCache) {
-	if !a.dnsJournal.Recording() || len(msg.Question) == 0 {
+func (a *App) recordJournal(epoch string, msg dns.Msg, clientAddr net.Addr, network string, droppedAAAA bool, cached dnsMatchCache) {
+	if len(msg.Question) == 0 {
 		return
 	}
 	question := msg.Question[0]
@@ -97,7 +97,7 @@ func (a *App) recordJournal(msg dns.Msg, clientAddr net.Addr, network string, dr
 		Addrs:       addrs,
 		Matches:     matches,
 	}
-	a.dnsJournal.AddIfRecording(entry)
+	a.dnsJournal.Add(epoch, entry)
 }
 
 func canReuseMatches(names []string, cached dnsMatchCache) bool {

@@ -1,10 +1,23 @@
 package types
 
+type DNSCaptureReq struct {
+	Enabled bool `json:"enabled" binding:"required" example:"true"`
+}
+
+type DNSCaptureRes struct {
+	Enabled bool `json:"enabled" example:"false"`
+	// Capacity — предел количества записей из app.dnsJournal.size. 0 запрещает запись.
+	Capacity int `json:"capacity" example:"1000"`
+	// Cleared присутствует только в ответе на DELETE.
+	Cleared bool `json:"cleared,omitempty" example:"true"`
+}
+
 type DNSJournalHelloRes struct {
+	Enabled bool `json:"enabled" example:"false"`
 	// Size — сколько последних записей хранит сервер.
 	Size int `json:"size" example:"1000"`
 	// Resumed — поток продолжает переданный Last-Event-ID; иначе клиенту
-	// стоит забыть прежние записи: сервер перезапустился.
+	// стоит забыть прежние записи: история сброшена.
 	Resumed bool `json:"resumed" example:"true"`
 }
 

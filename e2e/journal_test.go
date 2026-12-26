@@ -13,7 +13,22 @@ import (
 	"time"
 )
 
+type journalCapture struct {
+	Enabled  bool `json:"enabled"`
+	Capacity int  `json:"capacity"`
+}
+
+func setJournalCapture(t testing.TB, enabled bool) {
+	t.Helper()
+	var state journalCapture
+	api.OK(t, "PUT", "/system/dns/capture", map[string]bool{"enabled": enabled}, &state)
+	if state.Enabled != enabled || state.Capacity <= 0 {
+		t.Fatalf("capture = %+v, want enabled=%v with configured capacity", state, enabled)
+	}
+}
+
 type journalHello struct {
+	Enabled bool `json:"enabled"`
 	Size    int  `json:"size"`
 	Resumed bool `json:"resumed"`
 }
@@ -51,12 +66,10 @@ type journalEntry struct {
 // journalStream reads GET /dns/journal in the background, the way the WebUI does.
 type journalStream struct {
 	Hello   journalHello
+	hellos  chan journalHello
 	entries chan journalEntry
 	cancel  context.CancelFunc
 	done    chan struct{}
-
-	mu     sync.Mutex
-	lastID string
 }
 
 // openJournal connects to the journal stream; lastEventID resumes a previous stream.
@@ -93,21 +106,20 @@ func tryOpenJournal(t testing.TB, token, lastEventID string) (*journalStream, in
 		t.Errorf("Content-Type = %q", ct)
 	}
 
-	s := &journalStream{entries: make(chan journalEntry, 4096), cancel: cancel, done: make(chan struct{})}
-	hello := make(chan error, 1)
+	s := &journalStream{
+		hellos: make(chan journalHello, 8), entries: make(chan journalEntry, 4096),
+		cancel: cancel, done: make(chan struct{}),
+	}
 	go func() {
 		defer close(s.done)
 		defer close(s.entries)
+		defer close(s.hellos)
 		defer resp.Body.Close()
 		reader := bufio.NewReader(resp.Body)
 		var id, event, data string
-		gotHello := false
 		for {
 			line, err := reader.ReadString('\n')
 			if err != nil {
-				if !gotHello {
-					hello <- fmt.Errorf("stream ended before hello: %w", err)
-				}
 				return
 			}
 			line = strings.TrimRight(line, "\r\n")
@@ -115,18 +127,27 @@ func tryOpenJournal(t testing.TB, token, lastEventID string) (*journalStream, in
 			case line == "":
 				switch event {
 				case "hello":
-					hello <- json.Unmarshal([]byte(data), &s.Hello)
-					gotHello = true
+					var hello journalHello
+					if err := json.Unmarshal([]byte(data), &hello); err != nil {
+						t.Errorf("bad hello %q: %v", data, err)
+						return
+					}
+					select {
+					case s.hellos <- hello:
+					case <-ctx.Done():
+						return
+					}
 				case "entry":
 					var e journalEntry
 					if err := json.Unmarshal([]byte(data), &e); err != nil {
 						t.Errorf("bad entry %q: %v", data, err)
 					}
 					e.eventID = id
-					s.mu.Lock()
-					s.lastID = id
-					s.mu.Unlock()
-					s.entries <- e
+					select {
+					case s.entries <- e:
+					case <-ctx.Done():
+						return
+					}
 				}
 				id, event, data = "", "", ""
 			case strings.HasPrefix(line, "id: "):
@@ -140,26 +161,27 @@ func tryOpenJournal(t testing.TB, token, lastEventID string) (*journalStream, in
 	}()
 	t.Cleanup(s.Close)
 
+	s.Hello = s.nextHello(t)
+	return s, http.StatusOK
+}
+
+func (s *journalStream) nextHello(t testing.TB) journalHello {
+	t.Helper()
 	select {
-	case err := <-hello:
-		if err != nil {
-			t.Fatal(err)
+	case hello, ok := <-s.hellos:
+		if !ok {
+			t.Fatal("journal stream closed before hello")
 		}
+		return hello
 	case <-time.After(10 * time.Second):
 		t.Fatal("no hello event from the journal")
+		return journalHello{}
 	}
-	return s, http.StatusOK
 }
 
 func (s *journalStream) Close() {
 	s.cancel()
 	<-s.done
-}
-
-func (s *journalStream) LastEventID() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastID
 }
 
 // Wait returns the first entry for name (skipping others) or fails after timeout.
@@ -226,6 +248,7 @@ func TestJournalShowsWhereTheQueryWent(t *testing.T) {
         type: namespace
         enable: true
 `})
+	setJournalCapture(t, true)
 	first := api.CreateGroup(t, Group{Name: "broad", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Type: "namespace", Rule: "journal.test", Enable: true}}})
 	second := api.CreateGroup(t, Group{Name: "google", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
@@ -236,7 +259,7 @@ func TestJournalShowsWhereTheQueryWent(t *testing.T) {
 	)
 
 	stream := openJournal(t, "", "")
-	if stream.Hello.Size != 1000 || stream.Hello.Resumed {
+	if !stream.Hello.Enabled || stream.Hello.Size != 1000 || stream.Hello.Resumed {
 		t.Fatalf("hello = %+v, want the default size and a fresh stream", stream.Hello)
 	}
 	query(t, "notagoogle.journal.test", "A")
@@ -279,8 +302,7 @@ func TestJournalShowsWhereTheQueryWent(t *testing.T) {
 	waitMembers(t, ipsetName(google.ID, false), "203.0.113.140")
 }
 
-// Queries made before any subscriber connects are not recorded; while at least one subscriber is active,
-// entries are buffered so a reconnect with Last-Event-ID gets only what it missed.
+// Recording requires an explicit start and keeps running when every viewer disconnects.
 func TestJournalKeepsHistoryAndResumes(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	SetZone(t,
@@ -288,25 +310,37 @@ func TestJournalKeepsHistoryAndResumes(t *testing.T) {
 		ZoneRecord{Name: "missed.journal.test", Type: "A", Value: "203.0.113.142"},
 		ZoneRecord{Name: "live.journal.test", Type: "A", Value: "203.0.113.143"},
 	)
-	query(t, "before.journal.test", "A")
-
-	keeper := openJournal(t, "", "")
-	if names := keeper.Names(1 * time.Second); len(names) != 0 {
-		t.Fatalf("recorded queries before any subscriber connected: %v", names)
+	var state journalCapture
+	api.OK(t, "GET", "/system/dns/capture", nil, &state)
+	if state.Enabled || state.Capacity != 1000 {
+		t.Fatalf("initial capture = %+v", state)
 	}
-
 	first := openJournal(t, "", "")
+	if first.Hello.Enabled {
+		t.Fatal("opening a viewer started recording")
+	}
+	query(t, "before.journal.test", "A")
+	api.OK(t, "GET", "/system/dns/capture", nil, &state)
+	if state.Enabled {
+		t.Fatal("read-only requests started recording")
+	}
+	if names := first.Names(time.Second); len(names) != 0 {
+		t.Fatalf("recorded queries before start: %v", names)
+	}
+	setJournalCapture(t, true)
+	if hello := first.nextHello(t); !hello.Enabled || hello.Resumed {
+		t.Fatalf("start did not reset the viewer: %+v", hello)
+	}
 	query(t, "live.journal.test", "A")
 	e := first.Wait(t, "live.journal.test", "A", 10*time.Second)
 	if len(e.Matches) != 0 {
 		t.Errorf("a name without rules matched %+v", e.Matches)
 	}
-	lastID := first.LastEventID()
+	lastID := e.eventID
 	first.Close()
 
-	// keeper stays open, so the journal remains active and buffers missed.journal.test.
+	// No subscribers are connected while this query is processed.
 	query(t, "missed.journal.test", "A")
-	keeper.Wait(t, "missed.journal.test", "A", 10*time.Second)
 	resumed := openJournal(t, "", lastID)
 	if !resumed.Hello.Resumed {
 		t.Fatal("a known Last-Event-ID must resume the stream")
@@ -318,8 +352,64 @@ func TestJournalKeepsHistoryAndResumes(t *testing.T) {
 	// After a daemon restart the old IDs mean nothing: the client starts over.
 	Restart(t)
 	again := openJournal(t, "", lastID)
-	if again.Hello.Resumed {
-		t.Fatal("Last-Event-ID from the previous run must not resume")
+	if again.Hello.Resumed || again.Hello.Enabled {
+		t.Fatalf("daemon restart must forget the previous session: %+v", again.Hello)
+	}
+}
+
+func TestJournalClearAndStopResetEveryViewer(t *testing.T) {
+	StartDaemon(t, DaemonConfig{ShowAll: true})
+	SetZone(t,
+		ZoneRecord{Name: "before.journal.test", Type: "A", Value: "203.0.113.141"},
+		ZoneRecord{Name: "after.journal.test", Type: "A", Value: "203.0.113.142"},
+	)
+	setJournalCapture(t, true)
+	viewers := []*journalStream{openJournal(t, "", ""), openJournal(t, "", "")}
+	checkReset := func(enabled bool, lastID string) {
+		t.Helper()
+		for _, viewer := range viewers {
+			if hello := viewer.nextHello(t); hello.Resumed || hello.Enabled != enabled {
+				t.Fatalf("viewer was not reset to enabled=%v: %+v", enabled, hello)
+			}
+		}
+		reconnected := openJournal(t, "", lastID)
+		defer reconnected.Close()
+		if reconnected.Hello.Resumed || reconnected.Hello.Enabled != enabled {
+			t.Fatalf("stale cursor accepted after reset: %+v", reconnected.Hello)
+		}
+		if names := reconnected.Names(time.Second); len(names) != 0 {
+			t.Fatalf("history after reset: %v", names)
+		}
+	}
+	queryAndRead := func(name string) string {
+		t.Helper()
+		query(t, name, "A")
+		first := viewers[0].Wait(t, name, "A", 10*time.Second)
+		second := viewers[1].Wait(t, name, "A", 10*time.Second)
+		if first.eventID == "" || first.eventID != second.eventID {
+			t.Fatalf("viewers received different cursors: %q, %q", first.eventID, second.eventID)
+		}
+		return first.eventID
+	}
+
+	lastID := queryAndRead("before.journal.test")
+	var cleared struct {
+		journalCapture
+		Cleared bool `json:"cleared"`
+	}
+	api.OK(t, "DELETE", "/system/dns/queries", nil, &cleared)
+	if !cleared.Cleared || !cleared.Enabled || cleared.Capacity != viewers[0].Hello.Size {
+		t.Fatalf("clearing history must leave recording active: %+v", cleared)
+	}
+	checkReset(true, lastID)
+	lastID = queryAndRead("after.journal.test")
+	setJournalCapture(t, false)
+	checkReset(false, lastID)
+	query(t, "before.journal.test", "A")
+	for _, viewer := range viewers {
+		if names := viewer.Names(time.Second); len(names) != 0 {
+			t.Fatalf("queries recorded after stop: %v", names)
+		}
 	}
 }
 
@@ -327,6 +417,7 @@ func TestJournalKeepsHistoryAndResumes(t *testing.T) {
 // number of streams is capped instead of exhausting the router.
 func TestJournalManySubscribers(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
+	setJournalCapture(t, true)
 	const n = 40
 	var zone []ZoneRecord
 	for i := 1; i <= n; i++ {
@@ -406,6 +497,7 @@ func TestJournalManySubscribers(t *testing.T) {
 // answer stripped of AAAA records says so.
 func TestJournalRecordsRoutingAnswersOnly(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
+	setJournalCapture(t, true)
 	SetZone(t,
 		ZoneRecord{Name: "gone.journal.test", Type: "NXDOMAIN"},
 		ZoneRecord{Name: "v6.journal.test", Type: "AAAA", Value: "2001:db8::144"},
@@ -435,8 +527,11 @@ func TestJournalDisabled(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, JournalSize: ptr(0)})
 	SetZone(t, ZoneRecord{Name: "off.journal.test", Type: "A", Value: "203.0.113.145"})
 	stream := openJournal(t, "", "")
-	if stream.Hello.Size != 0 {
-		t.Fatalf("hello = %+v, want size 0", stream.Hello)
+	if stream.Hello.Size != 0 || stream.Hello.Enabled {
+		t.Fatalf("hello = %+v, want a disabled journal", stream.Hello)
+	}
+	if code := api.Status(t, "PUT", "/system/dns/capture", map[string]bool{"enabled": true}); code != http.StatusConflict {
+		t.Fatalf("enabling a journal disabled in config = %d, want 409", code)
 	}
 	query(t, "off.journal.test", "A")
 	if names := stream.Names(2 * time.Second); len(names) != 0 {
@@ -447,6 +542,7 @@ func TestJournalDisabled(t *testing.T) {
 // A small journal keeps only the newest answers while active.
 func TestJournalSizeFromConfig(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, JournalSize: ptr(2)})
+	setJournalCapture(t, true)
 	var zone []ZoneRecord
 	for i := 1; i <= 4; i++ {
 		zone = append(zone, ZoneRecord{Name: fmt.Sprintf("s%d.journal.test", i), Type: "A", Value: fmt.Sprintf("203.0.113.%d", 150+i)})
@@ -468,6 +564,18 @@ func TestJournalSizeFromConfig(t *testing.T) {
 
 func TestJournalRequiresAuth(t *testing.T) {
 	StartDaemonRaw(t, authedConfig())
+	for _, request := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "/system/dns/capture", nil},
+		{"PUT", "/system/dns/capture", map[string]bool{"enabled": true}},
+		{"DELETE", "/system/dns/queries", nil},
+	} {
+		if code := api.Status(t, request.method, request.path, request.body); code != http.StatusUnauthorized {
+			t.Fatalf("%s %s without token = %d, want 401", request.method, request.path, code)
+		}
+	}
 	if s, code := tryOpenJournal(t, "", ""); s != nil || code != http.StatusUnauthorized {
 		t.Fatalf("no token: %d, want 401", code)
 	}
@@ -479,7 +587,12 @@ func TestJournalRequiresAuth(t *testing.T) {
 	if err := json.Unmarshal(body, &tok); err != nil || tok.Token == "" {
 		t.Fatalf("token: %s", body)
 	}
-	openJournal(t, tok.Token, "")
+	if code, data := rawDo(t, "PUT", "/system/dns/capture", tok.Token, map[string]bool{"enabled": true}); code != http.StatusOK {
+		t.Fatalf("start with token = %d %s", code, data)
+	}
+	if !openJournal(t, tok.Token, "").Hello.Enabled {
+		t.Fatal("authorized start did not enable recording")
+	}
 }
 
 // In NFQUEUE mode the journal is fed from the queue: answers of the router's own DNS to LAN clients.
@@ -487,6 +600,7 @@ func TestNFQueueJournal(t *testing.T) {
 	requireNFQueue(t)
 	routerDNSFromZone(t)
 	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
+	setJournalCapture(t, true)
 	SetZone(t, ZoneRecord{Name: "nfq.journal.test", Type: "A", Value: "203.0.113.160"})
 	stream := openJournal(t, "", "")
 	query(t, "nfq.journal.test", "A")
@@ -499,6 +613,7 @@ func TestNFQueueJournal(t *testing.T) {
 // and deleted after the queries, while the journal itself keeps nothing of it between connections.
 func TestJournalRematchesHistoryOnConnect(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
+	setJournalCapture(t, true)
 	name := "p2p-fra1.discovery.steamserver.net"
 	SetZone(t, ZoneRecord{Name: name, Type: "A", Value: "203.0.113.170"})
 	keeper := openJournal(t, "", "")
@@ -525,6 +640,7 @@ func TestJournalRematchesHistoryOnConnect(t *testing.T) {
 // or a disabled subscription disappears from the history on the next connection.
 func TestJournalFollowsSubscriptions(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
+	setJournalCapture(t, true)
 	name := "cdn.steamcontent.journal.test"
 	SetZone(t, ZoneRecord{Name: name, Type: "A", Value: "203.0.113.180"})
 	matchesNow := func() []journalMatch {
@@ -593,6 +709,7 @@ func TestJournalFollowsSubscriptions(t *testing.T) {
 // domain rules in apply order, and participate in history rematching on reconnect.
 func TestJournalShowsSubnetMatches(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true})
+	setJournalCapture(t, true)
 	v4Name := "cache1-waw2.subnet.journal.test"
 	v6Name := "v6.subnet.journal.test"
 	SetZone(t,
@@ -600,7 +717,7 @@ func TestJournalShowsSubnetMatches(t *testing.T) {
 		ZoneRecord{Name: v6Name, Type: "AAAA", Value: "2001:db8::5"},
 	)
 
-	// Query before any rules exist (with an active subscriber so it is buffered), then add domain + subnet groups.
+	// Record a query before any rules exist, then add domain + subnet groups.
 	keeper := openJournal(t, "", "")
 	query(t, v4Name, "A")
 	if e := keeper.Wait(t, v4Name, "A", 10*time.Second); len(e.Matches) != 0 {
