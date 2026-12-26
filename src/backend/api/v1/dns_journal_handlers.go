@@ -34,7 +34,7 @@ const (
 // переподключения получает только то, чего ещё не видел.
 //
 //	@Summary		Журнал DNS
-//	@Description	Подключение не включает запись. Поток Server-Sent Events: hello (enabled, size, resumed), затем entry для каждого ответа. При смене состояния записи или очистке приходит новое hello с resumed=false. ID записи — "<эпоха>:<ID записи>"
+//	@Description	Подключение не включает запись. Поток Server-Sent Events: hello (состояние записи, size и resumed), entry (запись с границей истории retained_from), capture (состояние при изменении dropped). При смене состояния, очистке или потере записей приходит новое hello с resumed=false. ID записи — "<эпоха>:<ID записи>"
 //	@Tags			dns
 //	@Produce		text/event-stream
 //	@Param			Last-Event-ID	header		string	false	"ID последнего полученного события, чтобы продолжить поток"
@@ -55,7 +55,7 @@ func (h *Handler) DNSJournal(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unsubscribe()
 
-	last := parseLastEventID(r.Header.Get("Last-Event-ID"))
+	cursor := parseLastEventID(r.Header.Get("Last-Event-ID"))
 
 	rc := http.NewResponseController(w)
 	// Дедлайн остался бы на соединении и после ответа.
@@ -73,33 +73,50 @@ func (h *Handler) DNSJournal(w http.ResponseWriter, r *http.Request) {
 		return rc.Flush() == nil
 	}
 
+	sendStatus := func(event string, value any) bool {
+		return send(func() error {
+			data, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+			return err
+		})
+	}
+
 	ping := time.NewTicker(dnsJournalPing)
 	defer ping.Stop()
 
+	var replayThrough, dropped uint64
 	first := true
-	for {
-		state, resumed, entries := journal.Resume(last.epoch, last.id)
+	for r.Context().Err() == nil {
+		state, resumed, entries := journal.Read(&cursor)
 		if first || !resumed {
-			if !resumed {
-				last = dnsJournalCursor{epoch: state.Epoch}
-			}
-			hello, _ := json.Marshal(types.DNSJournalHelloRes{Size: state.Capacity, Enabled: state.Enabled, Resumed: resumed})
-			if !send(func() error {
-				_, err := fmt.Fprintf(w, "event: hello\ndata: %s\n\n", hello)
-				return err
+			// Повторяемый буфер может занимать несколько порций. Поступившие
+			// после этого снимка ответы сохраняют совпадения на момент запроса.
+			replayThrough = state.Through
+			if !sendStatus("hello", types.DNSJournalHelloRes{
+				DNSCaptureRes: dnsCaptureStatus(state),
+				Size:          state.Capacity,
+				Resumed:       resumed,
 			}) {
 				return
 			}
+			first = false
+		} else if dropped != state.Dropped {
+			if !sendStatus("capture", dnsCaptureStatus(state)) {
+				return
+			}
 		}
+		dropped = state.Dropped
 
 		if len(entries) > 0 {
 			ok := send(func() error {
 				for _, entry := range entries {
-					// Только начальный буфер заново сопоставляем с текущими правилами.
-					if first {
+					if entry.ID <= replayThrough {
 						entry.Matches = h.app.MatchDNS(entry.Names, entry.Addrs)
 					}
-					data, err := json.Marshal(toDNSJournalEntryRes(entry))
+					data, err := json.Marshal(toDNSJournalEntryRes(entry, state))
 					if err != nil {
 						log.Error().Err(err).Msg("failed to encode dns journal entry")
 						continue
@@ -112,15 +129,17 @@ func (h *Handler) DNSJournal(w http.ResponseWriter, r *http.Request) {
 					if _, err := fmt.Fprintf(w, "id: %s:%d\nevent: entry\ndata: %s\n\n", state.Epoch, entry.ID, data); err != nil {
 						return err
 					}
-					last.id = entry.ID
 				}
 				return nil
 			})
 			if !ok {
 				return
 			}
+			// Один сигнал может относиться ко многим порциям.
+			if cursor.ID < state.Through {
+				continue
+			}
 		}
-		first = false
 
 		select {
 		case <-r.Context().Done():
@@ -137,35 +156,32 @@ func (h *Handler) DNSJournal(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-type dnsJournalCursor struct {
-	epoch string
-	id    uint64
-}
-
-func parseLastEventID(value string) dnsJournalCursor {
+func parseLastEventID(value string) dnsJournal.Cursor {
 	epoch, idStr, ok := strings.Cut(value, ":")
 	if !ok {
-		return dnsJournalCursor{}
+		return dnsJournal.Cursor{}
 	}
 	id, err := strconv.ParseUint(idStr, 10, 64)
 	if err != nil {
-		return dnsJournalCursor{}
+		return dnsJournal.Cursor{}
 	}
-	return dnsJournalCursor{epoch: epoch, id: id}
+	return dnsJournal.Cursor{Epoch: epoch, ID: id}
 }
 
-func toDNSJournalEntryRes(entry dnsJournal.Entry) types.DNSJournalEntryRes {
+func toDNSJournalEntryRes(entry dnsJournal.Entry, state dnsJournal.State) types.DNSJournalEntryRes {
 	res := types.DNSJournalEntryRes{
-		ID:          entry.ID,
-		Time:        entry.Time.UnixMilli(),
-		Client:      entry.Client,
-		Network:     entry.Network,
-		Name:        entry.Name,
-		Type:        entry.Type,
-		Rcode:       entry.Rcode,
-		Answers:     make([]types.DNSJournalAnswerRes, len(entry.Answers)),
-		DroppedAAAA: entry.DroppedAAAA,
-		Matches:     make([]types.DNSJournalMatchRes, len(entry.Matches)),
+		RetainedFrom: state.RetainedFrom,
+		MemoryUsed:   state.MemoryUsed,
+		ID:           entry.ID,
+		Time:         entry.Time.UnixMilli(),
+		Client:       entry.Client,
+		Network:      entry.Network,
+		Name:         entry.Name,
+		Type:         entry.Type,
+		Rcode:        entry.Rcode,
+		Answers:      make([]types.DNSJournalAnswerRes, len(entry.Answers)),
+		DroppedAAAA:  entry.DroppedAAAA,
+		Matches:      make([]types.DNSJournalMatchRes, len(entry.Matches)),
 	}
 	for i, answer := range entry.Answers {
 		res.Answers[i] = types.DNSJournalAnswerRes{Name: answer.Name, Type: answer.Type, Value: answer.Value, TTL: answer.TTL}

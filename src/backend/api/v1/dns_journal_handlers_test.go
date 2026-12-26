@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -102,11 +103,15 @@ func hello(t *testing.T, e sseEvent) types.DNSJournalHelloRes {
 	if err := json.Unmarshal([]byte(e.data), &res); err != nil {
 		t.Fatal(err)
 	}
+	checkCapture(t, e.data, res.DNSCaptureRes)
+	if res.Size != res.Capacity || res.Cleared {
+		t.Fatalf("invalid hello: %+v", res)
+	}
 	return res
 }
 
 func TestDNSJournalStream(t *testing.T) {
-	journal := dnsJournal.New(10, 4)
+	journal := dnsJournal.New(4)
 	epoch := journal.SetRecording(true).Epoch
 	journal.Add(epoch, dnsJournal.Entry{Name: "before.example"})
 
@@ -121,7 +126,7 @@ func TestDNSJournalStream(t *testing.T) {
 	second := openJournal(t, ctx, url, "")
 	for _, reader := range []*bufio.Reader{first, second} {
 		events := readEvents(t, reader, 2)
-		if h := hello(t, events[0]); !h.Enabled || h.Size != 10 || h.Resumed {
+		if h := hello(t, events[0]); !h.Enabled || h.Count != 1 || h.Resumed {
 			t.Fatalf("hello = %+v", h)
 		}
 		var entry types.DNSJournalEntryRes
@@ -164,7 +169,7 @@ func TestDNSJournalStream(t *testing.T) {
 }
 
 func TestDNSJournalLimitsSubscribers(t *testing.T) {
-	journal := dnsJournal.New(10, 1)
+	journal := dnsJournal.New(1)
 	srv := httptest.NewServer(NewRouter(journalApp{journal: journal}))
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -184,7 +189,7 @@ func TestDNSJournalLimitsSubscribers(t *testing.T) {
 // Записи из буфера при подключении сопоставляются с правилами заново: и
 // добавленное после запроса правило, и удалённое видны после переподключения.
 func TestDNSJournalRematchesBacklog(t *testing.T) {
-	journal := dnsJournal.New(10, 4)
+	journal := dnsJournal.New(4)
 	epoch := journal.SetRecording(true).Epoch
 	journal.Add(epoch, dnsJournal.Entry{Name: "rematched.example", Names: []string{"rematched.example"}})
 	journal.Add(epoch, dnsJournal.Entry{
@@ -226,7 +231,7 @@ func TestDNSJournalRematchesBacklog(t *testing.T) {
 	}
 
 	// The journal itself keeps what happened at query time.
-	if stored := journal.Since(0); len(stored[0].Matches) != 0 || len(stored[1].Matches) != 0 || len(stored[2].Matches) != 1 {
+	if _, _, stored := journal.Read(&dnsJournal.Cursor{}); len(stored) != 3 || len(stored[0].Matches) != 0 || len(stored[1].Matches) != 0 || len(stored[2].Matches) != 1 {
 		t.Errorf("rematching changed the journal: %+v", stored)
 	}
 
@@ -239,5 +244,90 @@ func TestDNSJournalRematchesBacklog(t *testing.T) {
 	live := readEvents(t, reader, 1)
 	if !strings.Contains(live[0].data, "1a2b3c4e") {
 		t.Errorf("live entry = %s", live[0].data)
+	}
+}
+
+// Чтение всего буфера при подключении требует нескольких порций даже без
+// новых ответов и сигналов. Сопоставить заново нужно каждую порцию.
+func TestDNSJournalBatchedReplay(t *testing.T) {
+	journal := dnsJournal.New(1)
+	epoch := journal.SetRecording(true).Epoch
+	const n = 81
+	for range n {
+		journal.Add(epoch, dnsJournal.Entry{Name: "rematched.example", Names: []string{"rematched.example"}})
+	}
+	srv := httptest.NewServer(NewRouter(journalApp{journal: journal}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reader := openJournal(t, ctx, srv.URL+"/dns/journal", "")
+	h := hello(t, readEvents(t, reader, 1)[0])
+	if h.Count != n || h.Dropped != 0 || h.MemoryUsed <= 0 {
+		t.Fatalf("invalid snapshot stats: %+v", h)
+	}
+	for i, e := range readEvents(t, reader, n) {
+		var row types.DNSJournalEntryRes
+		if e.event != "entry" || json.Unmarshal([]byte(e.data), &row) != nil || len(row.Matches) != 1 ||
+			row.ID != row.RetainedFrom+uint64(i) || row.RetainedFrom == 0 || row.MemoryUsed != h.MemoryUsed {
+			t.Fatalf("row %d: %+v", i, e)
+		}
+	}
+	journal.Add(epoch, dnsJournal.Entry{Name: "live.example", Names: []string{"rematched.example"}})
+	live := readEvents(t, reader, 1)[0]
+	if live.event != "entry" || !strings.Contains(live.data, "live.example") || strings.Contains(live.data, "0c0c0c0c") {
+		t.Fatalf("live entry was rematched: %+v", live)
+	}
+}
+
+func TestDNSJournalDroppedStatus(t *testing.T) {
+	journal := dnsJournal.New(1)
+	epoch := journal.SetRecording(true).Epoch
+	router := NewRouter(journalApp{journal: journal})
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reader := openJournal(t, ctx, srv.URL+"/dns/journal", "")
+	hello(t, readEvents(t, reader, 1)[0])
+	journal.Add(epoch, dnsJournal.Entry{Name: strings.Repeat("x", dnsJournal.MemoryLimit+1)})
+	event := readEvents(t, reader, 1)[0]
+	var status types.DNSCaptureRes
+	if event.event != "capture" || json.Unmarshal([]byte(event.data), &status) != nil || status.Dropped != 1 ||
+		status.Count != 0 || !status.Enabled || status != captureCommand(t, router, "GET", "") {
+		t.Fatalf("capture after oversize entry: %+v", event)
+	}
+	checkCapture(t, event.data, status)
+	captureCommand(t, router, "DELETE", "")
+	if h := hello(t, readEvents(t, reader, 1)[0]); !h.Enabled || h.Resumed || h.Dropped != 0 {
+		t.Fatalf("dropped counter survived clear: %+v", h)
+	}
+}
+
+func TestDNSJournalReplayAfterEviction(t *testing.T) {
+	journal := dnsJournal.New(1)
+	epoch := journal.SetRecording(true).Epoch
+	journal.Add(epoch, dnsJournal.Entry{Name: "evicted.example"})
+	cursor := fmt.Sprintf("%s:%d", epoch, journal.Stats().Through)
+	// Вытесняем и саму запись, и следующую за ней. В курсоре остаётся
+	// правильная эпоха, но продолжить поток без разрыва уже невозможно.
+	entry := dnsJournal.Entry{Name: "retained.example", Answers: []dnsJournal.Answer{{Value: strings.Repeat("x", 1024)}}}
+	for range 1100 {
+		journal.Add(epoch, entry)
+	}
+	stats := journal.Stats()
+	if stats.RetainedFrom <= 2 || stats.Dropped != 0 || stats.Count < 1 {
+		t.Fatalf("expected normal eviction: %+v", stats)
+	}
+	srv := httptest.NewServer(NewRouter(journalApp{journal: journal}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reader := openJournal(t, ctx, srv.URL+"/dns/journal", cursor)
+	events := readEvents(t, reader, 2)
+	h := hello(t, events[0])
+	var row types.DNSJournalEntryRes
+	if h.Resumed || h.Count != stats.Count || json.Unmarshal([]byte(events[1].data), &row) != nil ||
+		row.ID != stats.RetainedFrom || row.RetainedFrom != row.ID {
+		t.Fatalf("old cursor must replay from the oldest retained row: %+v %+v", h, row)
 	}
 }

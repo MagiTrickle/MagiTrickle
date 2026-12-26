@@ -25,20 +25,19 @@ func (h *Handler) GetDNSCapture(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusServiceUnavailable, "DNS journal unavailable")
 		return
 	}
-	writeDNSCapture(w, journal.State(), false)
+	writeDNSCapture(w, journal.Stats(), false)
 }
 
 // SetDNSCapture включает или останавливает запись для всех пользователей.
 //
 //	@Summary		Изменить состояние записи DNS-запросов
-//	@Description	Запись выключена при запуске службы. Остановка освобождает буфер истории.
+//	@Description	Запись выключена при запуске службы. История занимает до 1 МиБ оперативной памяти. Остановка освобождает буфер истории.
 //	@Tags			dns
 //	@Accept			json
 //	@Produce		json
 //	@Param			json	body		types.DNSCaptureReq	true	"Новое состояние записи"
 //	@Success		200		{object}	types.DNSCaptureRes
 //	@Failure		400		{object}	types.ErrorRes
-//	@Failure		409		{object}	types.ErrorRes	"Запись отключена в конфигурации"
 //	@Failure		503		{object}	types.ErrorRes
 //	@Router			/api/v1/system/dns/capture [put]
 func (h *Handler) SetDNSCapture(w http.ResponseWriter, r *http.Request) {
@@ -57,12 +56,7 @@ func (h *Handler) SetDNSCapture(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusServiceUnavailable, "DNS journal unavailable")
 		return
 	}
-	state := journal.SetRecording(req.Enabled)
-	if req.Enabled && !state.Enabled {
-		utils.WriteError(w, http.StatusConflict, "DNS journal is disabled")
-		return
-	}
-	writeDNSCapture(w, state, false)
+	writeDNSCapture(w, journal.SetRecording(req.Enabled), false)
 }
 
 // Ключ должен встретиться ровно один раз: ни пустой объект, ни повторный
@@ -112,11 +106,20 @@ func (h *Handler) ClearDNSQueries(w http.ResponseWriter, r *http.Request) {
 	writeDNSCapture(w, journal.Clear(), true)
 }
 
+func dnsCaptureStatus(state dnsJournal.State) types.DNSCaptureRes {
+	return types.DNSCaptureRes{
+		Enabled:     state.Enabled,
+		Capacity:    state.Capacity,
+		Count:       state.Count,
+		MemoryLimit: dnsJournal.MemoryLimit,
+		MemoryUsed:  state.MemoryUsed,
+		Dropped:     state.Dropped,
+	}
+}
+
 func writeDNSCapture(w http.ResponseWriter, state dnsJournal.State, cleared bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	utils.WriteJson(w, http.StatusOK, types.DNSCaptureRes{
-		Enabled:  state.Enabled,
-		Capacity: state.Capacity,
-		Cleared:  cleared,
-	})
+	result := dnsCaptureStatus(state)
+	result.Cleared = cleared
+	utils.WriteJson(w, http.StatusOK, result)
 }

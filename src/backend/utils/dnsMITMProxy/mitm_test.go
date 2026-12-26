@@ -209,3 +209,37 @@ func TestListenUDPDualStackServesIPv4AndIPv6(t *testing.T) {
 		query("::1")
 	}
 }
+
+// A transport failure has no DNS reply to pass to the recording hook.
+// Complete the request once, without changing the error sent to the caller.
+func TestResponseHookCompletesOnce(t *testing.T) {
+	addr := startUpstream(t)
+	proxy := NewDNSMITMProxy(addr.String(), 1, 1, time.Second)
+	defer proxy.Close()
+	query := new(dns.Msg).SetQuestion("example.org.", dns.TypeTXT)
+	wire, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cancelled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		proxy.RequestHook = func(net.Addr, dns.Msg, string) (*dns.Msg, *dns.Msg, ResponseHook, error) {
+			if cancelled {
+				cancel()
+			}
+			return nil, nil, func(response *dns.Msg) (*dns.Msg, error) {
+				calls++
+				if (response == nil) != cancelled {
+					t.Errorf("cancelled=%v, reply=%v", cancelled, response)
+				}
+				return nil, nil
+			}, nil
+		}
+		_, err := proxy.processReq(ctx, nil, wire, "tcp")
+		cancel()
+		if calls != 1 || (cancelled && err != context.Canceled) || (!cancelled && err != nil) {
+			t.Fatalf("cancelled=%v: hook calls=%d, error=%v", cancelled, calls, err)
+		}
+	}
+}

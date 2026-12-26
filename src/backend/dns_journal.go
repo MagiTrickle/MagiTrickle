@@ -25,21 +25,53 @@ type dnsMatchCache struct {
 	matches  []routing.Match
 }
 
-// recordJournal записывает в журнал ответ, который получит клиент, и
-// наборы правил, под которые он подпал. Пишутся только вопросы A, AAAA и
-// CNAME — остальные на маршрутизацию не влияют.
-func (a *App) recordJournal(epoch string, msg dns.Msg, clientAddr net.Addr, network string, droppedAAAA bool, cached dnsMatchCache) {
-	if len(msg.Question) == 0 {
-		return
-	}
-	question := msg.Question[0]
-	switch question.Qtype {
-	case dns.TypeA, dns.TypeAAAA, dns.TypeCNAME:
-	default:
-		return
-	}
+type dnsCapture struct {
+	epoch     string
+	seen      time.Time
+	questions []dns.Question
+}
 
-	name := normalizeDomain(question.Name)
+func (a *App) beginCapture(questions []dns.Question) dnsCapture {
+	state := a.dnsJournal.State()
+	if !state.Enabled || len(questions) == 0 {
+		return dnsCapture{}
+	}
+	return dnsCapture{epoch: state.Epoch, seen: time.Now(), questions: questions}
+}
+
+func (c dnsCapture) enabled() bool { return c.epoch != "" }
+
+// Вопросы берём из запроса, даже если сервер не ответил или не вернул
+// секцию Question. В DNS один набор ответов на весь пакет. Подробности
+// сохраняем один раз, чтобы не размножать большой ответ на каждый вопрос.
+func (a *App) recordJournal(c dnsCapture, msg *dns.Msg, clientAddr net.Addr, network string, droppedAAAA bool, cached dnsMatchCache) {
+	if a.dnsJournal.State().Epoch != c.epoch {
+		return
+	}
+	rcode := "NO_RESPONSE"
+	if msg != nil {
+		rcode = dns.RcodeToString[msg.Rcode]
+	}
+	entry := dnsJournal.Entry{Time: c.seen, Client: addrString(clientAddr), Network: network, Rcode: rcode}
+	for i, q := range c.questions {
+		entry.Name = normalizeDomain(q.Name)
+		if q.Name == "." {
+			entry.Name = "."
+		}
+		entry.Type = dns.Type(q.Qtype).String()
+		if i == 0 && msg != nil {
+			detailed := entry
+			detailed.DroppedAAAA = droppedAAAA
+			a.fillJournalAnswer(&detailed, msg, cached)
+			a.dnsJournal.Add(c.epoch, detailed)
+		} else {
+			a.dnsJournal.Add(c.epoch, entry)
+		}
+	}
+}
+
+func (a *App) fillJournalAnswer(entry *dnsJournal.Entry, msg *dns.Msg, cached dnsMatchCache) {
+	name := entry.Name
 	names := []string{name}
 	var addrs []netip.Addr
 	if cached.hasAddrs {
@@ -53,7 +85,7 @@ func (a *App) recordJournal(epoch string, msg dns.Msg, clientAddr net.Addr, netw
 		header := rr.Header()
 		answer := dnsJournal.Answer{
 			Name: normalizeDomain(header.Name),
-			Type: dns.TypeToString[header.Rrtype],
+			Type: dns.Type(header.Rrtype).String(),
 			TTL:  header.Ttl,
 		}
 		switch v := rr.(type) {
@@ -84,20 +116,10 @@ func (a *App) recordJournal(epoch string, msg dns.Msg, clientAddr net.Addr, netw
 		matches = journalMatches(table.Match(names, addrs))
 	}
 
-	entry := dnsJournal.Entry{
-		Time:        time.Now(),
-		Client:      addrString(clientAddr),
-		Network:     network,
-		Name:        name,
-		Type:        dns.TypeToString[question.Qtype],
-		Rcode:       dns.RcodeToString[msg.Rcode],
-		Answers:     answers,
-		DroppedAAAA: droppedAAAA,
-		Names:       names,
-		Addrs:       addrs,
-		Matches:     matches,
-	}
-	a.dnsJournal.Add(epoch, entry)
+	entry.Answers = answers
+	entry.Names = names
+	entry.Addrs = addrs
+	entry.Matches = matches
 }
 
 func canReuseMatches(names []string, cached dnsMatchCache) bool {

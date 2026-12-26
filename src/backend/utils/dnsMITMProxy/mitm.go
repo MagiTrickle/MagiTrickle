@@ -24,9 +24,12 @@ const (
 	tcpConnsPerSlot = 2
 )
 
+// ResponseHook belongs to one request. A nil response means that the
+// upstream exchange failed before a DNS response could be decoded.
+type ResponseHook func(*dns.Msg) (*dns.Msg, error)
+
 type DNSMITMProxy struct {
-	RequestHook  func(net.Addr, dns.Msg, string) (*dns.Msg, *dns.Msg, error)
-	ResponseHook func(net.Addr, dns.Msg, dns.Msg, string) (*dns.Msg, error)
+	RequestHook func(net.Addr, dns.Msg, string) (request, local *dns.Msg, onResponse ResponseHook, err error)
 
 	// Private fields
 	bufferPool  *sync.Pool
@@ -150,16 +153,14 @@ func (p *DNSMITMProxy) processReq(ctx context.Context, clientAddr net.Addr, req 
 		return nil, ctx.Err()
 	}
 
-	var reqMsg dns.Msg
-	if p.RequestHook != nil || p.ResponseHook != nil {
-		err := reqMsg.Unpack(req)
-		if err != nil {
+	var onResponse ResponseHook
+	if p.RequestHook != nil {
+		var reqMsg dns.Msg
+		if err := reqMsg.Unpack(req); err != nil {
 			return nil, fmt.Errorf("failed to parse request: %w", err)
 		}
-	}
-
-	if p.RequestHook != nil {
-		modifiedReq, modifiedResp, err := p.RequestHook(clientAddr, reqMsg, network)
+		modifiedReq, modifiedResp, hook, err := p.RequestHook(clientAddr, reqMsg, network)
+		onResponse = hook
 		if err != nil {
 			return nil, fmt.Errorf("request hook error: %w", err)
 		}
@@ -171,12 +172,21 @@ func (p *DNSMITMProxy) processReq(ctx context.Context, clientAddr net.Addr, req 
 			return resp, nil
 		}
 		if modifiedReq != nil {
-			reqMsg = *modifiedReq
-			req, err = reqMsg.Pack()
+			req, err = modifiedReq.Pack()
 			if err != nil {
 				return nil, fmt.Errorf("failed to pack modified request: %w", err)
 			}
 		}
+	}
+
+	// Each forwarded request completes exactly once, including cancellation,
+	// transport errors and invalid replies.
+	if onResponse != nil {
+		defer func() {
+			if onResponse != nil {
+				_, _ = onResponse(nil)
+			}
+		}()
 	}
 
 	// Check context before making upstream request
@@ -189,7 +199,7 @@ func (p *DNSMITMProxy) processReq(ctx context.Context, clientAddr net.Addr, req 
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
 
-	if p.ResponseHook != nil {
+	if onResponse != nil {
 		var respMsg dns.Msg
 		err = respMsg.Unpack(resp)
 		respMsg.Compress = true
@@ -197,7 +207,9 @@ func (p *DNSMITMProxy) processReq(ctx context.Context, clientAddr net.Addr, req 
 			return nil, fmt.Errorf("failed to parse response: %w", err)
 		}
 
-		modifiedResp, err := p.ResponseHook(clientAddr, reqMsg, respMsg, network)
+		hook := onResponse
+		onResponse = nil
+		modifiedResp, err := hook(&respMsg)
 		if err != nil {
 			return nil, fmt.Errorf("response hook error: %w", err)
 		}

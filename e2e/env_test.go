@@ -305,7 +305,6 @@ type DaemonConfig struct {
 	LogLevel       string
 	FakeIP         string // flow YAML of app.dnsProxy.fakeIP, e.g. "{enabled: true}"; empty leaves the key out
 	KeeneticPolicy string // flow YAML of app.keeneticPolicy, e.g. "{enabled: true, policyId: Policy0, mode: include}"
-	JournalSize    *int   // app.dnsJournal.size; nil leaves the key out (the default applies)
 }
 
 func (c DaemonConfig) YAML() string {
@@ -327,10 +326,6 @@ func (c DaemonConfig) YAML() string {
 	fakeIP := ""
 	if c.FakeIP != "" {
 		fakeIP = "    fakeIP: " + c.FakeIP + "\n"
-	}
-	journal := ""
-	if c.JournalSize != nil {
-		journal = fmt.Sprintf("  dnsJournal:\n    size: %d\n", *c.JournalSize)
 	}
 	keeneticPolicy := ""
 	if c.KeeneticPolicy != "" {
@@ -391,7 +386,7 @@ app:
   logLevel: %s
 groups: %s
 subscriptions: %s
-`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+journal+keeneticPolicy, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
+`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+keeneticPolicy, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
 		links.String(), c.ShowAll, c.LogLevel, groups, subs)
 }
 

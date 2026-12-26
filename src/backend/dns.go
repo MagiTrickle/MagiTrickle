@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"magitrickle/routing"
+	"magitrickle/utils/dnsMITMProxy"
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog/log"
@@ -52,28 +53,34 @@ func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
 	}()
 }
 
-// dnsRequestHook обрабатывает DNS-запросы, пришедшие в прокси.
-func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string) (*dns.Msg, *dns.Msg, error) {
-	logQuestions(reqMsg, clientAddr, network)
-	if fake := a.fakePTR(reqMsg); fake != nil {
-		return nil, fake, nil
+// Режим записи и время фиксируются на входе. После очистки или остановки
+// отложенный ответ не попадёт в следующее поколение журнала.
+func (a *App) dnsRequestHook(clientAddr net.Addr, req dns.Msg, network string) (*dns.Msg, *dns.Msg, dnsMITMProxy.ResponseHook, error) {
+	capture := a.beginCapture(req.Question)
+	logQuestions(req, clientAddr, network)
+	if fake := a.fakePTR(req); fake != nil {
+		if capture.enabled() {
+			a.recordJournal(capture, fake, clientAddr, network, false, dnsMatchCache{})
+		}
+		return nil, fake, nil, nil
 	}
-	return nil, nil, nil
+	return nil, nil, func(resp *dns.Msg) (*dns.Msg, error) {
+		if resp == nil {
+			if capture.enabled() {
+				a.recordJournal(capture, nil, clientAddr, network, false, dnsMatchCache{})
+			}
+			return nil, nil
+		}
+		reply, changed := a.processResponse(*resp, clientAddr, network, true, capture)
+		if !changed {
+			return nil, nil
+		}
+		return &reply, nil
+	}, nil
 }
 
-// dnsResponseHook обрабатывает ответы, полученные прокси от upstream.
-func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.Msg, network string) (*dns.Msg, error) {
-	reply, changed := a.processResponse(respMsg, clientAddr, network, true)
-	if !changed {
-		return nil, nil
-	}
-	return &reply, nil
-}
-
-// processResponse маршрутизирует и журналирует ответ в том виде, в каком его получит клиент, и возвращает этот вид;
-// changed — отличается ли он от исходного. При canModify == false ответ уйдёт как есть.
-func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, canModify bool) (reply dns.Msg, changed bool) {
-	capture := a.dnsJournal.State()
+// processResponse маршрутизирует и журналирует ответ в том виде, в каком его получит клиент.
+func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, canModify bool, capture dnsCapture) (reply dns.Msg, changed bool) {
 	dropped := false
 	if canModify && !a.cfg().DNSProxy.DisableDropAAAA {
 		// Only what the client will actually receive is routed: a dropped AAAA must not end up in an ipset.
@@ -86,8 +93,8 @@ func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, 
 	} else {
 		matched = a.handleMessage(msg, clientAddr, network)
 	}
-	if capture.Enabled {
-		a.recordJournal(capture.Epoch, msg, clientAddr, network, dropped, matched)
+	if capture.enabled() {
+		a.recordJournal(capture, &msg, clientAddr, network, dropped, matched)
 	}
 	return msg, dropped || faked
 }
@@ -95,9 +102,10 @@ func (a *App) processResponse(msg dns.Msg, clientAddr net.Addr, network string, 
 // dnsQueueHook делает то же, что оба хука прокси, но по одному ответу из очереди; возвращает замену ответа или nil.
 // PTR не подменяется: ответ DNS-сервера уже есть и верен.
 func (a *App) dnsQueueHook(clientAddr net.Addr, msg *dns.Msg, network string, canModify bool) *dns.Msg {
+	capture := a.beginCapture(msg.Question)
 	logQuestions(*msg, clientAddr, network)
 
-	reply, changed := a.processResponse(*msg, clientAddr, network, canModify)
+	reply, changed := a.processResponse(*msg, clientAddr, network, canModify, capture)
 	if !changed {
 		return nil
 	}
