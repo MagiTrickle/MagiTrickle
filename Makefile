@@ -204,8 +204,9 @@ build_frontend: $(FRONTEND_DIR)/index.html
 
 ifndef PREBUILT_WEBUI
 FRONTEND_DEPENDENCIES := src/frontend/package.json $(wildcard src/frontend/bun.lock src/frontend/bunfig.toml)
-FRONTEND_SOURCES := $(shell find src/frontend/src src/frontend/static/magitrickle src/frontend/tools -type f 2>/dev/null)
-FRONTEND_SOURCES += $(wildcard src/frontend/index.html src/frontend/vite.config.ts src/frontend/svelte.config.js src/frontend/tsconfig.json)
+FRONTEND_SOURCES := $(shell find src/frontend/src src/frontend/static/magitrickle -type f 2>/dev/null)
+FRONTEND_SOURCES += $(wildcard src/frontend/Makefile src/frontend/index.html src/frontend/vite.config.ts \
+	src/frontend/webui.config.ts src/frontend/svelte.config.js src/frontend/tsconfig.json)
 FRONTEND_BUILD_PROPERTIES = $(shell git -C src/frontend rev-parse HEAD) $(WEBUI_TARGET) $(PKG_VERSION_DISPLAY) $(PKG_VERSION_PRERELEASE)
 
 src/frontend/package.json:
@@ -229,7 +230,7 @@ $(STAMPS_DIR)/build-properties-frontend-$(WEBUI_TARGET): FORCE | src/frontend/pa
 
 $(FRONTEND_DIR)/index.html: $(STAMPS_DIR)/download-frontend $(FRONTEND_SOURCES) $(STAMPS_DIR)/build-properties-frontend-$(WEBUI_TARGET)
 	cd src/frontend && WEBUI_TARGET="$(WEBUI_TARGET)" bun run build --outDir "$(abspath $(FRONTEND_DIR))"
-	sh src/frontend/tools/set-version.sh "$(FRONTEND_DIR)"
+	$(MAKE) -C src/frontend set-version OUT_DIR="$(abspath $(FRONTEND_DIR))"
 
 rebuild_frontend:
 	@rm -f "$(STAMPS_DIR)/build-properties-frontend-$(WEBUI_TARGET)"
