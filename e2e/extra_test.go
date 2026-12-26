@@ -99,10 +99,8 @@ func TestLogLevels(t *testing.T) {
 			query(t, "lvl.test", "A")
 			time.Sleep(time.Second)
 			out := d.Output()
-			// "starting MagiTrickle daemon" is printed before the level is applied.
-			out = out[strings.Index(out, "\n")+1:]
-			// "starting service" is also printed by main() before the level is applied.
-			out = regexp.MustCompile(`(?m)^.*starting service.*\n?`).ReplaceAllString(out, "")
+			// Pre-config startup lines printed by main() before logLevel is applied.
+			out = regexp.MustCompile(`(?m)^.*(?:starting MagiTrickle daemon|configured low-memory GC limits|starting service).*\n?`).ReplaceAllString(out, "")
 			has := func(tag string) bool { return strings.Contains(out, " "+tag+" ") }
 			if has("INF") != tc.wantINF {
 				t.Errorf("INF lines present = %v, want %v", has("INF"), tc.wantINF)

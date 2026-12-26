@@ -71,9 +71,9 @@ package lifecycle (`install_keenetic_test.go`).
 
 ## CI
 
-The suite runs in `.github/workflows/check.yml` via `spatiumstas/router-emulator@v1` against real emulated firmware:
+The suite runs in `.github/workflows/check.yml` via `spatiumstas/action-router-emulator@v1` against real emulated firmware:
 
 - `e2e_openwrt`: OpenWrt ARM64 (`aarch64_cortex-a53`, 24.10.5 `.ipk` and 25.12.5 `.apk`) and MIPS (`mipsel_24kc`, 24.10.5 `.ipk`);
-- `e2e_keenetic`: KeeneticOS KN-1910 (`keenetic-kn-1910`, Entware `mipsel-3.4_kn` `.ipk`).
+- `e2e_keenetic`: KeeneticOS MIPS (`keenetic-kn-1910`, Entware `mipsel-3.4_kn` `.ipk`) and ARM64 (`keenetic-kn-3812`, Entware `aarch64-3.10_kn` `.ipk`).
 
 It can also be run locally on an x86_64 KVM VM as described above.

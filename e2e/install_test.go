@@ -78,7 +78,7 @@ func TestInitScript(t *testing.T) {
 	})
 
 	rt.MustRun(t, initd+" stop")
-	WaitFor(t, 15*time.Second, "daemon to stop", func() bool { return !running(t) })
+	WaitFor(t, 20*time.Second, "daemon to stop", func() bool { return !running(t) })
 	for _, path := range []string{pidFile, sockFile} {
 		if _, err := rt.Run("test -e " + path); err == nil {
 			t.Errorf("%s left after stop", path)

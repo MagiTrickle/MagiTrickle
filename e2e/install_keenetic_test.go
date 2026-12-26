@@ -75,12 +75,14 @@ func TestKeeneticRemoveStopsDaemon(t *testing.T) {
 	StopAll(t)
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
 	rt.MustRun(t, initd+" start")
-	WaitFor(t, 20*time.Second, "daemon", func() bool { return pidOf(t) != "" })
+	WaitFor(t, 20*time.Second, "daemon and DNS interception", func() bool {
+		return pidOf(t) != "" && jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR")
+	})
 
 	if out, err := pkgRemove(); err != nil {
 		t.Fatalf("package remove failed: %v\n%s", err, out)
 	}
-	WaitFor(t, 15*time.Second, "daemon stopped by prerm", func() bool { return pidOf(t) == "" })
+	WaitFor(t, 20*time.Second, "daemon stopped by prerm", func() bool { return pidOf(t) == "" })
 	if out, _ := rt.Run("iptables-save | grep -c MT_"); strings.TrimSpace(out) != "0" {
 		t.Errorf("iptables rules left after removal: %s", out)
 	}
