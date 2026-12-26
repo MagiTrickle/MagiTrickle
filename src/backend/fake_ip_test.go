@@ -180,12 +180,8 @@ func TestFakeIPFollowsSubnetRules(t *testing.T) {
 	}
 
 	b, _ := fakeIPApp(t, models.AppConfigFakeIP{Enabled: true, Mode: models.FakeIPModeRouted})
-	b.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := b.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	b.dnsJournal = dnsJournal.New(0)
+	b.dnsJournal.SetRecording(true)
 	if err := b.AddGroup(fakeIPGroup(1, models.RuleTypeSubnet, "192.0.2.0/24")); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +189,7 @@ func TestFakeIPFollowsSubnetRules(t *testing.T) {
 	if !inPool(got[0]) {
 		t.Errorf("mode routed ignores subnet rules: %v", got)
 	}
-	entries := b.dnsJournal.Since(0)
+	_, _, entries := b.dnsJournal.Read(&dnsJournal.Cursor{})
 	if len(entries) != 1 || len(entries[0].Matches) != 1 || entries[0].Matches[0].Rule != "192.0.2.0/24" || entries[0].Matches[0].Domain != "192.0.2.1" {
 		t.Errorf("fake IP journal entry = %+v", entries)
 	}

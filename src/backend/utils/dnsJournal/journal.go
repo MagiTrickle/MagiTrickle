@@ -2,27 +2,25 @@
 //
 // Записи лежат в кольцевом буфере фиксированного размера. Подписчики не
 // получают записи через собственные очереди: им приходит только сигнал, а
-// записи они сами забирают из буфера через Since. Поэтому медленный
+// записи они сами забирают из буфера через Read. Поэтому медленный
 // подписчик не задерживает DNS и не копит память — он лишь пропускает
 // записи, вытесненные из буфера, пока он их не забрал.
 package dnsJournal
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 )
 
 // ErrTooManySubscribers — достигнут предел одновременных подписчиков.
 var ErrTooManySubscribers = errors.New("too many dns journal subscribers")
-
-// defaultIdleGrace — сколько журнал продолжает писать после ухода последнего
-// подписчика, чтобы переключение вкладки не теряло запросы.
-const defaultIdleGrace = 60 * time.Second
 
 // Answer — запись из ответа, который получил клиент.
 type Answer struct {
@@ -44,7 +42,7 @@ type Match struct {
 	Domain string
 }
 
-// Entry — один DNS-ответ. После Add не изменяется.
+// Entry — один DNS-ответ. Add сохраняет собственную копию полей.
 type Entry struct {
 	ID          uint64
 	Time        time.Time
@@ -63,124 +61,204 @@ type Entry struct {
 	Matches []Match
 }
 
-type Journal struct {
-	epoch          string
-	maxSubscribers int
-	idleGrace      time.Duration
-	size           atomic.Int32
-	recording      atomic.Bool
-
-	mu        sync.Mutex
-	entries   []Entry // кольцо: start — самая старая запись
-	start     int
-	count     int
-	nextID    uint64
-	subs      map[chan struct{}]struct{}
-	idleTimer *time.Timer
-	idleGen   uint64
+// Recording читается на пути DNS без блокировки. После публикации не меняется.
+type Recording struct {
+	Epoch   string
+	Enabled bool
 }
 
-// New создаёт журнал на size записей; size 0 — журнал выключен.
-func New(size, maxSubscribers int) *Journal {
-	var epoch [4]byte
-	_, _ = rand.Read(epoch[:])
-	j := &Journal{
-		epoch:          hex.EncodeToString(epoch[:]),
-		maxSubscribers: maxSubscribers,
-		idleGrace:      defaultIdleGrace,
-		entries:        make([]Entry, size),
-		nextID:         1,
-		subs:           make(map[chan struct{}]struct{}),
-	}
-	j.size.Store(int32(size))
+// State — согласованный снимок истории. Capacity — верхняя граница для
+// проверки протокола. Число сохранённых записей зависит от их размера.
+type State struct {
+	Recording
+	Capacity, Count, MemoryUsed    int
+	RetainedFrom, Through, Dropped uint64
+}
+
+type Journal struct {
+	recording         atomic.Pointer[Recording]
+	mu                sync.Mutex
+	data              []byte
+	head, used, count int
+	through, dropped  uint64
+	maxSubscribers    int
+	subs              map[chan struct{}]struct{}
+}
+
+const (
+	MemoryLimit = 1 << 20
+	// Как и в mt-c, учитываем зарезервированную память журнала вместе
+	// с управляющей структурой. Соединения SSE живут отдельно.
+	controlBytes = int(unsafe.Sizeof(Journal{})+unsafe.Sizeof(Recording{})) + epochBytes*2
+	epochBytes   = 8
+	bufferBytes  = MemoryLimit - controlBytes
+)
+
+// New оставляет запись выключенной и ничего не выделяет под историю.
+func New(maxSubscribers int) *Journal {
+	j := &Journal{maxSubscribers: maxSubscribers, subs: make(map[chan struct{}]struct{})}
+	j.resetLocked(false)
 	return j
 }
 
-// Epoch отличает этот журнал от журнала прежнего запуска: ID записей
-// начинаются заново, и сравнивать их между запусками нельзя.
-func (j *Journal) Epoch() string {
+func (j *Journal) State() Recording {
 	if j == nil {
-		return ""
+		return Recording{}
 	}
-	return j.epoch
+	return *j.recording.Load()
 }
 
-// Size — сколько записей хранит журнал.
-func (j *Journal) Size() int {
-	if j == nil {
-		return 0
-	}
-	return int(j.size.Load())
-}
-
-// Enabled сообщает, включён ли журнал в настройках.
-func (j *Journal) Enabled() bool {
-	return j.Size() > 0
-}
-
-// Recording сообщает, стоит ли собирать записи: журнал включён и активен
-// (есть подписчик или идёт grace-окно после его отключения).
-func (j *Journal) Recording() bool {
-	return j != nil && j.size.Load() > 0 && j.recording.Load()
-}
-
-// Resize меняет размер журнала, сохраняя самые новые записи.
-func (j *Journal) Resize(size int) {
-	if j == nil {
-		return
-	}
+func (j *Journal) Stats() State {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if size == len(j.entries) {
-		return
-	}
-	kept := j.sinceLocked(0)
-	if len(kept) > size {
-		kept = kept[len(kept)-size:]
-	}
-	j.entries = make([]Entry, size)
-	copy(j.entries, kept)
-	j.start, j.count = 0, len(kept)
-	j.size.Store(int32(size))
+	return j.statsLocked()
 }
 
-// Add присваивает записи ID, кладёт её в журнал и будит подписчиков.
-func (j *Journal) Add(entry Entry) {
-	if j == nil {
-		return
+func (j *Journal) statsLocked() State {
+	return State{
+		Recording: j.State(), Capacity: bufferBytes / minFrameBytes,
+		Count: j.count, MemoryUsed: controlBytes + len(j.data),
+		RetainedFrom: j.through - uint64(j.count) + 1, Through: j.through, Dropped: j.dropped,
 	}
+}
+
+func (j *Journal) resetLocked(enabled bool) State {
+	var epoch [epochBytes]byte
+	_, _ = rand.Read(epoch[:])
+	j.head, j.used, j.count, j.dropped = 0, 0, 0, 0
+	j.recording.Store(&Recording{Epoch: hex.EncodeToString(epoch[:]), Enabled: enabled})
+	j.notifyLocked()
+	return j.statsLocked()
+}
+
+// SetRecording меняет состояние для всех клиентов. Повторная команда
+// сохраняет историю, остановка освобождает весь буфер.
+func (j *Journal) SetRecording(enabled bool) State {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if len(j.entries) == 0 {
-		return
+	if j.State().Enabled == enabled {
+		return j.statsLocked()
 	}
-	j.addLocked(entry)
-}
-
-// AddIfRecording кладёт запись в журнал, только если он сейчас записывает.
-func (j *Journal) AddIfRecording(entry Entry) {
-	if j == nil {
-		return
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if len(j.entries) == 0 || !j.recording.Load() {
-		return
-	}
-	j.addLocked(entry)
-}
-
-func (j *Journal) addLocked(entry Entry) {
-	entry.ID = j.nextID
-	j.nextID++
-	if j.count < len(j.entries) {
-		j.entries[(j.start+j.count)%len(j.entries)] = entry
-		j.count++
+	if enabled {
+		j.data = make([]byte, bufferBytes)
 	} else {
-		j.entries[j.start] = entry
-		j.start = (j.start + 1) % len(j.entries)
+		j.data = nil
+	}
+	return j.resetLocked(enabled)
+}
+
+func (j *Journal) Clear() State {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	clear(j.data)
+	return j.resetLocked(j.State().Enabled)
+}
+
+// Add принимает только ответы, начатые в текущем поколении. Сначала
+// измеряем запись, чтобы слишком большой ответ не вытеснил всю историю.
+func (j *Journal) Add(epoch string, entry Entry) {
+	if j == nil {
+		return
+	}
+	size := encode(nil, 0, &entry)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if state := j.State(); !state.Enabled || state.Epoch != epoch {
+		return
+	}
+	if size > len(j.data) {
+		j.dropped++
+		j.notifyLocked()
+		return
+	}
+	for j.used+size > len(j.data) {
+		old := j.frameSize(j.head)
+		j.head = (j.head + old) % bufferBytes
+		j.used -= old
+		j.count--
+	}
+	encode(j.data, (j.head+j.used)%bufferBytes, &entry)
+	j.used += size
+	j.count++
+	j.through++
+	j.notifyLocked()
+}
+
+// Cursor принадлежит одному читателю. По Last-Event-ID ищем начальную
+// позицию один раз, дальше читаем прямо со следующего байта кольца.
+type Cursor struct {
+	Epoch  string
+	ID     uint64
+	offset int
+	ready  bool
+}
+
+// Read возвращает очередную порцию и сдвигает курсор. После очистки или
+// вытеснения непрочитанных записей начинаем заново с самой старой.
+// Копируем только порцию, чтобы медленный клиент не удерживал весь журнал
+// и не блокировал запись на время декодирования и отправки.
+func (j *Journal) Read(c *Cursor) (State, bool, []Entry) {
+	j.mu.Lock()
+	state := j.statsLocked()
+	resumed := state.Epoch == c.Epoch && c.ID <= state.Through && c.ID+1 >= state.RetainedFrom
+	if !resumed {
+		*c = Cursor{Epoch: state.Epoch, ID: state.RetainedFrom - 1}
+	}
+	if !c.ready {
+		c.offset = j.head
+		if c.ID == state.Through {
+			c.offset = (j.head + j.used) % bufferBytes
+		} else {
+			for id := state.RetainedFrom; id <= c.ID; id++ {
+				c.offset = (c.offset + j.frameSize(c.offset)) % bufferBytes
+			}
+		}
+		c.ready = true
 	}
 
+	const maxEntries, maxBytes = 32, 32 << 10
+	start, firstID := c.offset, c.ID+1
+	n, total := 0, 0
+	for c.ID < state.Through && n < maxEntries {
+		size := j.frameSize(c.offset)
+		if total != 0 && total+size > maxBytes {
+			break
+		}
+		total += size
+		c.offset = (c.offset + size) % bufferBytes
+		c.ID++
+		n++
+	}
+	if n == 0 {
+		j.mu.Unlock()
+		return state, resumed, nil
+	}
+	buf := make([]byte, total)
+	j.copyOut(buf, start)
+	j.mu.Unlock()
+
+	entries := make([]Entry, n)
+	for i := range entries {
+		size := int(binary.LittleEndian.Uint32(buf))
+		entries[i] = decode(buf[headerBytes:size])
+		entries[i].ID = firstID + uint64(i)
+		buf = buf[size:]
+	}
+	return state, resumed, entries
+}
+
+func (j *Journal) copyOut(dst []byte, off int) {
+	n := copy(dst, j.data[off:])
+	copy(dst[n:], j.data)
+}
+
+func (j *Journal) frameSize(offset int) int {
+	var b [headerBytes]byte
+	j.copyOut(b[:], offset)
+	return int(binary.LittleEndian.Uint32(b[:]))
+}
+
+func (j *Journal) notifyLocked() {
 	for notify := range j.subs {
 		select {
 		case notify <- struct{}{}:
@@ -189,42 +267,7 @@ func (j *Journal) addLocked(entry Entry) {
 	}
 }
 
-// Since возвращает записи с ID больше id, от старых к новым.
-func (j *Journal) Since(id uint64) []Entry {
-	if j == nil {
-		return nil
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.sinceLocked(id)
-}
-
-func (j *Journal) sinceLocked(id uint64) []Entry {
-	var result []Entry
-	for i := 0; i < j.count; i++ {
-		entry := j.entries[(j.start+i)%len(j.entries)]
-		if entry.ID > id {
-			if result == nil {
-				result = make([]Entry, 0, j.count-i)
-			}
-			result = append(result, entry)
-		}
-	}
-	return result
-}
-
-// Known сообщает, что id выдан этим журналом: продолжать с него можно,
-// не теряя порядка (хотя записи до самой старой уже могли вытесниться).
-func (j *Journal) Known(epoch string, id uint64) bool {
-	if j == nil {
-		return false
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return epoch == j.epoch && id < j.nextID
-}
-
-// Subscribe возвращает канал, в который приходит сигнал после каждого Add
+// Subscribe возвращает канал, в который приходит сигнал после изменения журнала
 // (несколько Add подряд сливаются в один сигнал), и функцию отписки.
 func (j *Journal) Subscribe() (<-chan struct{}, func(), error) {
 	if j == nil {
@@ -237,45 +280,9 @@ func (j *Journal) Subscribe() (<-chan struct{}, func(), error) {
 	}
 	notify := make(chan struct{}, 1)
 	j.subs[notify] = struct{}{}
-	j.idleGen++
-	if j.idleTimer != nil {
-		j.idleTimer.Stop()
-		j.idleTimer = nil
-	}
-	j.recording.Store(true)
-	var once sync.Once
 	return notify, func() {
-		once.Do(func() {
-			j.mu.Lock()
-			defer j.mu.Unlock()
-			delete(j.subs, notify)
-			if len(j.subs) == 0 {
-				if j.idleGrace <= 0 {
-					j.stopRecordingLocked()
-					return
-				}
-				j.idleGen++
-				gen := j.idleGen
-				j.idleTimer = time.AfterFunc(j.idleGrace, func() {
-					j.onIdleTimeout(gen)
-				})
-			}
-		})
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		delete(j.subs, notify)
 	}, nil
-}
-
-func (j *Journal) onIdleTimeout(gen uint64) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if gen != j.idleGen || len(j.subs) > 0 {
-		return
-	}
-	j.idleTimer = nil
-	j.stopRecordingLocked()
-}
-
-func (j *Journal) stopRecordingLocked() {
-	clear(j.entries)
-	j.start, j.count = 0, 0
-	j.recording.Store(false)
 }

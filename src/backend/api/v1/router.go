@@ -66,6 +66,9 @@ func NewRouter(a app.Main) chi.Router {
 	h.registerKeeneticRoutes(r)
 	r.Route("/system", func(r chi.Router) {
 		r.Get("/interfaces", h.ListInterfaces)
+		r.Get("/dns/capture", h.GetDNSCapture)
+		r.Put("/dns/capture", h.SetDNSCapture)
+		r.Delete("/dns/queries", h.ClearDNSQueries)
 		r.Get("/update", h.GetUpdateInfo)
 		r.Get("/update/status", h.GetUpdateStatus)
 		r.Post("/update/install", h.InstallUpdate)

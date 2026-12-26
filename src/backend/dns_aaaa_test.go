@@ -24,7 +24,7 @@ func aaaaResponse() dns.Msg {
 func TestDNSResponseHookDoesNotProcessDroppedAAAA(t *testing.T) {
 	app := &App{recordsCache: recordsCache.New()}
 
-	resp, err := app.dnsResponseHook(nil, dns.Msg{}, aaaaResponse(), "udp")
+	resp, err := proxyResponse(t, app, aaaaResponse())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestDNSResponseHookProcessesAAAAWhenNotDropped(t *testing.T) {
 	cfg.DNSProxy.DisableDropAAAA = true
 	app.config.Store(&cfg)
 
-	resp, err := app.dnsResponseHook(nil, dns.Msg{}, aaaaResponse(), "udp")
+	resp, err := proxyResponse(t, app, aaaaResponse())
 	if err != nil || resp != nil {
 		t.Fatalf("response must be passed through untouched, got %v, %v", resp, err)
 	}
@@ -59,7 +59,7 @@ func TestDNSResponseHookLeavesUnchangedResponseWithDropEnabled(t *testing.T) {
 	msg := aaaaResponse()
 	msg.Answer = msg.Answer[:1] // A only: nothing dropped
 
-	resp, err := app.dnsResponseHook(nil, dns.Msg{}, msg, "udp")
+	resp, err := proxyResponse(t, app, msg)
 	if err != nil || resp != nil {
 		t.Fatalf("unchanged response must return (nil, nil) to avoid repacking, got (%v, %v)", resp, err)
 	}
