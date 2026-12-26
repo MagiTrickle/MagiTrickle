@@ -13,10 +13,16 @@ import (
 
 // Environment variables:
 //
-//	E2E_REUSE=1   use an already running emulator (see emulator-openwrt.sh start) instead of booting one
-//	E2E_KEEP=1    leave the emulator running after the tests
-//	E2E_IPK=path  install this package instead of building one
+//	E2E_REUSE=1         use an already running emulator (see emulator-openwrt.sh start) instead of booting one
+//	E2E_KEEP=1          leave the emulator running after the tests
+//	E2E_PKG=path        install this package (.ipk or .apk) instead of building one (alias: E2E_IPK)
+//	E2E_UPGRADE_PKG=p   revision-2 package (.ipk or .apk) for TestOpenWrtLiveUpgrade
+//	E2E_WEBUI_SMOKE=1   run Playwright browser smoke test against the live router WebUI
 //	E2E_SKIP_INSTALL=1  keep the package already installed on the router
+//	E2E_PLATFORM=name   override detected platform (openwrt, keenetic, entware)
+//	E2E_SSH_KEY=path    SSH private key for router authentication (falls back to password)
+//	E2E_SSH_PASS=pass   root password for HTTP auth and SSH fallback (default: openwrt / keenetic)
+//	E2E_GOARCH=arch     override helper GOARCH (auto-detected via uname -m when unset)
 const (
 	sshAddr       = "127.0.0.1:8022"
 	upstreamAddr  = "127.0.0.1:5454"
@@ -56,8 +62,49 @@ func detectBoard() error {
 	_, err := rt.Run("iptables -t mangle -N MT_E2E_PROBE && iptables -t mangle -A MT_E2E_PROBE -j NFQUEUE --queue-num 1 --queue-bypass; " +
 		"r=$?; iptables -t mangle -F MT_E2E_PROBE; iptables -t mangle -X MT_E2E_PROBE; exit $r")
 	nfqueueSupported = err == nil
-	fmt.Fprintf(os.Stderr, "board: WAN %s, NFQUEUE %v\n", wan, nfqueueSupported)
+
+	_, err = rt.Run("ip6tables -t filter -L >/dev/null 2>&1 && ip6tables -t mangle -L >/dev/null 2>&1 && ip6tables -t nat -L >/dev/null 2>&1 && ip -6 rule show >/dev/null 2>&1")
+	ipv6Supported = err == nil
+
+	_, err = rt.Run("ip link add mt_pv0 type veth peer name mt_pv1 && ip link del mt_pv0")
+	vethSupported = err == nil
+
+	_, err = rt.Run("ip netns add mt_pns && ip netns del mt_pns")
+	netnsSupported = err == nil
+
+	vpnLinkType = probeVPNLinkType()
+	captureBaseIPRules()
+
+	platform := "openwrt"
+	if isKeenetic {
+		platform = "keenetic"
+	} else if isEntware {
+		platform = "entware"
+	}
+	pkgMgr := "opkg"
+	if useAPK {
+		pkgMgr = "apk"
+	}
+	fmt.Fprintf(os.Stderr, "board: platform %s, LAN %s, WAN %s, NFQUEUE %v, IPv6 %v, veth %v, netns %v, vpnLink %q, pkg %s\n",
+		platform, lanIface, wan, nfqueueSupported, ipv6Supported, vethSupported, netnsSupported, vpnLinkType, pkgMgr)
 	return nil
+}
+
+func probeVPNLinkType() string {
+	for _, tc := range []struct {
+		kind string
+		add  string
+	}{
+		{"dummy", "ip link add mt_pvpn type dummy && ip link set mt_pvpn up"},
+		{"veth", "ip link add mt_pvpn type veth peer name mt_pvpnp && ip link set mt_pvpnp up && ip link set mt_pvpn up"},
+		{"bridge", "ip link add mt_pvpn type bridge && ip link set mt_pvpn up"},
+	} {
+		cmd := tc.add + " && ip route replace default dev mt_pvpn table 1298229090; r=$?; ip route flush table 1298229090 2>/dev/null; ip link del mt_pvpn 2>/dev/null; exit $r"
+		if _, err := rt.Run(cmd); err == nil {
+			return tc.kind
+		}
+	}
+	return ""
 }
 
 var (
@@ -77,18 +124,16 @@ func run(m *testing.M) int {
 	wd, _ := os.Getwd()
 	repoRoot = filepath.Dir(wd)
 
-	ipk := os.Getenv("E2E_IPK")
-	if ipk == "" && os.Getenv("E2E_SKIP_INSTALL") == "" {
+	pkg := os.Getenv("E2E_PKG")
+	if pkg == "" {
+		pkg = os.Getenv("E2E_IPK")
+	}
+	if pkg == "" && os.Getenv("E2E_SKIP_INSTALL") == "" {
 		var err error
-		if ipk, err = buildPackage(); err != nil {
+		if pkg, err = buildPackage(); err != nil {
 			fmt.Fprintln(os.Stderr, "build package:", err)
 			return 1
 		}
-	}
-	helper, err := buildHelper()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "build helper:", err)
-		return 1
 	}
 
 	if os.Getenv("E2E_REUSE") == "" {
@@ -101,6 +146,7 @@ func run(m *testing.M) int {
 		}
 	}
 
+	var err error
 	rt, err = dialWithRetry(sshAddr, 90*time.Second)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ssh:", err)
@@ -108,7 +154,19 @@ func run(m *testing.M) int {
 	}
 	api = newAPI()
 
-	if err := provision(ipk, helper); err != nil {
+	detectPlatform()
+	goarch, gomips, err := detectRouterArch()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "detect arch:", err)
+		return 1
+	}
+	helper, err := buildHelper(goarch, gomips)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "build helper:", err)
+		return 1
+	}
+
+	if err := provision(pkg, helper); err != nil {
 		fmt.Fprintln(os.Stderr, "provision:", err)
 		return 1
 	}
@@ -185,10 +243,38 @@ func buildPackage() (string, error) {
 	return matches[0], nil
 }
 
-func buildHelper() (string, error) {
-	out := filepath.Join(os.TempDir(), "magitrickle-e2e-helper")
+func detectRouterArch() (goarch, gomips string, err error) {
+	if a := os.Getenv("E2E_GOARCH"); a != "" {
+		return a, os.Getenv("E2E_GOMIPS"), nil
+	}
+	out, err := rt.Run("uname -m")
+	if err != nil {
+		return "", "", err
+	}
+	switch m := strings.TrimSpace(out); m {
+	case "x86_64", "amd64":
+		return "amd64", "", nil
+	case "aarch64", "arm64":
+		return "arm64", "", nil
+	case "mips", "mipsel":
+		// ELF EI_DATA (byte 5): 1 = little-endian (mipsle), 2 = big-endian (mips).
+		if hdr, err := rt.Run("b=$(command -v busybox || command -v sh); head -c 6 \"$b\""); err == nil && len(hdr) >= 6 && hdr[5] == 1 {
+			return "mipsle", "softfloat", nil
+		}
+		return "mips", "softfloat", nil
+	default:
+		return "", "", fmt.Errorf("unsupported router arch %q (set E2E_GOARCH)", m)
+	}
+}
+
+func buildHelper(goarch, gomips string) (string, error) {
+	out := filepath.Join(os.TempDir(), "magitrickle-e2e-helper-"+goarch)
 	cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", out, "./helper")
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	env := append(os.Environ(), "GOOS=linux", "GOARCH="+goarch, "CGO_ENABLED=0")
+	if gomips != "" {
+		env = append(env, "GOMIPS="+gomips)
+	}
+	cmd.Env = env
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("%v\n%s", err, b)
 	}
@@ -196,18 +282,23 @@ func buildHelper() (string, error) {
 }
 
 // provision installs the package without starting the service and starts the helper processes.
-func provision(ipkPath, helperPath string) error {
+func provision(pkgPath, helperPath string) error {
 	helper, err := os.ReadFile(helperPath)
 	if err != nil {
 		return err
 	}
-	// The tests start the daemon themselves. fw4 is stopped for good: it would drop the traffic of the test
-	// interfaces, which belong to no zone, and a hotplug event would start it again.
+	// The tests start the daemon themselves. On OpenWrt fw4 is stopped for good: it would drop the traffic
+	// of the test interfaces, which belong to no zone, and a hotplug event would start it again.
 	cmds := []string{
 		"mkdir -p /opt/tmp /opt/tmp/www",
 		"killall magitrickled helper 2>/dev/null; true",
-		"/etc/init.d/magitrickle stop 2>/dev/null; /etc/init.d/magitrickle disable 2>/dev/null; true",
-		"/etc/init.d/firewall disable; /etc/init.d/firewall stop; true",
+		initd + " stop 2>/dev/null; true",
+	}
+	if !isEntware {
+		cmds = append(cmds,
+			initd+" disable 2>/dev/null; true",
+			"/etc/init.d/firewall disable; /etc/init.d/firewall stop; true",
+		)
 	}
 	for _, c := range cmds {
 		if out, err := rt.Run(c); err != nil {
@@ -227,17 +318,23 @@ func provision(ipkPath, helperPath string) error {
 			return err
 		}
 	}
-	if ipkPath != "" {
-		ipk, err := os.ReadFile(ipkPath)
+	if pkgPath != "" {
+		pkg, err := os.ReadFile(pkgPath)
 		if err != nil {
 			return err
 		}
-		if err := rt.Put(ipkOnDisk, ipk, 0o644); err != nil {
+		if err := rt.Put(pkgOnDisk, pkg, 0o644); err != nil {
 			return err
 		}
-		if out, err := rt.Run("opkg install --force-reinstall " + ipkOnDisk); err != nil {
-			return fmt.Errorf("opkg install: %v\n%s", err, out)
+		if out, err := pkgInstall(true); err != nil {
+			return fmt.Errorf("package install: %v\n%s", err, out)
 		}
+		// postinst/post-install enables and starts the service; stop it so tests own the daemon lifecycle.
+		stopCmd := initd + " stop 2>/dev/null; "
+		if !isEntware {
+			stopCmd += initd + " disable 2>/dev/null; "
+		}
+		rt.Run(stopCmd + "killall magitrickled 2>/dev/null; true")
 	}
 	rt.MustPut(nil, "/opt/tmp/zone.json", []byte("[]"), 0o644)
 	var err2 error
@@ -503,7 +600,7 @@ func (d *Daemon) CountLog(pattern string) int {
 // StopAll stops any running daemon (including ones started by init.d).
 func StopAll(t testing.TB) {
 	t.Helper()
-	rt.Run("/etc/init.d/magitrickle stop >/dev/null 2>&1") // procd would respawn the daemon
+	rt.Run(initd + " stop >/dev/null 2>&1") // procd would respawn the daemon
 	if _, err := rt.Run("killall magitrickled 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pidof magitrickled >/dev/null || exit 0; sleep 1; done; killall -9 magitrickled"); err != nil {
 		t.Logf("stopAll: %v", err)
 	}

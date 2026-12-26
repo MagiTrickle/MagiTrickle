@@ -59,11 +59,11 @@ sends 50 packets in one connection.
 
 ## Keenetic policy filter & RCI auth
 
-The OpenWrt VM builds and installs the `openwrt` target (without `entware_kn`), so `keenetic_policy_test.go` checks
-that `/api/v1/keenetic/*` routes stay disabled and an imported `keeneticPolicy` block does not break startup; full
-RCI-driven policy filtering (`TestKeeneticPolicyFiltering`) and Keenetic RCI token auth (`TestKeeneticRCIAuthToken`)
-are skipped on the OpenWrt emulator and covered by backend unit tests (`go test -tags "testing entware_kn" ./...`) and
-Playwright tests (`test:e2e:mt:kn`).
+On OpenWrt targets (without `entware_kn`), `keenetic_policy_test.go` checks that `/api/v1/keenetic/*` routes stay
+disabled and an imported `keeneticPolicy` block does not break startup. On KeeneticOS (`entware_kn`), the suite runs
+against live Keenetic RCI (`http://127.0.0.1:79/rci/`), covering policy listing and netfilter include/exclude/disable
+filtering (`TestKeeneticPolicyFiltering`), RCI auth token management (`TestKeeneticRCIAuthToken`), and Entware/NDM
+package lifecycle (`install_keenetic_test.go`).
 
 ## Coverage
 
@@ -71,5 +71,9 @@ Playwright tests (`test:e2e:mt:kn`).
 
 ## CI
 
-The suite is not run in CI: it needs QEMU with KVM. Run it locally before merging changes to the netfilter, DNS proxy,
-API or packaging code.
+The suite runs in `.github/workflows/check.yml` via `spatiumstas/action-router-emulator@v1` against real emulated firmware:
+
+- `e2e_openwrt`: OpenWrt ARM64 (`aarch64_cortex-a53`, 24.10.5 `.ipk` and 25.12.5 `.apk`) and MIPS (`mipsel_24kc`, 24.10.5 `.ipk`);
+- `e2e_keenetic`: KeeneticOS MIPS (`keenetic-kn-1910`, Entware `mipsel-3.4_kn` `.ipk`) and ARM64 (`keenetic-kn-3812`, Entware `aarch64-3.10_kn` `.ipk`).
+
+It can also be run locally on an x86_64 KVM VM as described above.

@@ -22,10 +22,28 @@ func requireNFQueue(t *testing.T) {
 	}
 }
 
-// routerDNSFromZone makes the router's own port 53 answer from the test zone: dnsmasq is stopped and a helper DNS
-// server reading the same zone file as the upstream helper takes the port.
+// routerDNSFromZone makes the router's own port 53 answer from the test zone: on OpenWrt dnsmasq is stopped and a
+// helper DNS takes port 53; on KeeneticOS ndnproxy stays running and LAN port 53 is redirected to the helper.
 func routerDNSFromZone(t *testing.T) {
 	t.Helper()
+	if isKeenetic {
+		const port = "41101"
+		p, err := rt.Spawn("helper-dns53", "/opt/tmp/helper dns :"+port+" /opt/tmp/zone.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Stop(5 * time.Second) })
+		for _, proto := range []string{"udp", "tcp"} {
+			rule := " PREROUTING -i " + lanIface + " -p " + proto + " --dport 53 -j REDIRECT --to-ports " + port
+			rt.MustRun(t, "iptables -t nat -I"+rule)
+			t.Cleanup(func() { rt.Run("iptables -t nat -D" + rule) })
+		}
+		time.Sleep(time.Second)
+		if p.Exited() {
+			t.Fatalf("helper DNS on port %s exited early: %s", port, p.Log.String())
+		}
+		return
+	}
 	rt.MustRun(t, "/etc/init.d/dnsmasq stop")
 	var p *Process
 	t.Cleanup(func() {

@@ -21,10 +21,14 @@ func TestUpdateEndpoints(t *testing.T) {
 		t.Fatalf("unexpected /system/update info: %+v", info)
 	}
 	if !info.CanInstall {
-		t.Errorf("expected packaged OpenWrt daemon to support updates, got reason=%q (%+v)", info.Reason, info)
+		t.Errorf("expected packaged daemon to support updates, got reason=%q (%+v)", info.Reason, info)
 	}
-	if !strings.HasPrefix(info.AssetSuffix, "openwrt_") {
-		t.Errorf("unexpected asset_suffix: %q", info.AssetSuffix)
+	wantPrefix := "openwrt_"
+	if isEntware {
+		wantPrefix = "entware_"
+	}
+	if !strings.HasPrefix(info.AssetSuffix, wantPrefix) {
+		t.Errorf("unexpected asset_suffix: %q (want prefix %q)", info.AssetSuffix, wantPrefix)
 	}
 
 	var status struct {
