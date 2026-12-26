@@ -83,7 +83,9 @@ func TestIPv6AndDropAAAA(t *testing.T) {
 		if got := query(t, "v6.dns.test", "AAAA"); len(got) != 1 || got[0] != "2001:db8::53" {
 			t.Fatalf("AAAA = %v", got)
 		}
-		waitMembers(t, ipsetName(g.ID, true), "2001:db8::53")
+		if ipv6Supported {
+			waitMembers(t, ipsetName(g.ID, true), "2001:db8::53")
+		}
 	})
 }
 
@@ -131,6 +133,9 @@ func TestDNSOverTCP(t *testing.T) {
 }
 
 func TestDNSOnIPv6Listener(t *testing.T) {
+	if _, err := rt.Run("ip -6 addr show dev lo | grep -q '::1'"); err != nil {
+		t.Skip("IPv6 loopback ::1 is not available")
+	}
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	SetZone(t, ZoneRecord{Name: "six.dns.test", Type: "A", Value: "203.0.113.55"})
 	out := rt.MustRun(t, "dig +short +time=3 +tries=1 -p 3553 @::1 six.dns.test A")

@@ -75,7 +75,9 @@ func TestSubscriptionSyncParsesAndRoutes(t *testing.T) {
 
 	// Subnet rules land in the subscription's sets right away; name rules on DNS answers.
 	waitMembers(t, subSet(sub.ID, false), "203.0.113.0/24")
-	waitMembers(t, subSet(sub.ID, true), "2001:db8:5::/48")
+	if ipv6Supported {
+		waitMembers(t, subSet(sub.ID, true), "2001:db8:5::/48")
+	}
 	SetZone(t,
 		ZoneRecord{Name: "x.sub.example.org", Type: "A", Value: "198.51.100.77"},
 		ZoneRecord{Name: "a.wild.example.org", Type: "A", Value: "198.51.100.78"},

@@ -55,7 +55,7 @@ func ptr[T any](v T) *T { return &v }
 // API is a client for the MagiTrickle HTTP API (host port 8081 is forwarded to the router's :8080).
 type API struct{ c *http.Client }
 
-func newAPI() *API { return &API{c: &http.Client{Timeout: 15 * time.Second}} }
+func newAPI() *API { return &API{c: &http.Client{Timeout: 45 * time.Second}} }
 
 // Do returns status code and body.
 func (a *API) Do(method, path string, payload any) (int, []byte, error) {

@@ -21,6 +21,10 @@ func main() {
 		Str("version", constant.Version).
 		Msg("starting MagiTrickle daemon")
 
+	// Register signal handling before acquiring PID/resources so a SIGTERM during startup shuts down cleanly.
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+
 	configureGC()
 
 	pidFile, err := acquirePIDFile(constant.PIDPath)
@@ -50,10 +54,6 @@ func main() {
 	go func() {
 		appResult <- app.Start(ctx)
 	}()
-
-	// Обработка системных сигналов для graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 
 	var once sync.Once
 	shutdown := func() {
