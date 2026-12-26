@@ -90,8 +90,10 @@ func iptSave(t testing.TB, table string, v6 bool) string {
 	return rt.MustRun(t, fmt.Sprintf("%s -t %s", bin, table))
 }
 
-// mtRules returns only the lines of an iptables-save dump that concern MagiTrickle chains.
-func mtRules(dump string) []string {
+// mtRules reads one table and keeps only the lines for MagiTrickle chains.
+func mtRules(t testing.TB, table string, v6 bool) []string {
+	t.Helper()
+	dump := iptSave(t, table, v6)
 	var out []string
 	for _, l := range strings.Split(dump, "\n") {
 		if strings.Contains(l, "MT_") {

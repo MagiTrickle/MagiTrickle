@@ -99,7 +99,7 @@ func expectPath(t *testing.T, what, addr, server string) {
 	t.Helper()
 	if got := askCDN(addr); got != answerOf(server, addr) {
 		t.Errorf("%s via %s: got %q, want an answer of %s\n%s\n%s", what, addr, got, server,
-			strings.Join(snapshot(t).nat4, "\n"), strings.Join(snapshot(t).filter4, "\n"))
+			strings.Join(mtRules(t, "nat", false), "\n"), strings.Join(mtRules(t, "filter", false), "\n"))
 	}
 }
 
@@ -192,7 +192,7 @@ func TestFakeIPMaxAddresses(t *testing.T) {
 		t.Errorf("%s is not from the configured pool", addr)
 	}
 	waitMembers(t, ipsetName(g.ID, false), addr)
-	if rules := snapshot(t).nat4; count(rules, "-j DNAT --to-destination 203.0.113.") != 1 ||
+	if rules := mtRules(t, "nat", false); count(rules, "-j DNAT --to-destination 203.0.113.") != 1 ||
 		!containsLine(rules, "-d "+addr+"/32 -j DNAT --to-destination 203.0.113.201") {
 		t.Errorf("translations: %v", rules)
 	}
@@ -203,7 +203,7 @@ func TestFakeIPMaxAddresses(t *testing.T) {
 
 func fakeJumps(t *testing.T) int {
 	t.Helper()
-	return count(snapshot(t).nat4, "-d "+fakePool4+" -j MT_FAKEIP")
+	return count(mtRules(t, "nat", false), "-d "+fakePool4+" -j MT_FAKEIP")
 }
 
 func TestFakeIPCleanup(t *testing.T) {
@@ -252,11 +252,11 @@ func TestFakeIPExpiry(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true, AdditionalTTL: "1s", FakeIP: "{enabled: true, mode: all}"})
 	one(t, "short.test", "A")
 	long := one(t, "long.test", "A")
-	if n := count(snapshot(t).nat4, "-j DNAT --to-destination 203.0.113."); n != 2 {
+	if n := count(mtRules(t, "nat", false), "-j DNAT --to-destination 203.0.113."); n != 2 {
 		t.Fatalf("%d translations", n)
 	}
-	WaitFor(t, 2*time.Minute, "expiry", func() bool { return !containsLine(snapshot(t).nat4, "203.0.113.210") })
-	if !containsLine(snapshot(t).nat4, "-d "+long+"/32 -j DNAT --to-destination 203.0.113.211") {
+	WaitFor(t, 2*time.Minute, "expiry", func() bool { return !containsLine(mtRules(t, "nat", false), "203.0.113.210") })
+	if !containsLine(mtRules(t, "nat", false), "-d "+long+"/32 -j DNAT --to-destination 203.0.113.211") {
 		t.Error("live translation removed")
 	}
 }

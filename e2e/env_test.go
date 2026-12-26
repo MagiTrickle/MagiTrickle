@@ -606,9 +606,13 @@ func StopAll(t testing.TB) {
 	}
 }
 
-// WaitFor polls cond every 250ms until it is true or the timeout expires.
+// WaitFor polls less often for minute-long expiry and route checks over SSH.
 func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()
+	interval := 250 * time.Millisecond
+	if timeout >= time.Minute {
+		interval = time.Second
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		if cond() {
@@ -617,6 +621,6 @@ func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool)
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out after %s waiting for %s", timeout, what)
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(min(interval, time.Until(deadline)))
 	}
 }

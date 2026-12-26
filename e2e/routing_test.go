@@ -39,7 +39,7 @@ func TestRoutingTableForTunnel(t *testing.T) {
 func TestBlackholeGroup(t *testing.T) {
 	StartDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "bh", Interface: "blackhole", Enable: ptr(true)})
-	WaitFor(t, 5*time.Second, "chains", func() bool { return count(snapshot(t).filter4, g.ID) > 0 })
+	WaitFor(t, 5*time.Second, "chains", func() bool { return count(mtRules(t, "filter", false), g.ID) > 0 })
 
 	table := routeTable(t, false, firstTable)
 	if strings.TrimSpace(table) != "blackhole default  metric 20" && !strings.Contains(table, "blackhole default") {
