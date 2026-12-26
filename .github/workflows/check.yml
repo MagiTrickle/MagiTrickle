@@ -188,7 +188,7 @@ jobs:
 
       - name: Start OpenWrt ${{ matrix.openwrt }} (${{ matrix.preset }})
         id: router
-        uses: spatiumstas/action-router-emulator@v1
+        uses: spatiumstas/router-emulator@v1
         with:
           preset: ${{ matrix.preset }}
           openwrt-version: ${{ matrix.openwrt }}
@@ -235,6 +235,125 @@ jobs:
         working-directory: e2e
         env:
           E2E_REUSE: '1'
+          E2E_SSH_KEY: ${{ steps.router.outputs.ssh-key }}
+          E2E_PKG: ${{ steps.build_pkg.outputs.path }}
+          E2E_UPGRADE_PKG: ${{ steps.build_pkg.outputs.upgrade_path }}
+          E2E_WEBUI_SMOKE: '1'
+        run: |
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
+          test -n "$CHROME_PATH"
+          go test -count=1 -timeout 50m -v .
+
+  e2e_keenetic:
+    name: Keenetic E2E (${{ matrix.preset }} / ${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: keenetic-kn-1910
+            arch: mipsel
+            config: config/entware/mipsel-3.4_kn.config
+            boot_url: https://raw.githubusercontent.com/keenetic/keenetic-sdk/5.01/target/linux/mt7621/KN-1910/boot.bin
+            firmware_url: https://osvault.keenetic.net/KN-1910/5.02/KN-1910_stable_5.2.2_5.02.C.2.0-1.bin
+            entware: https://bin.entware.net/mipselsf-k3.4/installer/mipsel-installer.tar.gz
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: true
+
+      - uses: ./src/frontend
+        with:
+          target: magitrickle-keenetic
+          reuse: true
+
+      - uses: ./src/frontend
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: |
+            src/backend/go.sum
+            e2e/go.sum
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot upx
+
+      - name: Build Keenetic package
+        id: build_pkg
+        run: |
+          mkdir -p .build
+          make --no-print-directory _return_export_dynamic_env > .build/package.env
+          set -a
+          . .build/package.env
+          set +a
+          mv src/frontend/dist/magitrickle-keenetic .build/frontend-magitrickle-keenetic
+          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle-keenetic
+          cp "${{ matrix.config }}" .config
+          export PREBUILT_WEBUI=.build/frontend-magitrickle-keenetic
+          make build package_ipk
+          pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.ipk" | head -n1)
+          test -n "$pkg"
+          echo "path=$(realpath "$pkg")" >> "$GITHUB_OUTPUT"
+          make build package_ipk PKG_REVISION=2
+          upgrade_pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.ipk" ! -samefile "$pkg" | head -n1)
+          test -n "$upgrade_pkg"
+          echo "upgrade_path=$(realpath "$upgrade_pkg")" >> "$GITHUB_OUTPUT"
+
+      - name: Start KeeneticOS (${{ matrix.preset }})
+        id: router
+        uses: spatiumstas/router-emulator@v1
+        with:
+          preset: ${{ matrix.preset }}
+          boot-url: ${{ matrix.boot_url }}
+          firmware-url: ${{ matrix.firmware_url }}
+          entware: ${{ matrix.entware }}
+          wan-mode: user
+          lan-mode: user
+          lan-forwards: '8080:80,8022:222,8081:8080,8053:53,8053:53/udp'
+
+      - name: Prepare Keenetic environment
+        run: |
+          ssh -i "${{ steps.router.outputs.ssh-key }}" \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o BatchMode=yes \
+            -p "${{ steps.router.outputs.ssh-port }}" \
+            root@127.0.0.1 "sh -s '$(date -u '+%Y-%m-%d %H:%M:%S')'" <<'EOF'
+          set -eu
+          export PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          date -u -s "$1" >/dev/null 2>&1 || true
+          mkdir -p /opt/tmp
+          PKGS="ip-full ipset iptables curl ca-bundle bind-dig socat tar"
+          retry() {
+            n=$1; shift
+            i=1
+            while [ "$i" -le "$n" ]; do
+              "$@" && return 0
+              sleep 3
+              i=$((i + 1))
+            done
+            return 1
+          }
+          retry 20 opkg update
+          retry 3 opkg install $PKGS
+          EOF
+
+      - name: Run Keenetic E2E tests
+        working-directory: e2e
+        env:
+          E2E_REUSE: '1'
+          E2E_PLATFORM: keenetic
           E2E_SSH_KEY: ${{ steps.router.outputs.ssh-key }}
           E2E_PKG: ${{ steps.build_pkg.outputs.path }}
           E2E_UPGRADE_PKG: ${{ steps.build_pkg.outputs.upgrade_path }}

@@ -33,8 +33,8 @@ func TestPackageFiles(t *testing.T) {
 		t.Errorf("init script is not listed in package: %s", out)
 	}
 	checkConffiles(t)
-	if out := rt.MustRun(t, "head -c 4 "+daemonBin+" | hexdump -C | head -1"); !strings.Contains(out, "7f 45 4c 46") {
-		t.Errorf("daemon is not an ELF binary: %s", out)
+	if out := rt.MustRun(t, "head -c 4 "+daemonBin); out != "\x7fELF" {
+		t.Errorf("daemon is not an ELF binary: %x", out)
 	}
 }
 

@@ -27,6 +27,7 @@ func restoreServiceState(t *testing.T) {
 }
 
 func TestOpenWrtServiceIsEnabledByPackage(t *testing.T) {
+	requireOpenWrt(t)
 	restoreServiceState(t)
 	if out, err := pkgInstall(true); err != nil {
 		t.Fatalf("package reinstall failed: %v\n%s", err, out)
@@ -40,6 +41,7 @@ func TestOpenWrtServiceIsEnabledByPackage(t *testing.T) {
 }
 
 func TestOpenWrtUCIDisabledDoesNotStart(t *testing.T) {
+	requireOpenWrt(t)
 	restoreServiceState(t)
 	StopAll(t)
 	rt.MustRun(t, "uci set magitrickle.main.enabled=0 && uci commit magitrickle")
@@ -55,6 +57,7 @@ func TestOpenWrtUCIDisabledDoesNotStart(t *testing.T) {
 
 // procd restarts a daemon that died.
 func TestOpenWrtProcdRespawnsKilledDaemon(t *testing.T) {
+	requireOpenWrt(t)
 	restoreServiceState(t)
 	StopAll(t)
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
@@ -78,6 +81,7 @@ func TestOpenWrtProcdRespawnsKilledDaemon(t *testing.T) {
 
 // conffiles of the package: the user's config.yaml and the UCI file stay as they are on upgrade.
 func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
+	requireOpenWrt(t)
 	restoreServiceState(t)
 	StopAll(t)
 	checkConffiles(t)
@@ -100,6 +104,7 @@ func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
 
 // sysupgrade keeps what keep.d lists, so the config must be there.
 func TestOpenWrtSysupgradeKeepList(t *testing.T) {
+	requireOpenWrt(t)
 	keep := rt.MustRun(t, "cat /lib/upgrade/keep.d/magitrickle")
 	for _, want := range []string{"/etc/magitrickle"} {
 		if !strings.Contains(keep, want) {
@@ -110,6 +115,7 @@ func TestOpenWrtSysupgradeKeepList(t *testing.T) {
 
 // Removing the package stops the daemon (prerm) and takes the DNS interception with it.
 func TestOpenWrtRemoveStopsDaemon(t *testing.T) {
+	requireOpenWrt(t)
 	restoreServiceState(t)
 	t.Cleanup(func() { _, _ = pkgInstall(false) })
 	StopAll(t)
@@ -128,6 +134,7 @@ func TestOpenWrtRemoveStopsDaemon(t *testing.T) {
 // Upgrading in-place from r1 to r2 while the daemon is running under procd must preserve config.yaml and UCI,
 // trigger post-upgrade (on apk) / postinst (on opkg), and restart magitrickled onto the new binary.
 func TestOpenWrtLiveUpgrade(t *testing.T) {
+	requireOpenWrt(t)
 	upgradePath := os.Getenv("E2E_UPGRADE_PKG")
 	if upgradePath == "" {
 		t.Skip("E2E_UPGRADE_PKG is not set")

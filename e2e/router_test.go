@@ -12,11 +12,18 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Root account baked into the VM image by prepare-base-openwrt.sh.
-const (
+// Root account credentials; OpenWrt defaults to "openwrt", Entware/Keenetic to "keenetic".
+var (
 	sshUser = "root"
-	sshPass = "openwrt"
+	sshPass = envOr("E2E_SSH_PASS", "openwrt")
 )
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
 
 // Router is an SSH connection to the shell (dropbear) of the OpenWrt VM.
 type Router struct {

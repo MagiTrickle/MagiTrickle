@@ -14,7 +14,14 @@ import (
 
 // The system shadow file may carry any crypt(3) flavour; MagiTrickle verifies $1$, $5$ and $6$.
 func TestAuthWithShaCryptPasswords(t *testing.T) {
-	const passwd, entry = "/etc/shadow", "%s:%s:0:0:99999:7:::"
+	passwd, entry := "/etc/shadow", "%s:%s:0:0:99999:7:::"
+	if isEntware {
+		if _, err := rt.Run("test -f /opt/etc/shadow"); err == nil {
+			passwd = "/opt/etc/shadow"
+		} else {
+			passwd, entry = "/opt/etc/passwd", "%s:%s:1000:1000::/opt/tmp:/opt/bin/sh"
+		}
+	}
 	rt.MustRun(t, "cp "+passwd+" /opt/tmp/passwd.bak")
 	t.Cleanup(func() { rt.Run("cp /opt/tmp/passwd.bak " + passwd) })
 	// busybox cryptpw only does MD5, so the hashes are made on the host.
@@ -276,14 +283,18 @@ func TestSubnetRemovalShrinksSets(t *testing.T) {
 		{Type: "subnet6", Rule: "2001:db8:9::2", Enable: true},
 	}})
 	waitMembers(t, ipsetName(g.ID, false), "192.0.2.21", "192.0.2.22")
-	waitMembers(t, ipsetName(g.ID, true), "2001:db8:9::1", "2001:db8:9::2")
+	if ipv6Supported {
+		waitMembers(t, ipsetName(g.ID, true), "2001:db8:9::1", "2001:db8:9::2")
+	}
 
 	var rules struct{ Rules []Rule }
 	api.OK(t, "GET", "/groups/"+g.ID+"/rules", nil, &rules)
 	keep := []Rule{rules.Rules[0], rules.Rules[2]}
 	api.OK(t, "PUT", "/groups/"+g.ID+"/rules", map[string]any{"rules": keep}, nil)
 	waitMembers(t, ipsetName(g.ID, false), "192.0.2.21")
-	waitMembers(t, ipsetName(g.ID, true), "2001:db8:9::1")
+	if ipv6Supported {
+		waitMembers(t, ipsetName(g.ID, true), "2001:db8:9::1")
+	}
 
 	// Disabling a rule has the same effect as removing it.
 	keep[0].Enable = false
