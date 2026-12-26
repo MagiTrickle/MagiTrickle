@@ -15,14 +15,19 @@ import (
 // Root account credentials; OpenWrt defaults to "openwrt", Entware/Keenetic to "keenetic".
 var (
 	sshUser = "root"
-	sshPass = envOr("E2E_SSH_PASS", "openwrt")
+	sshPass = defaultSSHPass()
 )
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
+func defaultSSHPass() string {
+	if v := os.Getenv("E2E_SSH_PASS"); v != "" {
 		return v
 	}
-	return fallback
+	switch strings.ToLower(os.Getenv("E2E_PLATFORM")) {
+	case "keenetic", "entware":
+		return "keenetic"
+	default:
+		return "openwrt"
+	}
 }
 
 // Router is an SSH connection to the shell (dropbear) of the OpenWrt VM.
@@ -31,7 +36,7 @@ type Router struct {
 }
 
 func dialRouter(addr string) (*Router, error) {
-	var auth []ssh.AuthMethod
+	var keyAuth []ssh.AuthMethod
 	if keyPath := os.Getenv("E2E_SSH_KEY"); keyPath != "" {
 		key, err := os.ReadFile(keyPath)
 		if err != nil {
@@ -41,20 +46,35 @@ func dialRouter(addr string) (*Router, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse E2E_SSH_KEY: %w", err)
 		}
-		auth = append(auth, ssh.PublicKeys(signer))
+		keyAuth = append(keyAuth, ssh.PublicKeys(signer))
 	}
-	auth = append(auth, ssh.Password(sshPass))
-	cfg := &ssh.ClientConfig{
-		User:            sshUser,
-		Auth:            auth,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         10 * time.Second,
+
+	passwords := []string{sshPass}
+	if os.Getenv("E2E_SSH_PASS") == "" && os.Getenv("E2E_PLATFORM") == "" && sshPass != "keenetic" {
+		passwords = append(passwords, "keenetic")
 	}
-	c, err := ssh.Dial("tcp", addr, cfg)
-	if err != nil {
-		return nil, err
+
+	var lastErr error
+	for _, pass := range passwords {
+		cfg := &ssh.ClientConfig{
+			User:            sshUser,
+			Auth:            append(append([]ssh.AuthMethod(nil), keyAuth...), ssh.Password(pass)),
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			Timeout:         10 * time.Second,
+		}
+		c, err := ssh.Dial("tcp", addr, cfg)
+		if err == nil {
+			if os.Getenv("E2E_SSH_PASS") == "" && len(keyAuth) == 0 {
+				sshPass = pass
+			}
+			return &Router{client: c}, nil
+		}
+		lastErr = err
+		if !strings.Contains(err.Error(), "unable to authenticate") {
+			break
+		}
 	}
-	return &Router{client: c}, nil
+	return nil, lastErr
 }
 
 // Run executes cmd and returns its combined output.

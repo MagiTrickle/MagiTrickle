@@ -78,7 +78,7 @@ func TestUpdateEndpoints(t *testing.T) {
 		t.Errorf("downgrade install = %d, want 400", code)
 	}
 	if code := api.Status(t, http.MethodPost, "/system/update/install", map[string]any{
-		"tag":        "Prerelease",
+		"tag":        "Pre-release",
 		"release_id": 1,
 		"preview":    false,
 	}); code != http.StatusBadRequest {

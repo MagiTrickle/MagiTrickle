@@ -188,7 +188,7 @@ jobs:
 
       - name: Start OpenWrt ${{ matrix.openwrt }} (${{ matrix.preset }})
         id: router
-        uses: spatiumstas/router-emulator@v1
+        uses: spatiumstas/action-router-emulator@v1
         with:
           preset: ${{ matrix.preset }}
           openwrt-version: ${{ matrix.openwrt }}
@@ -259,8 +259,16 @@ jobs:
             arch: mipsel
             config: config/entware/mipsel-3.4_kn.config
             boot_url: https://raw.githubusercontent.com/keenetic/keenetic-sdk/5.01/target/linux/mt7621/KN-1910/boot.bin
+            fip_url: ''
             firmware_url: https://osvault.keenetic.net/KN-1910/5.02/KN-1910_stable_5.2.2_5.02.C.2.0-1.bin
             entware: https://bin.entware.net/mipselsf-k3.4/installer/mipsel-installer.tar.gz
+          - preset: keenetic-kn-3812
+            arch: aarch64
+            config: config/entware/aarch64-3.10_kn.config
+            boot_url: https://downloads.openwrt.org/releases/25.12.5/targets/mediatek/filogic/openwrt-25.12.5-mediatek-filogic-cudy_wr3000p-v1-ubootmod-preloader.bin
+            fip_url: https://downloads.openwrt.org/releases/25.12.5/targets/mediatek/filogic/openwrt-25.12.5-mediatek-filogic-mediatek_mt7981-rfb-spim-nand-bl31-uboot.fip
+            firmware_url: https://osvault.keenetic.net/KN-3812/5.02/KN-3812_stable_5.2.2_5.02.C.2.0-1.bin
+            entware: https://bin.entware.net/aarch64-k3.10/installer/aarch64-installer.tar.gz
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -312,10 +320,11 @@ jobs:
 
       - name: Start KeeneticOS (${{ matrix.preset }})
         id: router
-        uses: spatiumstas/router-emulator@v1
+        uses: spatiumstas/action-router-emulator@v1
         with:
           preset: ${{ matrix.preset }}
           boot-url: ${{ matrix.boot_url }}
+          fip-url: ${{ matrix.fip_url }}
           firmware-url: ${{ matrix.firmware_url }}
           entware: ${{ matrix.entware }}
           wan-mode: user

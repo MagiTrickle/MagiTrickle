@@ -242,9 +242,18 @@ func TestNetlinkOverflow(t *testing.T) {
 		}
 		return n
 	}
+	// The debounced retryLoop (2 s) may still run right after the route is
+	// repaired; a spinning subscription keeps burning CPU across windows.
 	before := ticks()
-	time.Sleep(5 * time.Second)
-	if used := ticks() - before; used > 150 {
-		t.Errorf("idle daemon used %d CPU ticks in 5 s", used)
+	var used int
+	for range 3 {
+		time.Sleep(5 * time.Second)
+		after := ticks()
+		used = after - before
+		if used <= 150 {
+			return
+		}
+		before = after
 	}
+	t.Errorf("idle daemon used %d CPU ticks in 5 s", used)
 }
