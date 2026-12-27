@@ -43,10 +43,11 @@ try {
   await page.locator("#login").fill(login);
   await page.locator("#password").fill(password);
   await page.getByRole("button", { name: "Sign In" }).click();
-  await page.locator(".group-controls").waitFor({ state: "visible" });
+  const groups = page.getByRole("tabpanel", { name: "Groups", exact: true });
+  await groups.waitFor({ state: "visible" });
 
   // 2. Create a group with a domain rule and save to /etc/magitrickle/state/config.yaml.
-  await page.locator('[data-value="Add Group"] button').click();
+  await groups.locator('[data-value="Add Group"] button').click();
   const groupInput = page.locator('.group-header[data-group-index="0"] input.group-name');
   await groupInput.fill(groupName);
   await page.locator('.group-wrapper').nth(0).locator('.rule[data-index="0"] .pattern input').fill(domain);
@@ -71,16 +72,24 @@ try {
     throw new Error(`persisted group name = ${JSON.stringify(persistedName)}, want ${JSON.stringify(groupName)}`);
   }
 
-  // 4. Open DNS Journal, start live SSE recording, then ask Go to send a real LAN DNS query.
+  // 4. Opening the viewer is read-only. Confirm recording before asking Go to send the DNS query.
   const menuBtn = page.locator(".mobile-dropdown-btn");
   if (await menuBtn.isVisible()) await menuBtn.click();
-  await page.getByRole("tab", { name: "Journal" }).click();
-
-  const sseReady = page.waitForResponse(
-    (r) => r.url().includes("/api/v1/dns/journal") && r.status() === 200,
+  await page.getByRole("tab", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "DNS queries", exact: true }).click();
+  await page.getByText("DNS recording is off", { exact: true }).waitFor();
+  const start = { name: "Start recording", exact: true };
+  await page.getByRole("button", start).click();
+  const dialog = page.getByRole("dialog", { name: "Enable DNS recording?", exact: true });
+  const started = page.waitForResponse(
+    (r) => r.url().endsWith("/api/v1/system/dns/capture") && r.request().method() === "PUT",
   );
-  await page.getByRole("button", { name: "Start recording", exact: true }).click();
-  await sseReady;
+  await dialog.getByRole("button", start).click();
+  const capture = await started;
+  if (!capture.ok() || (await capture.json()).enabled !== true) {
+    throw new Error("Failed to start DNS recording");
+  }
+  await page.getByRole("button", { name: "Stop recording", exact: true }).waitFor();
 
   process.stdout.write("READY_FOR_DNS\n");
 
