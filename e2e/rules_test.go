@@ -166,7 +166,7 @@ func TestDisabledGroupGetsNothing(t *testing.T) {
 	if ipsetExists(t, ipsetName(g.ID, false)) {
 		t.Errorf("ipset created for a disabled group")
 	}
-	if rules := mtRules(iptSave(t, "mangle", false)); containsLine(rules, g.ID) {
+	if rules := mtRules(t, "mangle", false); containsLine(rules, g.ID) {
 		t.Errorf("iptables rules created for a disabled group: %v", rules)
 	}
 }

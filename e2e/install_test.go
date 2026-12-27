@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,14 +146,25 @@ func TestSimultaneousStartLeavesOneInstance(t *testing.T) {
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
 	t.Cleanup(func() { StopAll(t) })
 	for i := 0; i < 5; i++ {
-		rt.MustRun(t, "for n in 1 2 3; do "+daemonBin+" > /opt/tmp/start$n.log 2>&1 & done")
-		WaitFor(t, 20*time.Second, "two of three instances refused", func() bool {
-			out, _ := rt.Run("cat /opt/tmp/start?.log | grep -c 'already running'")
-			return strings.TrimSpace(out) == "2"
-		})
-		if pids := strings.Fields(rt.MustRun(t, "pidof magitrickled")); len(pids) != 1 {
-			t.Fatalf("running instances: %v", pids)
+		// Only this round may contribute refusals. Keep the launch order to
+		// match each PID with its own log.
+		started := strings.Fields(rt.MustRun(t, "rm -f /opt/tmp/start[123].log && for n in 1 2 3; do "+daemonBin+" > /opt/tmp/start$n.log 2>&1 & echo $!; done"))
+		if len(started) != 3 {
+			t.Fatalf("expected three launches, got %v", started)
 		}
+		// Logging a refusal precedes process exit. Check both in one deadline.
+		WaitFor(t, 20*time.Second, "two refusals and one running PID matching the PID file", func() bool {
+			out, err := rt.Run("grep -hc 'already running' /opt/tmp/start[123].log && pidof magitrickled && cat " + pidFile)
+			fields := strings.Fields(out)
+			// Three log counts, exactly one running PID and the PID file.
+			if err != nil || len(fields) != 5 || fields[3] != fields[4] {
+				return false
+			}
+			counts := fields[:3]
+			winner := slices.Index(counts, "0")
+			slices.Sort(counts)
+			return slices.Equal(counts, []string{"0", "1", "1"}) && fields[3] == started[winner]
+		})
 		StopAll(t)
 	}
 }

@@ -38,7 +38,7 @@ func TestPriorityDecidesWhereTheTrafficGoes(t *testing.T) {
 	expectBlocked := func(what string) {
 		t.Helper()
 		if got := askCDN(addr); !strings.HasPrefix(got, "no answer") {
-			t.Errorf("%s: got %q, want the subscription to drop the traffic\n%s", what, got, strings.Join(snapshot(t).mangle4, "\n"))
+			t.Errorf("%s: got %q, want the subscription to drop the traffic\n%s", what, got, strings.Join(mtRules(t, "mangle", false), "\n"))
 		}
 	}
 
@@ -79,7 +79,7 @@ func TestPriorityOrdersGroups(t *testing.T) {
 		for _, id := range ids {
 			want = append(want, "-A MT_ROUTING -j "+routeChain(id))
 		}
-		for _, l := range snapshot(t).mangle4 {
+		for _, l := range mtRules(t, "mangle", false) {
 			if strings.HasPrefix(l, "-A MT_ROUTING ") {
 				got = append(got, strings.TrimSpace(l))
 			}

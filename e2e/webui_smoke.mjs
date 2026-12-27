@@ -72,20 +72,26 @@ try {
     throw new Error(`persisted group name = ${JSON.stringify(persistedName)}, want ${JSON.stringify(groupName)}`);
   }
 
-  // 4. Opening the viewer is read-only. Confirm recording before asking Go to send the DNS query.
+  // 4. Wait for the read-only stream first. Confirming recording replaces it.
   const menuBtn = page.locator(".mobile-dropdown-btn");
   if (await menuBtn.isVisible()) await menuBtn.click();
-  await page.getByRole("tab", { name: "Settings", exact: true }).click();
-  await page.getByRole("tab", { name: "DNS queries", exact: true }).click();
+  const tab = (name) => page.getByRole("tab", { name, exact: true });
+  const streamReady = () => page.waitForResponse(
+    (r) => r.url().endsWith("/api/v1/dns/journal") && r.status() === 200,
+  );
+  await tab("Settings").click();
+  await Promise.all([streamReady(), tab("DNS queries").click()]);
   await page.getByText("DNS recording is off", { exact: true }).waitFor();
   const start = { name: "Start recording", exact: true };
   await page.getByRole("button", start).click();
   const dialog = page.getByRole("dialog", { name: "Enable DNS recording?", exact: true });
-  const started = page.waitForResponse(
-    (r) => r.url().endsWith("/api/v1/system/dns/capture") && r.request().method() === "PUT",
-  );
-  await dialog.getByRole("button", start).click();
-  const capture = await started;
+  const [capture] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().endsWith("/api/v1/system/dns/capture") && r.request().method() === "PUT",
+    ),
+    streamReady(),
+    dialog.getByRole("button", start).click(),
+  ]);
   if (!capture.ok() || (await capture.json()).enabled !== true) {
     throw new Error("Failed to start DNS recording");
   }

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 )
 
 type journalCapture struct {
@@ -587,9 +589,22 @@ func TestJournalEvictsOldestWithinMemoryLimit(t *testing.T) {
 	var first, last journalEntry
 	// The owner names in these answers alone exceed the byte budget.
 	maxQueries := stream.Hello.MemoryLimit/(len(name)*len(zone)) + 1
+	// Fill the journal on one DNS connection instead of forwarding a new
+	// TCP handshake through the emulator for each identical question.
+	client := dns.Client{Net: "tcp", Timeout: 10 * time.Second}
+	conn, err := client.Dial("127.0.0.1:8053")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
 	for i := range maxQueries {
-		if len(queryNet(t, "tcp", name, "A")) != len(zone) {
-			t.Fatal("incomplete DNS answer")
+		m := new(dns.Msg).SetQuestion(dns.Fqdn(name), dns.TypeA)
+		r, _, err := client.ExchangeWithConn(m, conn)
+		if err != nil {
+			t.Fatalf("query %d: %v", i+1, err)
+		}
+		if len(answers(r)) != len(zone) {
+			t.Fatalf("incomplete DNS answer to query %d", i+1)
 		}
 		last = stream.Wait(t, name, "A", 10*time.Second)
 		if i == 0 {
