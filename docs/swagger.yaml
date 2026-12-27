@@ -16,6 +16,41 @@ definitions:
       enabled:
         type: boolean
     type: object
+  types.DNSCaptureReq:
+    properties:
+      enabled:
+        example: true
+        type: boolean
+    required:
+    - enabled
+    type: object
+  types.DNSCaptureRes:
+    properties:
+      capacity:
+        description: Capacity — верхняя граница числа записей. При больших ответах
+          их помещается меньше.
+        type: integer
+      cleared:
+        description: Cleared присутствует только в ответе на DELETE.
+        example: true
+        type: boolean
+      count:
+        example: 0
+        type: integer
+      dropped:
+        description: Dropped — число ответов, которые не удалось записать.
+        example: 0
+        type: integer
+      enabled:
+        example: false
+        type: boolean
+      memory_limit:
+        description: MemoryLimit и MemoryUsed — байты памяти журнала.
+        example: 1048576
+        type: integer
+      memory_used:
+        type: integer
+    type: object
   types.DNSJournalAnswerRes:
     properties:
       name:
@@ -50,6 +85,8 @@ definitions:
         items:
           $ref: '#/definitions/types.DNSJournalMatchRes'
         type: array
+      memory_used:
+        type: integer
       name:
         example: www.google.com
         type: string
@@ -59,6 +96,10 @@ definitions:
       rcode:
         example: NOERROR
         type: string
+      retained_from:
+        description: RetainedFrom — ID самой старой ещё доступной записи.
+        example: 1
+        type: integer
       time:
         example: 1764672000000
         type: integer
@@ -556,8 +597,11 @@ paths:
       - auth
   /api/v1/dns/journal:
     get:
-      description: 'Поток Server-Sent Events: сначала событие hello (types.DNSJournalHelloRes),
-        затем entry на каждую запись. ID события — "<эпоха>:<ID записи>"'
+      description: 'Подключение не включает запись. Поток Server-Sent Events: hello
+        (состояние записи, size и resumed), entry (запись с границей истории retained_from),
+        capture (состояние при изменении dropped). При смене состояния, очистке или
+        потере записей приходит новое hello с resumed=false. ID записи — "<эпоха>:<ID
+        записи>"'
       parameters:
       - description: ID последнего полученного события, чтобы продолжить поток
         in: header
@@ -1364,6 +1408,72 @@ paths:
       summary: Сохранить конфигурацию
       tags:
       - config
+  /api/v1/system/dns/capture:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.DNSCaptureRes'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Состояние записи DNS-запросов
+      tags:
+      - dns
+    put:
+      consumes:
+      - application/json
+      description: Запись выключена при запуске службы. История занимает до 1 МиБ
+        оперативной памяти. Остановка освобождает буфер истории.
+      parameters:
+      - description: Новое состояние записи
+        in: body
+        name: json
+        required: true
+        schema:
+          $ref: '#/definitions/types.DNSCaptureReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.DNSCaptureRes'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Изменить состояние записи DNS-запросов
+      tags:
+      - dns
+  /api/v1/system/dns/queries:
+    delete:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.DNSCaptureRes'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+      summary: Очистить историю DNS-запросов
+      tags:
+      - dns
   /api/v1/system/hooks/netfilterd:
     post:
       consumes:

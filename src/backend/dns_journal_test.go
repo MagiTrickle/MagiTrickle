@@ -28,16 +28,12 @@ func cnameResponse() dns.Msg {
 func TestJournalRecordsWinningGroup(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
-	a.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	a.dnsJournal = dnsJournal.New(0)
+	a.dnsJournal.SetRecording(true)
 	defaults := *a.cfg()
 	a.config.Store(&defaults)
 
-	err = a.ReplaceSubscriptions([]*models.Subscription{{
+	err := a.ReplaceSubscriptions([]*models.Subscription{{
 		ID: intID.ID{0xa}, Name: "List", Interface: "wg0", Enable: true, Priority: models.DefaultSubscriptionPriority,
 		Rules: []*models.SubscriptionRule{{ID: intID.ID{0xa, 1}, Type: models.RuleTypeNamespace, Rule: "cdn.net", Enable: true}},
 	}})
@@ -52,11 +48,11 @@ func TestJournalRecordsWinningGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := a.dnsResponseHook(nil, dns.Msg{}, cnameResponse(), "udp"); err != nil {
+	if _, err := proxyResponse(t, a, cnameResponse()); err != nil {
 		t.Fatal(err)
 	}
 
-	entries := a.dnsJournal.Since(0)
+	_, _, entries := a.dnsJournal.Read(&dnsJournal.Cursor{})
 	if len(entries) != 1 {
 		t.Fatalf("journal has %d entries, want 1", len(entries))
 	}
@@ -109,48 +105,92 @@ func TestPriorityChangesWinningRuleSet(t *testing.T) {
 	}
 }
 
-func TestJournalSkipsWhenNoSubscribers(t *testing.T) {
+func TestJournalSkipsUntilEnabled(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
-	a.dnsJournal = dnsJournal.New(10, 0)
-	defaults := *a.cfg()
-	a.config.Store(&defaults)
-
-	if _, err := a.dnsResponseHook(nil, dns.Msg{}, cnameResponse(), "udp"); err != nil {
-		t.Fatal(err)
-	}
-	if got := a.dnsJournal.Since(0); len(got) != 0 {
-		t.Fatalf("journal recorded %d entries without subscribers, want 0", len(got))
-	}
-}
-
-func TestJournalSkipsOtherQuestionTypes(t *testing.T) {
-	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
+	a.dnsJournal = dnsJournal.New(0)
 	_, unsubscribe, err := a.dnsJournal.Subscribe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unsubscribe()
-	a.recordJournal(ptrResponse(), nil, "udp", false, dnsMatchCache{})
+	defaults := *a.cfg()
+	a.config.Store(&defaults)
+
+	if _, err := proxyResponse(t, a, cnameResponse()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, got := a.dnsJournal.Read(&dnsJournal.Cursor{}); len(got) != 0 {
+		t.Fatalf("journal recorded %d entries before explicit start, want 0", len(got))
+	}
+}
+
+func proxyResponse(t *testing.T, a *App, resp dns.Msg) (*dns.Msg, error) {
+	t.Helper()
+	_, _, hook, err := a.dnsRequestHook(nil, dns.Msg{Question: resp.Question}, "udp")
+	if err != nil || hook == nil {
+		t.Fatalf("unexpected request hook result: %v", err)
+	}
+	return hook(&resp)
+}
+
+func TestJournalAllQuestions(t *testing.T) {
+	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(0)}
+	a.dnsJournal.SetRecording(true)
+	ptr := ptrResponse()
+	a.dnsQueueHook(nil, &ptr, "udp", false)
 	var txt dns.Msg
 	txt.SetQuestion("example.com.", dns.TypeTXT)
-	a.recordJournal(txt, nil, "udp", false, dnsMatchCache{})
-	if got := a.dnsJournal.Since(0); len(got) != 0 {
-		t.Fatalf("journal recorded %d non-routing answers", len(got))
+	txt.Question = append(txt.Question, dns.Question{Name: ".", Qtype: 65534, Qclass: dns.ClassINET})
+	_, _, hook, err := a.dnsRequestHook(nil, txt, "tcp")
+	if err != nil || hook == nil {
+		t.Fatal("missing upstream hook")
+	}
+	resp := dns.Msg{MsgHdr: dns.MsgHdr{Response: true, Rcode: dns.RcodeServerFailure}}
+	if _, err := hook(&resp); err != nil {
+		t.Fatal(err)
+	}
+	_, _, rows := a.dnsJournal.Read(&dnsJournal.Cursor{})
+	if len(rows) != 3 || rows[0].Type != "PTR" || rows[1].Type != "TXT" || rows[2].Type != "TYPE65534" || rows[2].Name != "." || rows[2].Rcode != "SERVFAIL" {
+		t.Fatalf("unexpected journal: %+v", rows)
+	}
+}
+
+func TestJournalTracksRequestLifetime(t *testing.T) {
+	a := &App{dnsJournal: dnsJournal.New(0), recordsCache: recordsCache.New()}
+	var req dns.Msg
+	req.SetQuestion("lost.example.", dns.TypeA)
+	start := func() func(*dns.Msg) (*dns.Msg, error) {
+		_, _, hook, err := a.dnsRequestHook(nil, req, "udp")
+		if err != nil || hook == nil {
+			t.Fatal("missing upstream hook")
+		}
+		return hook
+	}
+	off := start()
+	a.dnsJournal.SetRecording(true)
+	beforeClear := start()
+	a.dnsJournal.Clear()
+	beforeStop := start()
+	a.dnsJournal.SetRecording(false)
+	a.dnsJournal.SetRecording(true)
+	off(nil)
+	beforeClear(&dns.Msg{})
+	beforeStop(nil)
+	start()(nil)
+	_, _, rows := a.dnsJournal.Read(&dnsJournal.Cursor{})
+	if len(rows) != 1 || rows[0].Name != "lost.example" || rows[0].Rcode != "NO_RESPONSE" || len(rows[0].Answers) != 0 {
+		t.Fatalf("unexpected journal: %+v", rows)
 	}
 }
 
 func TestJournalMarksDroppedAAAA(t *testing.T) {
-	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(10, 0)}
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
+	a := &App{recordsCache: recordsCache.New(), dnsJournal: dnsJournal.New(0)}
+	a.dnsJournal.SetRecording(true)
+	if _, err := proxyResponse(t, a, aaaaResponse()); err != nil {
 		t.Fatal(err)
 	}
-	defer unsubscribe()
-	if _, err := a.dnsResponseHook(nil, dns.Msg{}, aaaaResponse(), "udp"); err != nil {
-		t.Fatal(err)
-	}
-	entries := a.dnsJournal.Since(0)
+	_, _, entries := a.dnsJournal.Read(&dnsJournal.Cursor{})
 	if len(entries) != 1 || !entries[0].DroppedAAAA || len(entries[0].Answers) != 1 {
 		t.Fatalf("entries = %+v", entries)
 	}
@@ -159,12 +199,8 @@ func TestJournalMarksDroppedAAAA(t *testing.T) {
 func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
-	a.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	a.dnsJournal = dnsJournal.New(0)
+	a.dnsJournal.SetRecording(true)
 	defaults := *a.cfg()
 	a.config.Store(&defaults)
 
@@ -183,7 +219,7 @@ func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 		&dns.A{Hdr: dns.RR_Header{Name: "edge.cdn.net.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("203.0.113.9").To4()},
 	}
 
-	reply, err := a.dnsResponseHook(nil, dns.Msg{}, resp, "udp")
+	reply, err := proxyResponse(t, a, resp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +230,7 @@ func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 	if got := a.recordsCache.GetAddresses("ya.ru"); len(got) != 1 {
 		t.Fatalf("recordsCache.GetAddresses(ya.ru) = %v, want 1 address", got)
 	}
-	entries := a.dnsJournal.Since(0)
+	_, _, entries := a.dnsJournal.Read(&dnsJournal.Cursor{})
 	if len(entries) != 1 || entries[0].Name != "ya.ru" || len(entries[0].Matches) != 1 || entries[0].Matches[0].Rule != "ya.ru" {
 		t.Fatalf("unexpected journal entries: %+v", entries)
 	}
@@ -203,17 +239,13 @@ func TestDNSResponseCaseInsensitiveRoutingAndJournal(t *testing.T) {
 func TestJournalRecordsSubnetMatches(t *testing.T) {
 	a := newRunningApp(t, &fakeRouter{})
 	a.recordsCache = recordsCache.New()
-	a.dnsJournal = dnsJournal.New(10, 0)
-	_, unsubscribe, err := a.dnsJournal.Subscribe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
+	a.dnsJournal = dnsJournal.New(0)
+	a.dnsJournal.SetRecording(true)
 	defaults := *a.cfg()
 	defaults.DNSProxy.DisableDropAAAA = true
 	a.config.Store(&defaults)
 
-	err = a.ReplaceGroups([]*models.Group{{
+	err := a.ReplaceGroups([]*models.Group{{
 		ID: intID.ID{0x24, 0x10, 0xcb, 0xbd}, Name: "Steam", Interface: "wg0", Enable: true, Priority: models.DefaultGroupPriority,
 		Rules: []*models.Rule{
 			{ID: intID.ID{0x11}, Type: models.RuleTypeSubnet, Rule: "155.133.224.0/19", Enable: true},
@@ -230,7 +262,7 @@ func TestJournalRecordsSubnetMatches(t *testing.T) {
 	v4.Answer = []dns.RR{
 		&dns.A{Hdr: dns.RR_Header{Name: "cache1-waw2.steamcontent.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 9048}, A: net.ParseIP("155.133.230.5").To4()},
 	}
-	if _, err := a.dnsResponseHook(nil, dns.Msg{}, v4, "udp"); err != nil {
+	if _, err := proxyResponse(t, a, v4); err != nil {
 		t.Fatal(err)
 	}
 
@@ -240,11 +272,11 @@ func TestJournalRecordsSubnetMatches(t *testing.T) {
 	v6.Answer = []dns.RR{
 		&dns.AAAA{Hdr: dns.RR_Header{Name: "v6.steamcontent.com.", Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60}, AAAA: net.ParseIP("2001:db8::5")},
 	}
-	if _, err := a.dnsResponseHook(nil, dns.Msg{}, v6, "udp"); err != nil {
+	if _, err := proxyResponse(t, a, v6); err != nil {
 		t.Fatal(err)
 	}
 
-	entries := a.dnsJournal.Since(0)
+	_, _, entries := a.dnsJournal.Read(&dnsJournal.Cursor{})
 	if len(entries) != 2 {
 		t.Fatalf("journal has %d entries, want 2", len(entries))
 	}

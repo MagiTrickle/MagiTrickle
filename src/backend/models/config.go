@@ -12,7 +12,6 @@ type Config struct {
 type AppConfig struct {
 	HTTPWeb           AppConfigHTTPWeb        `yaml:"httpWeb"`
 	DNSProxy          AppConfigDNSProxy       `yaml:"dnsProxy"`
-	DNSJournal        AppConfigDNSJournal     `yaml:"dnsJournal"`
 	Netfilter         AppConfigNetfilter      `yaml:"netfilter"`
 	KeeneticPolicy    AppConfigKeeneticPolicy `yaml:"keeneticPolicy,omitempty"`
 	Link              []string                `yaml:"link"`
@@ -87,12 +86,6 @@ type AppConfigFakeIP struct {
 	MaxAddresses uint `yaml:"maxAddresses"`
 	// Pool — подсети IPv4 и IPv6. Семейство без подсети не подменяется.
 	Pool []string `yaml:"pool"`
-}
-
-// AppConfigDNSJournal — журнал DNS-ответов в WebUI.
-type AppConfigDNSJournal struct {
-	// Size — сколько последних ответов хранить; 0 выключает журнал.
-	Size uint `yaml:"size"`
 }
 
 type AppConfigDNSProxyNFQueue struct {

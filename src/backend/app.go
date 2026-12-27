@@ -87,7 +87,7 @@ type App struct {
 // версию, возвращается ошибка: запуск с настройками по умолчанию затёр бы пользовательский конфиг при первом сохранении.
 func New() (*App, error) {
 	a := &App{
-		dnsJournal: dnsJournal.New(0, constant.DNSJournalMaxSubscribers),
+		dnsJournal: dnsJournal.New(constant.DNSJournalMaxSubscribers),
 		updater:    updater.New(),
 	}
 	defaults := constant.DefaultAppConfig
