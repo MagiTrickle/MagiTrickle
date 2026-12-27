@@ -180,8 +180,8 @@ func (a *App) refreshLinks() {
 	}
 }
 
-// applyInterfaceEvents передаёт накопленные события маршрутам.
-func (a *App) applyInterfaceEvents(events *interfaceEvents) {
+// applyInterfaceEvents передаёт накопленные события маршрутам и сообщает, менялись ли адреса.
+func (a *App) applyInterfaceEvents(events *interfaceEvents) bool {
 	links, addrs := events.take()
 	for ifaceName, event := range links {
 		if err := a.router.LinkUpHook(event); err != nil {
@@ -199,4 +199,5 @@ func (a *App) applyInterfaceEvents(events *interfaceEvents) {
 				Msg("error while handling interface addr change")
 		}
 	}
+	return len(addrs) > 0
 }

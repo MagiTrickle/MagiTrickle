@@ -3,7 +3,10 @@ package recordsCache
 import (
 	"bytes"
 	"context"
+	"encoding/gob"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -288,4 +291,129 @@ func New() *Records {
 		aliases:        make(map[string]*Alias),
 		reverseAliases: make(map[string][]string),
 	}
+}
+
+type cacheSnapshot struct {
+	Addresses map[string][]cacheAddress
+	Aliases   map[string]cacheAlias
+}
+
+type cacheAddress struct {
+	IP       net.IP
+	Deadline time.Time
+}
+
+type cacheAlias struct {
+	Alias    string
+	Deadline time.Time
+}
+
+// SaveFile atomically writes non-expired, non-FakeIP DNS cache entries to path.
+func (r *Records) SaveFile(path string) error {
+	r.locker.RLock()
+	now := time.Now()
+	snap := cacheSnapshot{
+		Addresses: make(map[string][]cacheAddress, len(r.addresses)),
+		Aliases:   make(map[string]cacheAlias, len(r.aliases)),
+	}
+	for domain, addrs := range r.addresses {
+		var live []cacheAddress
+		for _, a := range addrs {
+			if a.Real != nil || !a.Deadline.After(now) {
+				continue
+			}
+			live = append(live, cacheAddress{IP: bytes.Clone(a.Address), Deadline: a.Deadline})
+		}
+		if len(live) > 0 {
+			snap.Addresses[domain] = live
+		}
+	}
+	for domain, alias := range r.aliases {
+		if alias.Deadline.After(now) {
+			snap.Aliases[domain] = cacheAlias{Alias: alias.Alias, Deadline: alias.Deadline}
+		}
+	}
+	r.locker.RUnlock()
+
+	f, err := os.CreateTemp(filepath.Dir(path), ".magitrickle-dns-cache-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err := gob.NewEncoder(f).Encode(&snap); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// LoadFile restores non-expired DNS cache entries previously saved by SaveFile.
+func (r *Records) LoadFile(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+
+	var snap cacheSnapshot
+	if err := gob.NewDecoder(f).Decode(&snap); err != nil {
+		return 0, err
+	}
+
+	now := time.Now()
+	loaded := 0
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	for domain, addrs := range snap.Addresses {
+		domain = strings.ToLower(domain)
+		for _, a := range addrs {
+			if !a.Deadline.After(now) || (len(a.IP) != net.IPv4len && len(a.IP) != net.IPv6len) {
+				continue
+			}
+			r.upsertAddressLocked(domain, a.IP, a.Deadline)
+			loaded++
+		}
+	}
+	for domain, alias := range snap.Aliases {
+		domain = strings.ToLower(domain)
+		target := strings.ToLower(alias.Alias)
+		if !alias.Deadline.After(now) || domain == "" || target == "" || domain == target {
+			continue
+		}
+		if old, ok := r.aliases[domain]; ok {
+			if !alias.Deadline.After(old.Deadline) {
+				continue
+			}
+			r.removeReverseAlias(old.Alias, domain)
+		}
+		r.aliases[domain] = &Alias{Alias: target, Deadline: alias.Deadline}
+		r.reverseAliases[target] = append(r.reverseAliases[target], domain)
+		loaded++
+	}
+	return loaded, nil
+}
+
+func (r *Records) upsertAddressLocked(domain string, ip net.IP, deadline time.Time) {
+	for _, existing := range r.addresses[domain] {
+		if bytes.Equal(existing.Address, ip) {
+			if deadline.After(existing.Deadline) {
+				existing.Deadline = deadline
+			}
+			return
+		}
+	}
+	r.addresses[domain] = append(r.addresses[domain], &Address{
+		Address:  ip,
+		Deadline: deadline,
+	})
 }

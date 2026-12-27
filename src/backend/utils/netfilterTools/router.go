@@ -72,6 +72,8 @@ type routeLink interface {
 	disable() error
 	chainName() string
 	routeMark() uint32
+	routeIface() string
+	routeIPSet(proto iptables.Protocol) string
 	setRouteGuard(enabled bool) error
 	linkUpHook(event netlink.LinkUpdate) error
 	addrChangeHook(event netlink.AddrUpdate) error
@@ -111,9 +113,11 @@ type netlinkLink struct{ *IPSetToLink }
 
 func (l netlinkLink) enable() error                  { return l.IPSetToLink.Enable() }
 func (l netlinkLink) disable() error                 { return l.IPSetToLink.Disable() }
-func (l netlinkLink) chainName() string                { return l.IPSetToLink.ChainName() }
-func (l netlinkLink) routeMark() uint32                { return l.IPSetToLink.Mark() }
-func (l netlinkLink) setRouteGuard(enabled bool) error { return l.IPSetToLink.SetRouteGuard(enabled) }
+func (l netlinkLink) chainName() string                          { return l.IPSetToLink.ChainName() }
+func (l netlinkLink) routeMark() uint32                          { return l.IPSetToLink.Mark() }
+func (l netlinkLink) routeIface() string                         { return l.IPSetToLink.IfaceName() }
+func (l netlinkLink) routeIPSet(proto iptables.Protocol) string  { return l.IPSetToLink.IPSetName(proto) }
+func (l netlinkLink) setRouteGuard(enabled bool) error           { return l.IPSetToLink.SetRouteGuard(enabled) }
 func (l netlinkLink) linkUpHook(event netlink.LinkUpdate) error {
 	return l.IPSetToLink.LinkUpHook(event)
 }
@@ -200,7 +204,7 @@ func (rt *Router) Enable() error {
 		}
 	}
 	rt.enabled = true
-	if !rt.policy.Active() {
+	if !rt.policy.Active() && !rt.nh.hasAnyRawOut() {
 		rt.dispatched, rt.dispatchedPolicy, rt.dispatchedValid = nil, rt.policy, true
 		return nil
 	}
@@ -240,13 +244,14 @@ func (rt *Router) SetPolicy(scope PolicyScope) error {
 	return rt.dispatch(rt.active)
 }
 
-// RefreshPolicy re-checks local router addresses when policy filtering is active and
-// updates mangle MT_ROUTING only if the address set changed or a previous apply failed.
+// RefreshPolicy re-checks local router addresses when policy filtering or the raw_out
+// egress guard is active, updating mangle/raw_out MT_ROUTING only if the address set
+// changed or a previous apply failed.
 func (rt *Router) RefreshPolicy() error {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	if !rt.enabled || !rt.policy.Active() {
+	if !rt.enabled || (!rt.policy.Active() && !rt.nh.hasAnyRawOut()) {
 		return nil
 	}
 	if rt.dispatchedValid && rt.dispatchedPolicy == rt.policy {
@@ -255,6 +260,9 @@ func (rt *Router) RefreshPolicy() error {
 		}
 		changed := false
 		for _, ipt := range rt.nh.Enabled() {
+			if !rt.policy.Active() && !rt.nh.HasRawOut(ipt.Proto()) {
+				continue
+			}
 			cidrs, err := localAddrCIDRs(ipt.Proto(), rt.localAddrs)
 			if err != nil {
 				return err
@@ -663,7 +671,7 @@ func (rt *Router) dispatch(routes []*Route) error {
 	var localByProto [2][]string
 	var errs []error
 	for _, ipt := range rt.nh.Enabled() {
-		cidrs, err := rt.dispatchTo(ipt, chains)
+		cidrs, err := rt.dispatchTo(ipt, routes, chains)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -677,22 +685,26 @@ func (rt *Router) dispatch(routes []*Route) error {
 	return nil
 }
 
-func (rt *Router) dispatchTo(ipt *iptables.IPTables, chains []string) ([]string, error) {
+func (rt *Router) dispatchTo(ipt *iptables.IPTables, routes []*Route, chains []string) ([]string, error) {
 	jumps := make([][]string, len(chains))
 	for i, chain := range chains {
 		jumps[i] = []string{"-j", chain}
 	}
 
+	hasRawOut := rt.nh.HasRawOut(ipt.Proto())
 	var localCIDRs []string
-	var mangleRules [][]string
-	if rt.policy.Mode == PolicyTrafficNone {
-		mangleRules = [][]string{{"-j", "RETURN"}}
-	} else if rt.policy.Active() {
+	if rt.policy.Mode != PolicyTrafficNone && (rt.policy.Active() || hasRawOut) {
 		var err error
 		localCIDRs, err = localAddrCIDRs(ipt.Proto(), rt.localAddrs)
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	var mangleRules [][]string
+	if rt.policy.Mode == PolicyTrafficNone {
+		mangleRules = [][]string{{"-j", "RETURN"}}
+	} else if rt.policy.Active() {
 		mangleRules = make([][]string, 0, 2+len(localCIDRs)+len(jumps))
 		mangleRules = append(mangleRules, []string{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"})
 		// Preserve original Keenetic policy mark on router-bound traffic (e.g. DNS) so nat PREROUTING sees it.
@@ -724,10 +736,67 @@ func (rt *Router) dispatchTo(ipt *iptables.IPTables, chains []string) ([]string,
 			return nil, fmt.Errorf("failed to set chain: %w", err)
 		}
 	}
+	if hasRawOut {
+		rawOutRules := buildRawOutRules(ipt.Proto(), routes, rt.policy, localCIDRs, rt.nh.FakeIP)
+		if err := ipt.SetChain("raw_out", rt.chainName, rawOutRules); err != nil {
+			return nil, fmt.Errorf("failed to set raw_out chain: %w", err)
+		}
+	}
 	if err := ipt.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit iptables rules: %w", err)
 	}
 	return localCIDRs, nil
+}
+
+// buildRawOutRules builds the egress leak-guard chain for Keenetic's raw_out POSTROUTING table,
+// which survives NDM rebuilds of filter/mangle/nat. Routes are checked from highest priority
+// (last in slice) to lowest so the winning group decides whether the packet may leave.
+func buildRawOutRules(proto iptables.Protocol, routes []*Route, policy PolicyScope, localCIDRs []string, fakeIP bool) [][]string {
+	if policy.Mode == PolicyTrafficNone || len(routes) == 0 {
+		return [][]string{{"-j", "RETURN"}}
+	}
+
+	rules := make([][]string, 0, 2+len(localCIDRs)+len(routes)*4)
+	rules = append(rules, []string{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"})
+	// Skip all router-originated traffic (including kernel WireGuard/IPsec/OpenVPN outer packets
+	// where xt_owner has no socket): ctorigsrc preserves the pre-SNAT source address.
+	for _, cidr := range localCIDRs {
+		rules = append(rules, []string{"-m", "conntrack", "--ctorigsrc", cidr, "-j", "RETURN"})
+	}
+
+	var policyMarkExpr string
+	if policy.Mode == PolicyTrafficInclude || policy.Mode == PolicyTrafficExclude {
+		policyMarkExpr = fmt.Sprintf("0x%x/0x%x", policy.Mark&PolicyMarkMask, PolicyMarkMask)
+	}
+	if policy.Mode == PolicyTrafficExclude {
+		rules = append(rules, []string{"-m", "mark", "--mark", policyMarkExpr, "-j", "RETURN"})
+	}
+
+	for i := len(routes) - 1; i >= 0; i-- {
+		link := routes[i].link
+		iface := link.routeIface()
+		setName := link.routeIPSet(proto)
+		markHex := fmt.Sprintf("0x%x", link.routeMark())
+
+		if iface != Blackhole {
+			if fakeIP {
+				rules = append(rules, []string{"-o", iface, "-m", "mark", "--mark", markHex, "-j", "RETURN"})
+			}
+			rules = append(rules, []string{"-m", "set", "--match-set", setName, "dst", "-o", iface, "-m", "mark", "--mark", markHex, "-j", "RETURN"})
+		}
+
+		if policy.Mode == PolicyTrafficInclude {
+			// In include mode, only guard included clients (carrying policyMark during mangle wipe,
+			// or route mark if ip rule was lost); excluded clients carry neither and pass through.
+			rules = append(rules,
+				[]string{"-m", "set", "--match-set", setName, "dst", "-m", "mark", "--mark", policyMarkExpr, "-j", "DROP"},
+				[]string{"-m", "set", "--match-set", setName, "dst", "-m", "mark", "--mark", markHex, "-j", "DROP"},
+			)
+		} else {
+			rules = append(rules, []string{"-m", "set", "--match-set", setName, "dst", "-j", "DROP"})
+		}
+	}
+	return rules
 }
 
 func (rt *Router) hook(ipt *iptables.IPTables) error {
@@ -738,6 +807,14 @@ func (rt *Router) hook(ipt *iptables.IPTables) error {
 		args := append(slices.Clone(hook.args), "-j", rt.chainName)
 		if err := ipt.Append(hook.table, hook.chain, args...); err != nil {
 			return fmt.Errorf("failed to link chain to %s %s: %w", hook.table, hook.chain, err)
+		}
+	}
+	if rt.nh.HasRawOut(ipt.Proto()) {
+		if err := ipt.RegisterChainOverride("raw_out", rt.chainName); err != nil {
+			return fmt.Errorf("failed to create raw_out chain: %w", err)
+		}
+		if err := ipt.Append("raw_out", "POSTROUTING", "!", "-o", "lo", "-j", rt.chainName); err != nil {
+			return fmt.Errorf("failed to link chain to raw_out POSTROUTING: %w", err)
 		}
 	}
 	if err := ipt.Commit(); err != nil {
@@ -755,6 +832,14 @@ func (rt *Router) unhook(ipt *iptables.IPTables) error {
 		}
 		if err := ipt.RegisterChainDelete(hook.table, rt.chainName); err != nil {
 			errs = append(errs, fmt.Errorf("failed to delete chain: %w", err))
+		}
+	}
+	if rt.nh.HasRawOut(ipt.Proto()) {
+		if err := ipt.Delete("raw_out", "POSTROUTING", "!", "-o", "lo", "-j", rt.chainName); err != nil {
+			errs = append(errs, fmt.Errorf("failed to unlink chain from raw_out POSTROUTING: %w", err))
+		}
+		if err := ipt.RegisterChainDelete("raw_out", rt.chainName); err != nil {
+			errs = append(errs, fmt.Errorf("failed to delete raw_out chain: %w", err))
 		}
 	}
 	if err := ipt.Commit(); err != nil {

@@ -17,4 +17,8 @@ func (a *App) currentPolicyScope() netfilterTools.PolicyScope    { return netfil
 func (a *App) initKeeneticPolicyForStart(func())                 {}
 func (a *App) syncKeeneticPolicy(context.Context, bool)          {}
 func (a *App) requestKeeneticPolicySync()                        {}
-func (a *App) refreshPolicyLocalAddrs()                          {}
+func (a *App) refreshPolicyLocalAddrs() {
+	if a.router != nil {
+		_ = a.router.RefreshPolicy()
+	}
+}

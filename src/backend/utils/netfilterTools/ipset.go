@@ -78,6 +78,9 @@ const (
 	ipsetCachePruneAt    = 4096
 	ipsetCacheHardMax    = 8192
 	ipsetCachePruneStep  = ipsetCachePruneAt / 4
+	defaultIPSetMaxElem  = 131072
+	// Kernel hash:net full error (IPSET_ERR_HASH_FULL == IPSET_ERR_TYPE_SPECIFIC == 4352).
+	ipsetErrHashFull = nl.IPSetError(nl.IPSET_ERR_TYPE_SPECIFIC)
 )
 
 var ipsetEpoch = time.Now()
@@ -200,6 +203,9 @@ func (r *IPSet) AddIPv4Subnet(subnet IPv4Subnet, timeout IPSetTimeout) error {
 
 func (r *IPSet) addIPv4SubnetLocked(subnet IPv4Subnet, timeout IPSetTimeout) error {
 	if err := r.execIpsetSingleAdd(r.ipsetName+"_4", nl.IPSET_ATTR_IPADDR_IPV4, subnet.Address[:], subnet.CIDR, timeoutValue(timeout)); err != nil {
+		if errors.Is(err, ipsetErrHashFull) {
+			return fmt.Errorf("failed to add address (ipset %s_4 full, maxelem=%d): %w", r.ipsetName, r.maxElem(), err)
+		}
 		return fmt.Errorf("failed to add address: %w", err)
 	}
 	return nil
@@ -226,6 +232,9 @@ func (r *IPSet) AddIPv6Subnet(subnet IPv6Subnet, timeout IPSetTimeout) error {
 
 func (r *IPSet) addIPv6SubnetLocked(subnet IPv6Subnet, timeout IPSetTimeout) error {
 	if err := r.execIpsetSingleAdd(r.ipsetName+"_6", nl.IPSET_ATTR_IPADDR_IPV6, subnet.Address[:], subnet.CIDR, timeoutValue(timeout)); err != nil {
+		if errors.Is(err, ipsetErrHashFull) {
+			return fmt.Errorf("failed to add address (ipset %s_6 full, maxelem=%d): %w", r.ipsetName, r.maxElem(), err)
+		}
 		return fmt.Errorf("failed to add address: %w", err)
 	}
 	return nil
@@ -620,13 +629,22 @@ func (r *IPSet) ListIPv6Subnets() (map[IPv6Subnet]IPSetTimeout, error) {
 	return addresses, nil
 }
 
+func (r *IPSet) maxElem() uint32 {
+	if r.nh != nil && r.nh.MaxElements > 0 {
+		return r.nh.MaxElements
+	}
+	return defaultIPSetMaxElem
+}
+
 func (r *IPSet) ipsetCreate() error {
 	nlh, release := r.nh.nl()
 	defer release()
+	maxElem := r.maxElem()
 	if r.ipv4 {
 		err := nlh.IpsetCreate(r.ipsetName+"_4", "hash:net", netlink.IpsetCreateOptions{
-			Timeout: func(i uint32) *uint32 { return &i }(300),
-			Family:  unix.AF_INET,
+			Timeout:     func(i uint32) *uint32 { return &i }(300),
+			Family:      unix.AF_INET,
+			MaxElements: maxElem,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to create ipset: %w", err)
@@ -635,8 +653,9 @@ func (r *IPSet) ipsetCreate() error {
 
 	if r.ipv6 {
 		err := nlh.IpsetCreate(r.ipsetName+"_6", "hash:net", netlink.IpsetCreateOptions{
-			Timeout: func(i uint32) *uint32 { return &i }(300),
-			Family:  unix.AF_INET6,
+			Timeout:     func(i uint32) *uint32 { return &i }(300),
+			Family:      unix.AF_INET6,
+			MaxElements: maxElem,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to create ipset: %w", err)

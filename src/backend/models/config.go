@@ -112,4 +112,5 @@ type AppConfigIPTables struct {
 type AppConfigIPSet struct {
 	TablePrefix   string        `yaml:"tablePrefix"`
 	AdditionalTTL time.Duration `yaml:"additionalTTL"`
+	MaxElements   uint32        `yaml:"maxElem,omitempty"`
 }

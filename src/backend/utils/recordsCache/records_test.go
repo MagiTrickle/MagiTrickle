@@ -3,6 +3,7 @@ package recordsCache
 import (
 	"bytes"
 	"net"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -381,5 +382,41 @@ func TestGetTargetsFastAndCyclePaths(t *testing.T) {
 	r.AddAlias("loop2.com", "loop1.com", 60)
 	if got := r.GetTargets("loop1.com"); !slices.Equal(got, []string{"loop2.com"}) {
 		t.Fatalf("GetTargets(loop1.com) = %v, want [loop2.com]", got)
+	}
+}
+
+func TestSaveLoadFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dns-cache.gob")
+
+	src := New()
+	src.AddAddress("example.com", net.IPv4(93, 184, 216, 34).To4(), 120)
+	src.AddAlias("www.example.com", "example.com", 120)
+	// Expired and FakeIP entries must not be persisted.
+	src.AddAddress("expired.com", net.IPv4(1, 2, 3, 4).To4(), 0)
+	src.AddFakeAddress("fake.com", net.IPv4(198, 19, 0, 1).To4(), net.IPv4(93, 184, 216, 34).To4(), 120)
+
+	if err := src.SaveFile(path); err != nil {
+		t.Fatalf("SaveFile: %v", err)
+	}
+
+	dst := New()
+	n, err := dst.LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("loaded %d records, want 2 (1 A + 1 CNAME)", n)
+	}
+	if addrs := dst.GetAddresses("www.example.com"); len(addrs) != 1 || !addrs[0].Address.Equal(net.IPv4(93, 184, 216, 34)) {
+		t.Fatalf("www.example.com addrs = %v, want [93.184.216.34]", addrs)
+	}
+	if aliases := dst.GetAliases("example.com"); !slices.Contains(aliases, "www.example.com") {
+		t.Fatalf("reverse aliases for example.com = %v, want www.example.com", aliases)
+	}
+	if got := dst.GetAddresses("expired.com"); got != nil {
+		t.Errorf("expired.com was restored: %v", got)
+	}
+	if got := dst.GetAddresses("fake.com"); got != nil {
+		t.Errorf("fake.com (FakeIP) was restored: %v", got)
 	}
 }

@@ -57,8 +57,16 @@ try {
     const el = document.querySelector("#save-changes");
     return el && !el.classList.contains("inactive");
   });
-  await saveBtn.click();
-  await page.getByText("Saved").waitFor({ state: "visible" });
+  const [saveRes] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().includes("/api/v1/groups") && r.request().method() === "PUT",
+      { timeout: 30000 },
+    ),
+    saveBtn.click(),
+  ]);
+  if (!saveRes.ok()) {
+    throw new Error(`save groups failed: HTTP ${saveRes.status()} ${await saveRes.text()}`);
+  }
   await page.waitForFunction(() => {
     const el = document.querySelector("#save-changes");
     return el && el.classList.contains("inactive");

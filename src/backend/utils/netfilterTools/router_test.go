@@ -4,6 +4,7 @@ package netfilterTools
 
 import (
 	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"testing"
@@ -274,6 +275,8 @@ func (s *fakeSet) has(subnet IPv4Subnet) bool {
 // fakeLink — привязка к интерфейсу без ядра: только состояние и управляемые сбои.
 type fakeLink struct {
 	chain       string
+	iface       string
+	ipset       string
 	mark        uint32
 	enabled     bool
 	failEnable  bool
@@ -282,8 +285,24 @@ type fakeLink struct {
 	onDisable func()
 }
 
-func (l *fakeLink) chainName() string                       { return l.chain }
-func (l *fakeLink) routeMark() uint32                       { return l.mark }
+func (l *fakeLink) chainName() string { return l.chain }
+func (l *fakeLink) routeMark() uint32 { return l.mark }
+func (l *fakeLink) routeIface() string {
+	if l.iface != "" {
+		return l.iface
+	}
+	return "wg0"
+}
+func (l *fakeLink) routeIPSet(proto iptables.Protocol) string {
+	base := l.ipset
+	if base == "" {
+		base = "mt_" + l.chain
+	}
+	if proto == iptables.ProtocolIPv4 {
+		return base + "_4"
+	}
+	return base + "_6"
+}
 func (l *fakeLink) setRouteGuard(bool) error                { return nil }
 func (l *fakeLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
 func (l *fakeLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
@@ -672,6 +691,8 @@ type stagedLink struct {
 
 func (l *stagedLink) chainName() string                       { return l.chain }
 func (l *stagedLink) routeMark() uint32                       { return 0 }
+func (l *stagedLink) routeIface() string                      { return "wg0" }
+func (l *stagedLink) routeIPSet(iptables.Protocol) string     { return "mt_" + l.chain + "_4" }
 func (l *stagedLink) setRouteGuard(bool) error                { return nil }
 func (l *stagedLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
 func (l *stagedLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
@@ -781,5 +802,109 @@ func TestRouterPrepareRollsBackAllRoutesOnBatchCommitFailure(t *testing.T) {
 		if l.enabled {
 			t.Errorf("link %s was not disabled after failed batch commit", name)
 		}
+	}
+}
+
+func TestRouterRawOutGuard(t *testing.T) {
+	fake := iptables.NewFakeIPTables(iptables.ProtocolIPv4)
+	for _, hook := range routerHooks {
+		fake.SetInitialRules(hook.table, hook.chain, [][]string{{"-j", "FOREIGN"}})
+	}
+	fake.SetInitialRules("raw_out", "POSTROUTING", nil)
+
+	ipt := iptables.NewIPTables(fake)
+	for _, hook := range routerHooks {
+		if err := ipt.RegisterChainPatch(hook.table, hook.chain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ipt.RegisterChainPatch("raw_out", "POSTROUTING"); err != nil {
+		t.Fatal(err)
+	}
+
+	nh := &Helper{ChainPrefix: "MT_", IPTables4: ipt, rawOut: [2]bool{true, false}}
+	router := nh.Router("ROUTING")
+	addrs := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("192.168.1.1"), Mask: net.CIDRMask(24, 32)},
+		&net.IPNet{IP: net.ParseIP("192.168.10.121"), Mask: net.CIDRMask(24, 32)},
+	}
+	router.localAddrs = func() ([]net.Addr, error) { return addrs, nil }
+
+	if err := router.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if got := fake.GetRules("raw_out", "POSTROUTING"); !reflect.DeepEqual(got, [][]string{{"!", "-o", "lo", "-j", "MT_ROUTING"}}) {
+		t.Fatalf("raw_out POSTROUTING = %v", got)
+	}
+	if got := fake.GetRules("raw_out", "MT_ROUTING"); !reflect.DeepEqual(got, [][]string{{"-j", "RETURN"}}) {
+		t.Fatalf("empty raw_out MT_ROUTING = %v, want [[-j RETURN]]", got)
+	}
+
+	low := &Route{
+		routeSet: newFakeSet("low"),
+		link:     &fakeLink{chain: "MT_low-0", iface: "nwg0", ipset: "mt_low-0", mark: 0x4d616769},
+		spec:     RouteSpec{Name: "low", Interface: "nwg0"},
+	}
+	high := &Route{
+		routeSet: newFakeSet("high"),
+		link:     &fakeLink{chain: "MT_high-0", iface: Blackhole, ipset: "mt_high-0", mark: 0x4d61676a},
+		spec:     RouteSpec{Name: "high", Interface: Blackhole},
+	}
+	if err := router.dispatch([]*Route{low, high}); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	// Highest priority (high / blackhole) must come before low (nwg0).
+	wantDefault := [][]string{
+		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
+		{"-m", "conntrack", "--ctorigsrc", "192.168.1.1/32", "-j", "RETURN"},
+		{"-m", "conntrack", "--ctorigsrc", "192.168.10.121/32", "-j", "RETURN"},
+		{"-m", "set", "--match-set", "mt_high-0_4", "dst", "-j", "DROP"},
+		{"-m", "set", "--match-set", "mt_low-0_4", "dst", "-o", "nwg0", "-m", "mark", "--mark", "0x4d616769", "-j", "RETURN"},
+		{"-m", "set", "--match-set", "mt_low-0_4", "dst", "-j", "DROP"},
+	}
+	if got := fake.GetRules("raw_out", "MT_ROUTING"); !reflect.DeepEqual(got, wantDefault) {
+		t.Fatalf("raw_out default =\n%v\nwant:\n%v", got, wantDefault)
+	}
+
+	// Changing local addresses refreshes raw_out even when policy filtering is off.
+	router.active = []*Route{low, high}
+	addrs = append(addrs, &net.IPNet{IP: net.ParseIP("10.0.0.2"), Mask: net.CIDRMask(24, 32)})
+	if err := router.RefreshPolicy(); err != nil {
+		t.Fatalf("RefreshPolicy: %v", err)
+	}
+	if got := fake.GetRules("raw_out", "MT_ROUTING"); !slices.ContainsFunc(got, func(r []string) bool {
+		return reflect.DeepEqual(r, []string{"-m", "conntrack", "--ctorigsrc", "10.0.0.2/32", "-j", "RETURN"})
+	}) {
+		t.Fatalf("raw_out did not pick up new local addr: %v", got)
+	}
+
+	// Include policy mode only drops packets carrying policyMark or route mark.
+	if err := router.SetPolicy(PolicyScope{Mode: PolicyTrafficInclude, Mark: 0x0ffffd00}); err != nil {
+		t.Fatalf("SetPolicy include: %v", err)
+	}
+	wantInclude := [][]string{
+		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
+		{"-m", "conntrack", "--ctorigsrc", "10.0.0.2/32", "-j", "RETURN"},
+		{"-m", "conntrack", "--ctorigsrc", "192.168.1.1/32", "-j", "RETURN"},
+		{"-m", "conntrack", "--ctorigsrc", "192.168.10.121/32", "-j", "RETURN"},
+		{"-m", "set", "--match-set", "mt_high-0_4", "dst", "-m", "mark", "--mark", "0xffffd00/0xfffffff", "-j", "DROP"},
+		{"-m", "set", "--match-set", "mt_high-0_4", "dst", "-m", "mark", "--mark", "0x4d61676a", "-j", "DROP"},
+		{"-m", "set", "--match-set", "mt_low-0_4", "dst", "-o", "nwg0", "-m", "mark", "--mark", "0x4d616769", "-j", "RETURN"},
+		{"-m", "set", "--match-set", "mt_low-0_4", "dst", "-m", "mark", "--mark", "0xffffd00/0xfffffff", "-j", "DROP"},
+		{"-m", "set", "--match-set", "mt_low-0_4", "dst", "-m", "mark", "--mark", "0x4d616769", "-j", "DROP"},
+	}
+	if got := fake.GetRules("raw_out", "MT_ROUTING"); !reflect.DeepEqual(got, wantInclude) {
+		t.Fatalf("raw_out include =\n%v\nwant:\n%v", got, wantInclude)
+	}
+
+	// Disable unhooks and deletes raw_out MT_ROUTING cleanly.
+	if err := router.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if got := fake.GetRules("raw_out", "POSTROUTING"); len(got) != 0 {
+		t.Errorf("raw_out POSTROUTING after Disable = %v, want empty", got)
+	}
+	if fake.ChainExists("raw_out", "MT_ROUTING") {
+		t.Error("raw_out MT_ROUTING still exists after Disable")
 	}
 }
