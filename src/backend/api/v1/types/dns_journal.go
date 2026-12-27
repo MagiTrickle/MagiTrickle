@@ -1,23 +1,44 @@
 package types
 
+type DNSCaptureReq struct {
+	Enabled bool `json:"enabled" binding:"required" example:"true"`
+}
+
+type DNSCaptureRes struct {
+	Enabled bool `json:"enabled" example:"false"`
+	// Capacity — верхняя граница числа записей. При больших ответах их помещается меньше.
+	Capacity int `json:"capacity"`
+	Count    int `json:"count" example:"0"`
+	// MemoryLimit и MemoryUsed — байты памяти журнала.
+	MemoryLimit int `json:"memory_limit" example:"1048576"`
+	MemoryUsed  int `json:"memory_used"`
+	// Dropped — число ответов, которые не удалось записать.
+	Dropped uint64 `json:"dropped" example:"0"`
+	// Cleared присутствует только в ответе на DELETE.
+	Cleared bool `json:"cleared,omitempty" example:"true"`
+}
+
 type DNSJournalHelloRes struct {
-	// Size — сколько последних записей хранит сервер.
-	Size int `json:"size" example:"1000"`
-	// Resumed — поток продолжает переданный Last-Event-ID; иначе клиенту
-	// стоит забыть прежние записи: сервер перезапустился.
+	DNSCaptureRes
+	// Size — прежнее имя поля capacity для совместимости с клиентами.
+	Size int `json:"size"`
+	// При resumed=false клиент заменяет историю, даже в уже открытом потоке.
 	Resumed bool `json:"resumed" example:"true"`
 }
 
 type DNSJournalEntryRes struct {
-	ID          uint64                `json:"id" example:"42"`
-	Time        int64                 `json:"time" example:"1764672000000"`
-	Client      string                `json:"client" example:"192.168.1.10:53124"`
-	Network     string                `json:"network" example:"udp"`
-	Name        string                `json:"name" example:"www.google.com"`
-	Type        string                `json:"type" example:"A"`
-	Rcode       string                `json:"rcode" example:"NOERROR"`
-	Answers     []DNSJournalAnswerRes `json:"answers"`
-	DroppedAAAA bool                  `json:"droppedAAAA,omitempty"`
+	// RetainedFrom — ID самой старой ещё доступной записи.
+	RetainedFrom uint64                `json:"retained_from" example:"1"`
+	MemoryUsed   int                   `json:"memory_used"`
+	ID           uint64                `json:"id" example:"42"`
+	Time         int64                 `json:"time" example:"1764672000000"`
+	Client       string                `json:"client" example:"192.168.1.10:53124"`
+	Network      string                `json:"network" example:"udp"`
+	Name         string                `json:"name" example:"www.google.com"`
+	Type         string                `json:"type" example:"A"`
+	Rcode        string                `json:"rcode" example:"NOERROR"`
+	Answers      []DNSJournalAnswerRes `json:"answers"`
+	DroppedAAAA  bool                  `json:"droppedAAAA,omitempty"`
 	// Matches — совпавшие наборы в порядке применения: действует последний.
 	Matches []DNSJournalMatchRes `json:"matches"`
 }

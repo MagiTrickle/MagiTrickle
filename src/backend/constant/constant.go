@@ -27,9 +27,6 @@ var DefaultAppConfig = models.AppConfig{
 			Pool: []string{"198.19.0.0/16", "2001:2::/112"},
 		},
 	},
-	DNSJournal: models.AppConfigDNSJournal{
-		Size: 1000,
-	},
 	HTTPWeb: models.AppConfigHTTPWeb{
 		Enabled: true,
 		Auth: models.AppConfigAuth{
@@ -59,7 +56,7 @@ var DefaultAppConfig = models.AppConfig{
 }
 
 // DNSJournalMaxSubscribers — сколько страниц журнала могут быть открыты одновременно.
-const DNSJournalMaxSubscribers = 16
+const DNSJournalMaxSubscribers = 8
 
 var (
 	Version         = "unattached"
