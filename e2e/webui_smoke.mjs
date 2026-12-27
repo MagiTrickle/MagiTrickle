@@ -43,10 +43,11 @@ try {
   await page.locator("#login").fill(login);
   await page.locator("#password").fill(password);
   await page.getByRole("button", { name: "Sign In" }).click();
-  await page.locator(".group-controls").waitFor({ state: "visible" });
+  const groups = page.getByRole("tabpanel", { name: "Groups", exact: true });
+  await groups.waitFor({ state: "visible" });
 
   // 2. Create a group with a domain rule and save to /etc/magitrickle/state/config.yaml.
-  await page.locator('[data-value="Add Group"] button').click();
+  await groups.locator('[data-value="Add Group"] button').click();
   const groupInput = page.locator('.group-header[data-group-index="0"] input.group-name');
   await groupInput.fill(groupName);
   await page.locator('.group-wrapper').nth(0).locator('.rule[data-index="0"] .pattern input').fill(domain);
@@ -71,27 +72,29 @@ try {
     throw new Error(`persisted group name = ${JSON.stringify(persistedName)}, want ${JSON.stringify(groupName)}`);
   }
 
-  // 4. Start recording, then wait for the live SSE connection before asking Go for a LAN query.
+  // 4. Wait for the read-only stream first. Confirming recording replaces it.
   const menuBtn = page.locator(".mobile-dropdown-btn");
   if (await menuBtn.isVisible()) await menuBtn.click();
   const tab = (name) => page.getByRole("tab", { name, exact: true });
   const streamReady = () => page.waitForResponse(
     (r) => r.url().endsWith("/api/v1/dns/journal") && r.status() === 200,
   );
+  await tab("Settings").click();
+  await Promise.all([streamReady(), tab("DNS queries").click()]);
+  await page.getByText("DNS recording is off", { exact: true }).waitFor();
   const start = { name: "Start recording", exact: true };
-  let button = page.getByRole("button", start);
-  if (await tab("Journal").isVisible()) {
-    await tab("Journal").click();
-  } else {
-    // Settings opens an idle stream and replaces it when recording is confirmed.
-    const idle = streamReady();
-    await tab("Settings").click();
-    await tab("DNS queries").click();
-    await idle;
-    await button.click();
-    button = page.getByRole("dialog", { name: "Enable DNS recording?" }).getByRole("button", start);
+  await page.getByRole("button", start).click();
+  const dialog = page.getByRole("dialog", { name: "Enable DNS recording?", exact: true });
+  const [capture] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().endsWith("/api/v1/system/dns/capture") && r.request().method() === "PUT",
+    ),
+    streamReady(),
+    dialog.getByRole("button", start).click(),
+  ]);
+  if (!capture.ok() || (await capture.json()).enabled !== true) {
+    throw new Error("Failed to start DNS recording");
   }
-  await Promise.all([streamReady(), button.click()]);
   await page.getByRole("button", { name: "Stop recording", exact: true }).waitFor();
 
   process.stdout.write("READY_FOR_DNS\n");
