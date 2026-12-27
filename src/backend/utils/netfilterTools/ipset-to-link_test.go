@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"magitrickle/utils/iptables"
+
+	"github.com/vishvananda/netlink"
 )
 
 func TestIPSetToLinkRules(t *testing.T) {
@@ -88,5 +90,24 @@ func TestIPSetToLinkRules(t *testing.T) {
 				t.Errorf("mangle rules = %v, want %v", got, wantMangle)
 			}
 		})
+	}
+}
+
+func TestRuleExists(t *testing.T) {
+	want := &netlink.Rule{Mark: 0x4d616769, Table: 1298229097, SuppressPrefixlen: -1}
+	reply := &netlink.Rule{Mark: 0x4d616769, Table: 254, IifName: "nwg0", SuppressPrefixlen: 0}
+
+	existing := []netlink.Rule{
+		{Mark: 0x4d616769, Table: 1298229097, SuppressPrefixlen: -1},
+	}
+	if !ruleExists(existing, want) {
+		t.Error("expected main rule to match")
+	}
+	if ruleExists(existing, reply) {
+		t.Error("did not expect reply rule to match when absent")
+	}
+	existing = append(existing, *reply)
+	if !ruleExists(existing, reply) {
+		t.Error("expected reply rule to match after adding")
 	}
 }

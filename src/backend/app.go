@@ -74,6 +74,7 @@ type App struct {
 	dnsOverrider   *netfilterTools.PortRemap
 	dnsQueue       *netfilterTools.DNSQueue
 	keeneticPolicy keeneticPolicyState
+	requestRetry   atomic.Pointer[func()]
 	// fakeIP выдаёт подменные адреса; nil, если подмена выключена.
 	fakeIP *fakeIP.Pool
 

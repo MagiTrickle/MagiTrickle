@@ -32,9 +32,13 @@ type Helper struct {
 
 	StartIdx uint32
 
+	// MaxElements overrides the ipset hash:net maxelem limit when non-zero.
+	MaxElements uint32
+
 	// FakeIP — адрес назначения меняется DNAT'ом уже после выбора маршрута (см. FakeNAT). Задаётся до создания маршрутов.
 	FakeIP bool
 
+	rawOut   [2]bool
 	nlMu     sync.RWMutex
 	nlHandle *netlink.Handle
 	ipsetNL  *ipsetNetlink
@@ -55,8 +59,21 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 	if err != nil {
 		return nil, err
 	}
+	nh.initRawOut()
 	nh.initNetlink()
 	return nh, nil
+}
+
+// HasRawOut reports whether the kernel exposes the Keenetic raw_out POSTROUTING table for proto.
+func (nh *Helper) HasRawOut(proto iptables.Protocol) bool {
+	if nh == nil {
+		return false
+	}
+	return nh.rawOut[proto]
+}
+
+func (nh *Helper) hasAnyRawOut() bool {
+	return nh != nil && (nh.rawOut[iptables.ProtocolIPv4] || nh.rawOut[iptables.ProtocolIPv6])
 }
 
 func (nh *Helper) initNetlink() {

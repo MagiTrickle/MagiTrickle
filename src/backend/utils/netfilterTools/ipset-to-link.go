@@ -53,6 +53,19 @@ func (r *IPSetToLink) Mark() uint32 {
 	return r.mark
 }
 
+// IfaceName возвращает целевой интерфейс маршрута (или Blackhole).
+func (r *IPSetToLink) IfaceName() string {
+	return r.ifaceName
+}
+
+// IPSetName возвращает имя ipset маршрута для указанного семейства протоколов.
+func (r *IPSetToLink) IPSetName(proto iptables.Protocol) string {
+	if proto == iptables.ProtocolIPv4 {
+		return r.ipsetName + "_4"
+	}
+	return r.ipsetName + "_6"
+}
+
 // SetRouteGuard включает/выключает проверку connmark маршрута в цепочках filter и nat,
 // чтобы исключённые политикой клиенты не попадали под ACCEPT/MASQUERADE общего ipset.
 // Изменения только ставятся в очередь; Commit вызывает Router.
@@ -501,8 +514,8 @@ func (r *IPSetToLink) LinkUpHook(event netlink.LinkUpdate) error {
 	return r.insertIPRoute(zerolog.WarnLevel)
 }
 
-// Refresh восстанавливает маршруты, если они разошлись с состоянием интерфейса: шлюз появляется в таблице main позже
-// событий интерфейса, а сами события могут потеряться.
+// Refresh восстанавливает маршруты и потерянные ip rule, если они разошлись с состоянием ядра:
+// шлюз появляется в таблице main позже событий интерфейса, а прошивка может снести ip rule или события потеряются.
 func (r *IPSetToLink) Refresh() error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -510,7 +523,70 @@ func (r *IPSetToLink) Refresh() error {
 	if !r.enabled.Load() {
 		return nil
 	}
-	return r.insertIPRoute(zerolog.DebugLevel)
+	return errors.Join(
+		r.ensureIPRules(),
+		r.insertIPRoute(zerolog.DebugLevel),
+	)
+}
+
+func (r *IPSetToLink) ensureIPRules() error {
+	if len(r.ipRules) == 0 {
+		return nil
+	}
+	nlh, release := r.nh.nl()
+	defer release()
+
+	byFamily := make(map[int][]*netlink.Rule, 2)
+	for _, rule := range r.ipRules {
+		byFamily[rule.Family] = append(byFamily[rule.Family], rule)
+	}
+
+	var errs []error
+	for family, wantRules := range byFamily {
+		existing, err := nlh.RuleList(family)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("error while listing rules: %w", err))
+			continue
+		}
+		missing := false
+		for _, want := range wantRules {
+			if !ruleExists(existing, want) {
+				missing = true
+				break
+			}
+		}
+		if !missing {
+			continue
+		}
+		// Re-install the family's rules in original order so FakeIP's reply rule stays ahead of the fwmark rule.
+		for _, want := range wantRules {
+			_ = nlh.RuleDel(want)
+			if err := nlh.RuleAdd(want); err != nil {
+				errs = append(errs, fmt.Errorf("error while restoring ip rule: %w", err))
+				continue
+			}
+			log.Warn().
+				Uint32("mark", want.Mark).
+				Int("table", want.Table).
+				Str("iif", want.IifName).
+				Int("family", want.Family).
+				Msg("restored missing ip rule")
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func ruleExists(existing []netlink.Rule, want *netlink.Rule) bool {
+	for i := range existing {
+		cur := &existing[i]
+		if cur.Mark == want.Mark &&
+			cur.Table == want.Table &&
+			cur.IifName == want.IifName &&
+			cur.SuppressPrefixlen == want.SuppressPrefixlen {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *IPSetToLink) AddrChangeHook(event netlink.AddrUpdate) error {

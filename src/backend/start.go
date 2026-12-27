@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -58,12 +59,26 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 
 	a.recordsCache = recordsCache.New()
+	cachePath := filepath.Join(os.TempDir(), "magitrickle-dns-cache.gob")
+	if n, err := a.recordsCache.LoadFile(cachePath); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Warn().Err(err).Str("path", cachePath).Msg("failed to load cached DNS records")
+		}
+	} else if n > 0 {
+		log.Info().Int("records", n).Str("path", cachePath).Msg("restored cached DNS records")
+	}
+	defer func() {
+		if err := a.recordsCache.SaveFile(cachePath); err != nil {
+			log.Warn().Err(err).Str("path", cachePath).Msg("failed to save DNS records cache")
+		}
+	}()
 	a.recordsCache.StartCleanup(ctx, 30*time.Second)
 
 	nfh, err := netfilterTools.New(a.cfg().Netfilter.IPTables.ChainPrefix, a.cfg().Netfilter.IPSet.TablePrefix, a.cfg().Netfilter.DisableIPv4, a.cfg().Netfilter.DisableIPv6, a.cfg().Netfilter.StartMarkTableIndex)
 	if err != nil {
 		return fmt.Errorf("netfilter helper init fail: %w", err)
 	}
+	nfh.MaxElements = a.cfg().Netfilter.IPSet.MaxElements
 	defer nfh.Close()
 	a.nfHelper = nfh
 
@@ -76,6 +91,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 		ipt.RegisterChainPatch("mangle", "POSTROUTING")
 		ipt.RegisterChainPatch("nat", "PREROUTING")
 		ipt.RegisterChainPatch("nat", "POSTROUTING")
+		if a.nfHelper.HasRawOut(ipt.Proto()) {
+			ipt.RegisterChainPatch("raw_out", "POSTROUTING")
+		}
 	}
 
 	if err := a.nfHelper.CleanIPTables(); err != nil {
@@ -128,6 +146,8 @@ func (a *App) Start(ctx context.Context) (err error) {
 			func(event netlink.AddrUpdate) { a.handleAddr(events, event, requestRetry) }, requestRetry)
 	}()
 
+	a.requestRetry.Store(&requestRetry)
+	defer a.requestRetry.Store(nil)
 	a.initKeeneticPolicyForStart(requestRetry)
 
 	errChan := make(chan error)
@@ -228,7 +248,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 			case <-workersCtx.Done():
 				return
 			case <-events.ready:
-				a.applyInterfaceEvents(events)
+				if a.applyInterfaceEvents(events) {
+					a.refreshPolicyLocalAddrs()
+				}
 				// Интерфейс поднялся или сменил адрес — неподнявшиеся маршруты могли ожить.
 				requestRetry()
 			}
@@ -300,21 +322,21 @@ func (a *App) ForceCommitIPTables() error {
 		return nil
 	}
 
-	if a.nfHelper.IPTables4 != nil {
-		err := a.nfHelper.IPTables4.Commit()
-		if err != nil {
-			return fmt.Errorf("failed to commit iptables rules: %w", err)
+	// Commit families sequentially so iptables-restore and ip6tables-restore never contend on xtables.lock.
+	var errs []error
+	for _, ipt := range a.nfHelper.Enabled() {
+		if err := ipt.Commit(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
 		}
 	}
-
-	if a.nfHelper.IPTables6 != nil {
-		err := a.nfHelper.IPTables6.Commit()
-		if err != nil {
-			return fmt.Errorf("failed to commit iptables rules: %w", err)
-		}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 
 	a.requestKeeneticPolicySync()
+	if trigger := a.requestRetry.Load(); trigger != nil && *trigger != nil {
+		(*trigger)()
+	}
 	return nil
 }
 
