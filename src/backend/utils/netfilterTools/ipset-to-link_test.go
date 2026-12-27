@@ -111,3 +111,21 @@ func TestRuleExists(t *testing.T) {
 		t.Error("expected reply rule to match after adding")
 	}
 }
+
+func TestRulesToRestore(t *testing.T) {
+	mainRule := &netlink.Rule{Mark: 0x4d616769, Table: 1298229097, SuppressPrefixlen: -1}
+	replyRule := &netlink.Rule{Mark: 0x4d616769, Table: 254, IifName: "nwg0", SuppressPrefixlen: 0}
+	wantFakeIP := []*netlink.Rule{mainRule, replyRule}
+
+	if got := rulesToRestore([]netlink.Rule{*mainRule, *replyRule}, wantFakeIP); len(got) != 0 {
+		t.Errorf("all present: got %d rules to restore, want 0", len(got))
+	}
+	// Only reply rule missing: mainRule must not be touched.
+	if got := rulesToRestore([]netlink.Rule{*mainRule}, wantFakeIP); !reflect.DeepEqual(got, []*netlink.Rule{replyRule}) {
+		t.Errorf("only reply missing: got %v, want [replyRule]", got)
+	}
+	// Main rule missing while reply rule exists: both must be restored in order so reply stays ahead of main.
+	if got := rulesToRestore([]netlink.Rule{*replyRule}, wantFakeIP); !reflect.DeepEqual(got, wantFakeIP) {
+		t.Errorf("main missing: got %v, want [mainRule, replyRule]", got)
+	}
+}

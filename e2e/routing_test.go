@@ -277,8 +277,13 @@ done`)
 	t.Errorf("idle daemon used %d CPU ticks in 5 s", used)
 }
 
-// If firmware or an external tool deletes a group's ip rule, a netfilter.d refresh restores it without duplicates.
+// If firmware or an external tool deletes a group's ip rule, a netfilter.d refresh restores it without duplicates
+// and without disturbing unrelated foreign ip rules.
 func TestMissingIPRuleRestored(t *testing.T) {
+	// Place a foreign rule at an explicit priority before our rule is deleted and restored.
+	rt.MustRun(t, "ip rule add pref 500 from 198.51.100.77 lookup 200")
+	t.Cleanup(func() { rt.Run("ip rule del pref 500 from 198.51.100.77 lookup 200") })
+
 	StartDaemon(t, DaemonConfig{ShowAll: true})
 	api.CreateGroup(t, Group{Name: "rule-heal", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "fwmark ip rule", func() bool {
@@ -304,5 +309,8 @@ func TestMissingIPRuleRestored(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if n := strings.Count(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark)); n != 1 {
 		t.Errorf("fwmark rule count after 2nd refresh = %d, want 1:\n%s", n, mtIPRules(t, false))
+	}
+	if all := rt.MustRun(t, "ip rule"); !strings.Contains(all, "500:") || !strings.Contains(all, "198.51.100.77") {
+		t.Errorf("foreign ip rule at pref 500 was disturbed:\n%s", all)
 	}
 }

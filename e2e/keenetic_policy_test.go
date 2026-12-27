@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -201,15 +202,35 @@ func TestKeeneticRCIAuthToken(t *testing.T) {
 func TestKeeneticRawOutGuard(t *testing.T) {
 	requireKeenetic(t)
 
+	const policyID = "Policy0"
+	rt.MustRun(t, "ndmc -c 'ip policy "+policyID+"'")
+	rt.Run("ndmc -c 'ip policy " + policyID + " permit global ISP'")
+	t.Cleanup(func() {
+		rt.Run("ndmc -c 'no ip policy " + policyID + "'")
+	})
+
+	if vethSupported {
+		fakeIPNetwork(t)
+	}
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
 	if _, err := rt.Run("iptables-save -t raw_out >/dev/null 2>&1"); err != nil {
 		t.Skip("raw_out table not available on this Keenetic kernel")
 	}
 
+	vpnIface := wan
+	if vethSupported {
+		vpnIface = "mtvpn0"
+	}
 	lowPrio := 100
 	highPrio := 200
-	low := api.CreateGroup(t, Group{Name: "rawout-low", Interface: wan, Enable: ptr(true), Priority: &lowPrio})
-	high := api.CreateGroup(t, Group{Name: "rawout-high", Interface: "blackhole", Enable: ptr(true), Priority: &highPrio})
+	low := api.CreateGroup(t, Group{
+		Name: "rawout-low", Interface: vpnIface, Enable: ptr(true), Priority: &lowPrio,
+		Rules: &[]Rule{{Type: "subnet", Rule: cdnAddr4, Enable: true}},
+	})
+	high := api.CreateGroup(t, Group{
+		Name: "rawout-high", Interface: "blackhole", Enable: ptr(true), Priority: &highPrio,
+		Rules: &[]Rule{{Type: "subnet", Rule: "203.0.113.201", Enable: true}},
+	})
 
 	lowSet := ipsetName(low.ID, false)
 	highSet := ipsetName(high.ID, false)
@@ -229,7 +250,7 @@ func TestKeeneticRawOutGuard(t *testing.T) {
 		t.Errorf("raw_out local router ctorigsrc guard missing:\n%s", strings.Join(lines, "\n"))
 	}
 
-	// Higher-priority group (blackhole) must be checked before lower-priority group (wan).
+	// Higher-priority group (blackhole) must be checked before lower-priority group.
 	highIdx, lowIdx := -1, -1
 	for i, l := range lines {
 		if highIdx == -1 && strings.Contains(l, highSet) {
@@ -241,6 +262,80 @@ func TestKeeneticRawOutGuard(t *testing.T) {
 	}
 	if highIdx < 0 || lowIdx < 0 || highIdx >= lowIdx {
 		t.Errorf("raw_out priority order wrong (high=%d, low=%d):\n%s", highIdx, lowIdx, strings.Join(lines, "\n"))
+	}
+
+	// Verify include mode: raw_out guards included clients during an NDM mangle rebuild window
+	// (when MT_ROUTING disappears from mangle PREROUTING while NDM's policy mark stays active)
+	// and does not block excluded clients.
+	var policiesRes struct {
+		Policies []struct {
+			ID        string `json:"id"`
+			Available bool   `json:"available"`
+		} `json:"policies"`
+	}
+	WaitFor(t, 10*time.Second, "Keenetic RCI policy "+policyID, func() bool {
+		c, body, err := api.Do("GET", "/keenetic/policies", nil)
+		if err != nil || c != http.StatusOK || json.Unmarshal(body, &policiesRes) != nil {
+			return false
+		}
+		for _, p := range policiesRes.Policies {
+			if p.ID == policyID && p.Available {
+				return true
+			}
+		}
+		return false
+	})
+
+	api.OK(t, "PUT", "/keenetic/policy", map[string]any{
+		"enabled":   true,
+		"policy_id": policyID,
+		"mode":      "include",
+	}, nil)
+
+	lines = mtRules(t, "raw_out", false)
+	policyMarkRe := regexp.MustCompile(`--mark (0x[0-9a-fA-F]+)/0xfffffff -j DROP`)
+	var policyMark string
+	for _, l := range lines {
+		if m := policyMarkRe.FindStringSubmatch(l); m != nil {
+			policyMark = m[1]
+			break
+		}
+	}
+	if policyMark == "" {
+		t.Fatalf("include mode missing policy-mark DROP in raw_out:\n%s", strings.Join(lines, "\n"))
+	}
+
+	if vethSupported {
+		// Excluded (unmarked) client reaches cdnAddr4 directly without being dropped by raw_out.
+		if got := askCDN(cdnAddr4); got != answerOf("mtdir1", cdnAddr4) {
+			t.Errorf("excluded client in include mode = %q, want direct %q", got, answerOf("mtdir1", cdnAddr4))
+		}
+
+		// Simulate Keenetic's _NDM_HOTSPOT_PREROUTING_MANGL marking the included client with policyMark.
+		markRule := "PREROUTING 1 -i mtlan0 -j MARK --set-mark " + policyMark
+		rt.MustRun(t, "iptables -t mangle -I "+markRule)
+		t.Cleanup(func() { rt.Run("iptables -t mangle -D PREROUTING -i mtlan0 -j MARK --set-mark " + policyMark) })
+
+		if got := askCDN(cdnAddr4); got != answerOf("mtvpn1", cdnAddr4) {
+			t.Errorf("included client normal path = %q, want vpn %q", got, answerOf("mtvpn1", cdnAddr4))
+		}
+
+		// Simulate the NDM mangle rebuild window: MT_ROUTING jump disappears while NDM's policy mark stays.
+		rt.MustRun(t, "iptables -t mangle -D PREROUTING ! -i lo -j MT_ROUTING")
+		if got := askCDN(cdnAddr4); !strings.HasPrefix(got, "no answer") {
+			t.Errorf("included client leaked during mangle wipe: got %q, want blocked by raw_out", got)
+		}
+
+		// After netfilter.d restores MT_ROUTING, VPN routing resumes cleanly.
+		if code := api.Status(t, "POST", "/system/hooks/netfilterd", map[string]string{"type": "iptables", "table": "mangle"}); code != 200 {
+			t.Fatalf("netfilterd hook = %d, want 200", code)
+		}
+		WaitFor(t, 5*time.Second, "MT_ROUTING restored", func() bool {
+			return containsLine(mtRules(t, "mangle", false), "-A PREROUTING ! -i lo -j MT_ROUTING")
+		})
+		if got := askCDN(cdnAddr4); got != answerOf("mtvpn1", cdnAddr4) {
+			t.Errorf("included client after netfilterd restore = %q, want vpn %q", got, answerOf("mtvpn1", cdnAddr4))
+		}
 	}
 
 	// Graceful shutdown must completely clean up raw_out.

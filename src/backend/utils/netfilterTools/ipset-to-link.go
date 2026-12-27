@@ -548,18 +548,13 @@ func (r *IPSetToLink) ensureIPRules() error {
 			errs = append(errs, fmt.Errorf("error while listing rules: %w", err))
 			continue
 		}
-		missing := false
-		for _, want := range wantRules {
-			if !ruleExists(existing, want) {
-				missing = true
-				break
-			}
-		}
-		if !missing {
+		toRestore := rulesToRestore(existing, wantRules)
+		if len(toRestore) == 0 {
 			continue
 		}
-		// Re-install the family's rules in original order so FakeIP's reply rule stays ahead of the fwmark rule.
-		for _, want := range wantRules {
+		// Re-install only from the first missing rule onward so untouched higher-index rules stay in place,
+		// while FakeIP's reply rule still lands ahead of a re-added fwmark rule.
+		for _, want := range toRestore {
 			_ = nlh.RuleDel(want)
 			if err := nlh.RuleAdd(want); err != nil {
 				errs = append(errs, fmt.Errorf("error while restoring ip rule: %w", err))
@@ -574,6 +569,17 @@ func (r *IPSetToLink) ensureIPRules() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// rulesToRestore returns the suffix of wantRules starting at the first missing rule.
+// When only FakeIP's trailing reply rule is missing, the existing fwmark rule is left untouched.
+func rulesToRestore(existing []netlink.Rule, wantRules []*netlink.Rule) []*netlink.Rule {
+	for i, want := range wantRules {
+		if !ruleExists(existing, want) {
+			return wantRules[i:]
+		}
+	}
+	return nil
 }
 
 func ruleExists(existing []netlink.Rule, want *netlink.Rule) bool {
