@@ -261,16 +261,36 @@ jobs:
           path: .build/packages
           merge-multiple: true
 
-      - name: Clean old Prerelease assets and move tag
+      - name: Move tag, update Prerelease notes and clean old assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           compgen -G ".build/packages/magitrickle_*" >/dev/null
+
+          # Move tag before patching the release so GitHub refreshes its sort timestamp
+          gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/Prerelease" \
+            -f sha="$GITHUB_SHA" \
+            -F force=true >/dev/null 2>&1 || \
+          gh api -X POST "repos/${GH_REPO}/git/refs" \
+            -f ref="refs/tags/Prerelease" \
+            -f sha="$GITHUB_SHA" >/dev/null
+
+          latest_tag=$(gh api "repos/${GH_REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          notes_args=(-f tag_name=Prerelease -f target_commitish="$GITHUB_SHA")
+          if [ -n "$latest_tag" ]; then
+            notes_args+=(-f previous_tag_name="$latest_tag")
+          fi
+          notes=$(gh api -X POST "repos/${GH_REPO}/releases/generate-notes" "${notes_args[@]}" --jq '.body')
+          body=$(printf 'Updated at %s\n\n%s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "$notes")
+
           release_id=$(gh api "repos/${GH_REPO}/releases/tags/Prerelease" --jq '.id' 2>/dev/null || true)
           if [ -n "$release_id" ]; then
             gh api -X PATCH "repos/${GH_REPO}/releases/${release_id}" \
+              -f tag_name=Prerelease \
+              -f target_commitish="$GITHUB_SHA" \
               -f name=Prerelease \
+              -f body="$body" \
               -F prerelease=true \
               -f make_latest=false >/dev/null
             for asset_id in $(gh api --paginate "repos/${GH_REPO}/releases/${release_id}/assets?per_page=100" --jq '.[].id'); do
@@ -281,10 +301,10 @@ jobs:
               -f tag_name=Prerelease \
               -f target_commitish="$GITHUB_SHA" \
               -f name=Prerelease \
+              -f body="$body" \
               -F prerelease=true \
               -f make_latest=false >/dev/null
           fi
-          gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/Prerelease" -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 || true
 
       - name: Upload packages to Prerelease
         env:
