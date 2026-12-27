@@ -230,15 +230,21 @@ jobs:
 
       - name: Upload package asset 1 to release
         if: ${{ github.event_name == 'release' && steps.package_outputs.outputs.package_1_path != '' }}
-        uses: softprops/action-gh-release@v3
-        with:
-          files: ${{ steps.package_outputs.outputs.package_1_path }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE_PATH: ${{ steps.package_outputs.outputs.package_1_path }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" "$PACKAGE_PATH" --clobber
 
       - name: Upload package asset 2 to release
         if: ${{ github.event_name == 'release' && steps.package_outputs.outputs.package_2_path != '' }}
-        uses: softprops/action-gh-release@v3
-        with:
-          files: ${{ steps.package_outputs.outputs.package_2_path }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE_PATH: ${{ steps.package_outputs.outputs.package_2_path }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" "$PACKAGE_PATH" --clobber
 
   prerelease:
     name: Update Prerelease
@@ -263,17 +269,27 @@ jobs:
           compgen -G ".build/packages/magitrickle_*" >/dev/null
           release_id=$(gh api "repos/${GH_REPO}/releases/tags/Prerelease" --jq '.id' 2>/dev/null || true)
           if [ -n "$release_id" ]; then
+            gh api -X PATCH "repos/${GH_REPO}/releases/${release_id}" \
+              -f name=Prerelease \
+              -F prerelease=true \
+              -f make_latest=false >/dev/null
             for asset_id in $(gh api --paginate "repos/${GH_REPO}/releases/${release_id}/assets?per_page=100" --jq '.[].id'); do
               gh api -X DELETE "repos/${GH_REPO}/releases/assets/${asset_id}"
             done
+          else
+            gh api -X POST "repos/${GH_REPO}/releases" \
+              -f tag_name=Prerelease \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name=Prerelease \
+              -F prerelease=true \
+              -f make_latest=false >/dev/null
           fi
           gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/Prerelease" -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 || true
 
       - name: Upload packages to Prerelease
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: Prerelease
-          prerelease: true
-          make_latest: false
-          fail_on_unmatched_files: true
-          files: .build/packages/magitrickle_*
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          compgen -G ".build/packages/magitrickle_*" >/dev/null
+          gh release upload Prerelease .build/packages/magitrickle_* --clobber
