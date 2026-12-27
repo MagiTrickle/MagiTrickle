@@ -91,7 +91,9 @@ func TestSubnetRules(t *testing.T) {
 		{Type: "subnet6", Rule: "2001:db8:2::5", Enable: true},
 	}})
 	waitMembers(t, ipsetName(g.ID, false), "198.51.100.0/24", "192.0.2.5")
-	waitMembers(t, ipsetName(g.ID, true), "2001:db8:1::/48", "2001:db8:2::5")
+	if ipv6Supported {
+		waitMembers(t, ipsetName(g.ID, true), "2001:db8:1::/48", "2001:db8:2::5")
+	}
 
 	// Editing the rule list re-syncs the sets.
 	var rules struct {

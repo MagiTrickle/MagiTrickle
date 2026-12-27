@@ -19,6 +19,9 @@ const (
 // only a socket bound to the veth finds the way (a bound lookup falls back to on-link).
 func listBehindInterface(t *testing.T) string {
 	t.Helper()
+	if !vethSupported || !netnsSupported {
+		t.Skip("veth / ip netns is not supported by the emulated router kernel")
+	}
 	settleAfter(t)
 	host := fetchNSAddr
 	rt.Run("ip netns del " + fetchNS)

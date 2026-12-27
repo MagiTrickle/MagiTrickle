@@ -16,8 +16,14 @@ func installFakeIPTables(t *testing.T) {
 	t.Helper()
 	rt.MustRun(t, "rm -f "+failFlag+"; rm -rf "+fakeBin+"; mkdir -p "+fakeBin)
 	for _, name := range []string{"iptables-save", "iptables-restore", "ip6tables-save", "ip6tables-restore"} {
-		real := strings.TrimSpace(rt.MustRun(t, "which "+name))
-		script := fmt.Sprintf("#!/bin/sh\n[ -e %s ] && { echo 'simulated failure' >&2; exit 1; }\nexec %s \"$@\"\n", failFlag, real)
+		real, err := rt.Run("command -v " + name)
+		if err != nil {
+			if strings.HasPrefix(name, "ip6tables") && !ipv6Supported {
+				continue
+			}
+			t.Fatalf("command -v %s: %v", name, err)
+		}
+		script := fmt.Sprintf("#!/bin/sh\n[ -e %s ] && { echo 'simulated failure' >&2; exit 1; }\nexec %s \"$@\"\n", failFlag, strings.TrimSpace(real))
 		rt.MustPut(t, fakeBin+"/"+name, []byte(script), 0o755)
 	}
 	t.Cleanup(func() { rt.Run("rm -f " + failFlag) })
@@ -63,10 +69,11 @@ func TestStartupFailsWhenIPTablesIsBroken(t *testing.T) {
 }
 
 func TestIPv6FallbackWhenIP6TablesUnavailable(t *testing.T) {
+	requireIPv6(t)
 	rt.MustRun(t, "rm -rf "+fakeBin+"; mkdir -p "+fakeBin)
 	t.Cleanup(func() { rt.Run("rm -rf " + fakeBin) })
 
-	real := strings.TrimSpace(rt.MustRun(t, "which ip6tables-restore"))
+	real := strings.TrimSpace(rt.MustRun(t, "command -v ip6tables-restore"))
 	// Fail only when the nat table is touched, matching older kernels without ip6table_nat.
 	script := fmt.Sprintf("#!/bin/sh\ninput=$(cat)\nif printf '%%s' \"$input\" | grep -q '^\\*nat$'; then\n\techo \"ip6tables-restore: unable to initialize table 'nat'\" >&2\n\texit 2\nfi\nprintf '%%s\\n' \"$input\" | exec %s \"$@\"\n", real)
 	rt.MustPut(t, fakeBin+"/ip6tables-restore", []byte(script), 0o755)

@@ -27,9 +27,11 @@ func TestRoutingTableForTunnel(t *testing.T) {
 	if !strings.Contains(v4, "default dev nwg5") || !strings.Contains(v4, "metric 10") || !strings.Contains(v4, "blackhole default") || !strings.Contains(v4, "metric 20") {
 		t.Errorf("v4 table: %s", v4)
 	}
-	v6 := routeTable(t, true, firstTable)
-	if !strings.Contains(v6, "default dev nwg5") || !strings.Contains(v6, "blackhole default") {
-		t.Errorf("v6 table: %s", v6)
+	if ipv6Supported {
+		v6 := routeTable(t, true, firstTable)
+		if !strings.Contains(v6, "default dev nwg5") || !strings.Contains(v6, "blackhole default") {
+			t.Errorf("v6 table: %s", v6)
+		}
 	}
 }
 
@@ -173,6 +175,7 @@ const gwDev = "mtgw0"
 // newGatewayInterface creates an Ethernet-like interface whose gateway is known from a route in the main table.
 func newGatewayInterface(t *testing.T) (addGateway func()) {
 	t.Helper()
+	requireVeth(t)
 	settleAfter(t)
 	rt.MustRun(t, "ip link add "+gwDev+" type veth peer name mtgw1 && ip addr add 10.77.0.2/24 dev "+gwDev+
 		" && ip link set mtgw1 up && ip link set "+gwDev+" up")
@@ -239,9 +242,18 @@ func TestNetlinkOverflow(t *testing.T) {
 		}
 		return n
 	}
+	// The debounced retryLoop (2 s) may still run right after the route is
+	// repaired; a spinning subscription keeps burning CPU across windows.
 	before := ticks()
-	time.Sleep(5 * time.Second)
-	if used := ticks() - before; used > 150 {
-		t.Errorf("idle daemon used %d CPU ticks in 5 s", used)
+	var used int
+	for range 3 {
+		time.Sleep(5 * time.Second)
+		after := ticks()
+		used = after - before
+		if used <= 150 {
+			return
+		}
+		before = after
 	}
+	t.Errorf("idle daemon used %d CPU ticks in 5 s", used)
 }

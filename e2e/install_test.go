@@ -28,27 +28,20 @@ func TestPackageFiles(t *testing.T) {
 	} {
 		rt.MustRun(t, "test -f "+path)
 	}
-	if out := rt.MustRun(t, "opkg status magitrickle"); !strings.Contains(out, "installed") {
-		t.Errorf("opkg status: %s", out)
-	}
-	if out := rt.MustRun(t, "opkg files magitrickle"); !strings.Contains(out, initd) {
+	pkgCheckInstalled(t)
+	if out := pkgFiles(t); !strings.Contains(out, strings.TrimPrefix(initd, "/")) {
 		t.Errorf("init script is not listed in package: %s", out)
 	}
-	conf := rt.MustRun(t, "cat "+opkgInfo+"/magitrickle.conffiles")
-	for _, f := range []string{configPath, pkgConf} {
-		if !strings.Contains(conf, f) {
-			t.Errorf("%s is not a conffile: %s", f, conf)
-		}
-	}
-	if out := rt.MustRun(t, "head -c 4 "+daemonBin+" | hexdump -C | head -1"); !strings.Contains(out, "7f 45 4c 46") {
-		t.Errorf("daemon is not an ELF binary: %s", out)
+	checkConffiles(t)
+	if out := rt.MustRun(t, "head -c 4 "+daemonBin); out != "\x7fELF" {
+		t.Errorf("daemon is not an ELF binary: %x", out)
 	}
 }
 
 func TestDefaultConfigIsValid(t *testing.T) {
 	// The config shipped in the package must be accepted by the daemon as is.
 	StopAll(t)
-	pristine := rt.MustRun(t, "tar -xzOf "+ipkOnDisk+" ./data.tar.gz | tar -xzO ."+configPath)
+	pristine := pkgExtractConfig(t)
 	d := StartDaemonRaw(t, pristine)
 	d.WaitLog("Starting HTTP server", 10*time.Second)
 	groups := api.Groups(t, true)
@@ -85,7 +78,7 @@ func TestInitScript(t *testing.T) {
 	})
 
 	rt.MustRun(t, initd+" stop")
-	WaitFor(t, 15*time.Second, "daemon to stop", func() bool { return !running(t) })
+	WaitFor(t, 20*time.Second, "daemon to stop", func() bool { return !running(t) })
 	for _, path := range []string{pidFile, sockFile} {
 		if _, err := rt.Run("test -e " + path); err == nil {
 			t.Errorf("%s left after stop", path)

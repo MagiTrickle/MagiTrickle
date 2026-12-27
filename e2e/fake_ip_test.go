@@ -27,27 +27,36 @@ func isFake(addr string) bool {
 // only through a group) and behind the default path (mtdir, in the main routing table).
 func fakeIPNetwork(t *testing.T) {
 	t.Helper()
+	requireVeth(t)
 	settleAfter(t)
 	t.Cleanup(func() {
-		rt.Run("iptables -D FORWARD -i mtlan0 -o mtdir0 -j ACCEPT; ip6tables -D FORWARD -i mtlan0 -o mtdir0 -j ACCEPT")
+		rt.Run("iptables -D FORWARD -i mtlan0 -o mtdir0 -j ACCEPT; ip6tables -D FORWARD -i mtlan0 -o mtdir0 -j ACCEPT 2>/dev/null")
 		for _, dev := range []string{"mtlan0", "mtvpn0", "mtdir0"} {
 			rt.Run("ip link del " + dev)
 		}
 	})
 	for i, name := range []string{"mtlan", "mtvpn", "mtdir"} {
 		net4, net6 := "198.18."+string(rune('1'+i)), "2001:db8:"+string(rune('1'+i))+":"
-		rt.MustRun(t, strings.NewReplacer("DEV", name, "NET4", net4, "NET6", net6).Replace(
-			"ip link add DEV0 type veth peer name DEV1"+
-				// The far end is a host, not the router.
-				" && echo 0 > /proc/sys/net/ipv4/conf/DEV1/forwarding && echo 1 > /proc/sys/net/ipv6/conf/DEV1/disable_ipv6"+
-				" && echo 0 > /proc/sys/net/ipv6/conf/DEV0/accept_dad; echo 0 > /proc/sys/net/ipv6/conf/DEV0/disable_ipv6"+
-				" ; ip addr add NET4.1/24 dev DEV0 && ip link set DEV1 up && ip link set DEV0 up && ip -6 addr add NET6:1/64 dev DEV0"+
-				" && M=$(cat /sys/class/net/DEV1/address)"+
-				" && for a in NET4.2 NET6:2 "+cdnAddr4+" "+cdnAddr6+"; do ip neigh replace $a lladdr $M dev DEV0 nud permanent; done"))
+		cmd := "ip link add DEV0 type veth peer name DEV1" +
+			// The far end is a host, not the router.
+			" && echo 0 > /proc/sys/net/ipv4/conf/DEV1/forwarding" +
+			" && ip addr add NET4.1/24 dev DEV0 && ip link set DEV1 up && ip link set DEV0 up" +
+			" && M=$(cat /sys/class/net/DEV1/address)" +
+			" && for a in NET4.2 " + cdnAddr4 + "; do ip neigh replace $a lladdr $M dev DEV0 nud permanent; done"
+		if ipv6Supported {
+			cmd += " && echo 1 > /proc/sys/net/ipv6/conf/DEV1/disable_ipv6" +
+				" && echo 0 > /proc/sys/net/ipv6/conf/DEV0/accept_dad; echo 0 > /proc/sys/net/ipv6/conf/DEV0/disable_ipv6" +
+				" ; ip -6 addr add NET6:1/64 dev DEV0" +
+				" && for a in NET6:2 " + cdnAddr6 + "; do ip neigh replace $a lladdr $M dev DEV0 nud permanent; done"
+		}
+		rt.MustRun(t, strings.NewReplacer("DEV", name, "NET4", net4, "NET6", net6).Replace(cmd))
 	}
-	rt.MustRun(t, "ip route add "+cdnAddr4+"/32 dev mtdir0 && ip -6 route add "+cdnAddr6+"/128 dev mtdir0")
+	rt.MustRun(t, "ip route add "+cdnAddr4+"/32 dev mtdir0")
 	// The VPN gets no such rule: letting it through is MagiTrickle's job.
-	rt.MustRun(t, "iptables -I FORWARD -i mtlan0 -o mtdir0 -j ACCEPT && ip6tables -I FORWARD -i mtlan0 -o mtdir0 -j ACCEPT")
+	rt.MustRun(t, "iptables -I FORWARD -i mtlan0 -o mtdir0 -j ACCEPT")
+	if ipv6Supported {
+		rt.MustRun(t, "ip -6 route add "+cdnAddr6+"/128 dev mtdir0 && ip6tables -I FORWARD -i mtlan0 -o mtdir0 -j ACCEPT")
+	}
 	for _, dev := range []string{"mtvpn1", "mtdir1"} {
 		p, err := rt.Spawn("helper-echo-"+dev, "/opt/tmp/helper echo "+dev)
 		if err != nil {
@@ -56,7 +65,9 @@ func fakeIPNetwork(t *testing.T) {
 		t.Cleanup(func() { p.Stop(5 * time.Second) })
 	}
 	WaitFor(t, 10*time.Second, "direct path", func() bool { return askCDN(cdnAddr4) == answerOf("mtdir1", cdnAddr4) })
-	WaitFor(t, 10*time.Second, "direct IPv6 path", func() bool { return askCDN(cdnAddr6) == answerOf("mtdir1", cdnAddr6) })
+	if ipv6Supported {
+		WaitFor(t, 10*time.Second, "direct IPv6 path", func() bool { return askCDN(cdnAddr6) == answerOf("mtdir1", cdnAddr6) })
+	}
 }
 
 // answerOf is what askCDN returns when server answered from addr. The VPN side must see the router's address
@@ -126,8 +137,12 @@ func TestFakeIPSeparatesDomainsOnOneAddress(t *testing.T) {
 		ZoneRecord{Name: "cdn.test", Type: "A", Value: cdnAddr4},
 		ZoneRecord{Name: "cdn.test", Type: "AAAA", Value: cdnAddr6})
 
+	qtypes := []string{"A"}
+	if ipv6Supported {
+		qtypes = append(qtypes, "AAAA")
+	}
 	for _, mode := range []string{"all", "routed"} {
-		for _, qtype := range []string{"A", "AAAA"} {
+		for _, qtype := range qtypes {
 			t.Run(mode+"/"+qtype, func(t *testing.T) {
 				StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true, FakeIP: "{enabled: true, mode: " + mode + "}"})
 				vpnGroup(t, "vpn", "domain", "vpn.test")
@@ -201,7 +216,7 @@ func TestFakeIPCleanup(t *testing.T) {
 	if n := fakeJumps(t); n != 2 {
 		t.Fatalf("%d jumps to MT_FAKEIP, want PREROUTING and OUTPUT", n)
 	}
-	if s := snapshot(t); !strings.Contains(s.rules4, "iif mtvpn0") || !strings.Contains(s.rules6, "iif mtvpn0") {
+	if s := snapshot(t); !strings.Contains(s.rules4, "iif mtvpn0") || (ipv6Supported && !strings.Contains(s.rules6, "iif mtvpn0")) {
 		t.Errorf("no rules for replies:\n%s", s)
 	}
 	if err := d.Stop(15 * time.Second); err != nil {

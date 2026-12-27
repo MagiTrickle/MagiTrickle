@@ -53,7 +53,11 @@ func TestDNSModeNFQueue(t *testing.T) {
 	if out := stripANSI(p.Log.String()); !strings.Contains(out, "failed to start NFQUEUE DNS interception") {
 		t.Errorf("unexpected output:\n%s", out)
 	}
-	for _, tool := range []string{"iptables", "ip6tables"} {
+	tools := []string{"iptables"}
+	if ipv6Supported {
+		tools = append(tools, "ip6tables")
+	}
+	for _, tool := range tools {
 		if out := rt.MustRun(t, tool+"-save"); strings.Contains(out, "MT_") {
 			t.Errorf("%s rules left after the failed start:\n%s", tool, out)
 		}

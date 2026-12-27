@@ -6,6 +6,7 @@ on:
       - '**.md'
       - '.github/**'
       - '!.github/workflows/check.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -95,3 +96,278 @@ jobs:
           cd src/frontend
           PW_PREVIEW_DIR="$ROOT/.build/frontend-magitrickle" bun run test:e2e:mt --workers=2
           PW_PREVIEW_DIR="$ROOT/.build/frontend-magitrickle-keenetic" bun run test:e2e:mt:kn --workers=2
+
+  e2e_openwrt:
+    name: OpenWrt E2E (${{ matrix.openwrt }} / ${{ matrix.arch }} / ${{ matrix.pkg_type }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - openwrt: '24.10.5'
+            preset: xiaomi-redmi-ax6000
+            arch: aarch64
+            config: config/openwrt/aarch64_cortex-a53.config
+            pkg_type: ipk
+            make_target: package_ipk
+          - openwrt: '25.12.5'
+            preset: cudy-wr3000p-v1
+            arch: aarch64
+            config: config/openwrt/aarch64_cortex-a53.config
+            pkg_type: apk
+            make_target: package_apk
+          - openwrt: '24.10.5'
+            preset: zbtlink-zbt-wg3526-16m
+            arch: mipsel
+            config: config/openwrt/mipsel_24kc.config
+            pkg_type: ipk
+            make_target: package_ipk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: true
+
+      - uses: ./src/frontend
+        with:
+          target: magitrickle
+          reuse: true
+
+      - uses: ./src/frontend
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: |
+            src/backend/go.sum
+            e2e/go.sum
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot upx
+
+      - name: Build apk-tools
+        if: ${{ matrix.pkg_type == 'apk' }}
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config libssl-dev zlib1g-dev libzstd-dev
+          git clone --depth 1 --branch v3.0.7 https://github.com/alpinelinux/apk-tools.git /tmp/apk-tools
+          cd /tmp/apk-tools
+          meson setup build -Dpython=disabled -Dtests=disabled -Ddocs=disabled
+          ninja -C build
+          sudo ninja -C build install
+          sudo ldconfig
+
+      - name: Build OpenWrt package
+        id: build_pkg
+        run: |
+          mkdir -p .build
+          make --no-print-directory _return_export_dynamic_env > .build/package.env
+          set -a
+          . .build/package.env
+          set +a
+          mv src/frontend/dist/magitrickle .build/frontend-magitrickle
+          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle
+          cp "${{ matrix.config }}" .config
+          export PREBUILT_WEBUI=.build/frontend-magitrickle
+          make build ${{ matrix.make_target }}
+          pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.${{ matrix.pkg_type }}" | head -n1)
+          test -n "$pkg"
+          echo "path=$(realpath "$pkg")" >> "$GITHUB_OUTPUT"
+          make build ${{ matrix.make_target }} PKG_REVISION=2
+          upgrade_pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.${{ matrix.pkg_type }}" ! -samefile "$pkg" | head -n1)
+          test -n "$upgrade_pkg"
+          echo "upgrade_path=$(realpath "$upgrade_pkg")" >> "$GITHUB_OUTPUT"
+
+      - name: Start OpenWrt ${{ matrix.openwrt }} (${{ matrix.preset }})
+        id: router
+        uses: spatiumstas/action-router-emulator@v1
+        with:
+          preset: ${{ matrix.preset }}
+          openwrt-version: ${{ matrix.openwrt }}
+          wan-mode: user
+          lan-mode: user
+          lan-forwards: '8022:22,8081:8080,8053:53,8053:53/udp'
+
+      - name: Prepare OpenWrt environment
+        run: |
+          ssh -i "${{ steps.router.outputs.ssh-key }}" \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o BatchMode=yes \
+            -p "${{ steps.router.outputs.ssh-port }}" \
+            root@127.0.0.1 "sh -s '$(date -u '+%Y-%m-%d %H:%M:%S')'" <<'EOF'
+          set -eu
+          date -u -s "$1" >/dev/null
+          printf 'openwrt\nopenwrt\n' | passwd root
+          mkdir -p /opt /tmp/e2e
+          ln -sfn /tmp/e2e /opt/tmp
+          if [ "$(df -k / | awk 'NR==2{print $4}')" -lt 20480 ]; then
+            cp -a /usr /tmp/e2e-usr
+            mount -o bind /tmp/e2e-usr /usr
+          fi
+          PKGS="ip-full ipset iptables-nft ip6tables-nft iptables-mod-conntrack-extra iptables-mod-nfqueue kmod-ipt-nat kmod-ipt-ipset kmod-nft-queue kmod-veth kmod-dummy curl ca-bundle bind-dig socat"
+          retry() {
+            n=$1; shift
+            for i in $(seq "$n"); do "$@" && return 0; sleep 3; done
+            return 1
+          }
+          if command -v apk >/dev/null 2>&1; then
+            retry 20 apk update
+            retry 3 apk add $PKGS
+          else
+            retry 20 opkg update
+            retry 3 opkg install $PKGS
+          fi
+          uci set network.wan.defaultroute='0'
+          uci commit network
+          ip route del default 2>/dev/null || true
+          EOF
+
+      - name: Run OpenWrt E2E tests
+        working-directory: e2e
+        env:
+          E2E_REUSE: '1'
+          E2E_SSH_KEY: ${{ steps.router.outputs.ssh-key }}
+          E2E_PKG: ${{ steps.build_pkg.outputs.path }}
+          E2E_UPGRADE_PKG: ${{ steps.build_pkg.outputs.upgrade_path }}
+          E2E_WEBUI_SMOKE: '1'
+        run: |
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
+          test -n "$CHROME_PATH"
+          go test -count=1 -timeout 50m -v .
+
+  e2e_keenetic:
+    name: Keenetic E2E (${{ matrix.preset }} / ${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: keenetic-kn-1910
+            arch: mipsel
+            config: config/entware/mipsel-3.4_kn.config
+            boot_url: https://raw.githubusercontent.com/keenetic/keenetic-sdk/5.01/target/linux/mt7621/KN-1910/boot.bin
+            fip_url: ''
+            firmware_url: https://osvault.keenetic.net/KN-1910/5.02/KN-1910_stable_5.2.2_5.02.C.2.0-1.bin
+            entware: https://bin.entware.net/mipselsf-k3.4/installer/mipsel-installer.tar.gz
+          - preset: keenetic-kn-3812
+            arch: aarch64
+            config: config/entware/aarch64-3.10_kn.config
+            boot_url: https://downloads.openwrt.org/releases/25.12.5/targets/mediatek/filogic/openwrt-25.12.5-mediatek-filogic-cudy_wr3000p-v1-ubootmod-preloader.bin
+            fip_url: https://downloads.openwrt.org/releases/25.12.5/targets/mediatek/filogic/openwrt-25.12.5-mediatek-filogic-mediatek_mt7981-rfb-spim-nand-bl31-uboot.fip
+            firmware_url: https://osvault.keenetic.net/KN-3812/5.02/KN-3812_stable_5.2.2_5.02.C.2.0-1.bin
+            entware: https://bin.entware.net/aarch64-k3.10/installer/aarch64-installer.tar.gz
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: true
+
+      - uses: ./src/frontend
+        with:
+          target: magitrickle-keenetic
+          reuse: true
+
+      - uses: ./src/frontend
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: |
+            src/backend/go.sum
+            e2e/go.sum
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot upx
+
+      - name: Build Keenetic package
+        id: build_pkg
+        run: |
+          mkdir -p .build
+          make --no-print-directory _return_export_dynamic_env > .build/package.env
+          set -a
+          . .build/package.env
+          set +a
+          mv src/frontend/dist/magitrickle-keenetic .build/frontend-magitrickle-keenetic
+          sh src/frontend/tools/set-version.sh .build/frontend-magitrickle-keenetic
+          cp "${{ matrix.config }}" .config
+          export PREBUILT_WEBUI=.build/frontend-magitrickle-keenetic
+          make build package_ipk
+          pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.ipk" | head -n1)
+          test -n "$pkg"
+          echo "path=$(realpath "$pkg")" >> "$GITHUB_OUTPUT"
+          make build package_ipk PKG_REVISION=2
+          upgrade_pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.ipk" ! -samefile "$pkg" | head -n1)
+          test -n "$upgrade_pkg"
+          echo "upgrade_path=$(realpath "$upgrade_pkg")" >> "$GITHUB_OUTPUT"
+
+      - name: Start KeeneticOS (${{ matrix.preset }})
+        id: router
+        uses: spatiumstas/action-router-emulator@v1
+        with:
+          preset: ${{ matrix.preset }}
+          boot-url: ${{ matrix.boot_url }}
+          fip-url: ${{ matrix.fip_url }}
+          firmware-url: ${{ matrix.firmware_url }}
+          entware: ${{ matrix.entware }}
+          wan-mode: user
+          lan-mode: user
+          lan-forwards: '8080:80,8022:222,8081:8080,8053:53,8053:53/udp'
+
+      - name: Prepare Keenetic environment
+        run: |
+          ssh -i "${{ steps.router.outputs.ssh-key }}" \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o BatchMode=yes \
+            -p "${{ steps.router.outputs.ssh-port }}" \
+            root@127.0.0.1 "sh -s '$(date -u '+%Y-%m-%d %H:%M:%S')'" <<'EOF'
+          set -eu
+          export PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          date -u -s "$1" >/dev/null 2>&1 || true
+          mkdir -p /opt/tmp
+          PKGS="ip-full ipset iptables curl ca-bundle bind-dig socat tar"
+          retry() {
+            n=$1; shift
+            i=1
+            while [ "$i" -le "$n" ]; do
+              "$@" && return 0
+              sleep 3
+              i=$((i + 1))
+            done
+            return 1
+          }
+          retry 20 opkg update
+          retry 3 opkg install $PKGS
+          EOF
+
+      - name: Run Keenetic E2E tests
+        working-directory: e2e
+        env:
+          E2E_REUSE: '1'
+          E2E_PLATFORM: keenetic
+          E2E_SSH_KEY: ${{ steps.router.outputs.ssh-key }}
+          E2E_PKG: ${{ steps.build_pkg.outputs.path }}
+          E2E_UPGRADE_PKG: ${{ steps.build_pkg.outputs.upgrade_path }}
+          E2E_WEBUI_SMOKE: '1'
+        run: |
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
+          test -n "$CHROME_PATH"
+          go test -count=1 -timeout 50m -v .

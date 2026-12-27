@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,60 @@ const (
 	firstMark  = 0x4d616769 // startMarkTableIndex 1298229097
 	firstTable = 1298229097
 )
+
+var (
+	baseRules4       map[string]bool
+	baseRules6       map[string]bool
+	maskedFwmarkLine = regexp.MustCompile(`fwmark\s+0x[0-9a-fA-F]+/`)
+)
+
+func captureBaseIPRules() {
+	baseRules4 = parseRuleLines(rawIPRules(false))
+	if ipv6Supported {
+		baseRules6 = parseRuleLines(rawIPRules(true))
+	}
+}
+
+func rawIPRules(v6 bool) string {
+	cmd := "ip rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"
+	if v6 {
+		cmd = "ip -6 rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"
+	}
+	out, _ := rt.Run(cmd)
+	return out
+}
+
+func parseRuleLines(out string) map[string]bool {
+	set := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			set[line] = true
+		}
+	}
+	return set
+}
+
+// mtIPRules returns fwmark ip-rule lines added on top of the firmware's own rules (skipping baseline and
+// masked Keenetic policy rules like "fwmark 0xffffd00/0xfffff00 lookup ...").
+func mtIPRules(t testing.TB, v6 bool) string {
+	t.Helper()
+	if v6 && !ipv6Supported {
+		return ""
+	}
+	base := baseRules4
+	if v6 {
+		base = baseRules6
+	}
+	var kept []string
+	for _, line := range strings.Split(rawIPRules(v6), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || base[line] || maskedFwmarkLine.MatchString(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
 
 // mtState snapshots everything MagiTrickle leaves in the kernel.
 type mtState struct {
@@ -23,19 +78,20 @@ type mtState struct {
 func snapshot(t testing.TB) mtState {
 	t.Helper()
 	sets := rt.MustRun(t, "ipset list -n | grep '^mt_' || true")
-	return mtState{
+	s := mtState{
 		filter4: mtRules(iptSave(t, "filter", false)),
 		mangle4: mtRules(iptSave(t, "mangle", false)),
 		nat4:    mtRules(iptSave(t, "nat", false)),
-		filter6: mtRules(iptSave(t, "filter", true)),
-		mangle6: mtRules(iptSave(t, "mangle", true)),
-		nat6:    mtRules(iptSave(t, "nat", true)),
 		sets:    strings.Fields(sets),
-		// Only rules into numbered tables and those for replies (iif, with fake IP): the firmware's own (e.g. "fwmark
-		// 0xffffa00 lookup main") are not ours.
-		rules4: rt.MustRun(t, "ip rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"),
-		rules6: rt.MustRun(t, "ip -6 rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"),
+		rules4:  mtIPRules(t, false),
 	}
+	if ipv6Supported {
+		s.filter6 = mtRules(iptSave(t, "filter", true))
+		s.mangle6 = mtRules(iptSave(t, "mangle", true))
+		s.nat6 = mtRules(iptSave(t, "nat", true))
+		s.rules6 = mtIPRules(t, true)
+	}
+	return s
 }
 
 func (s mtState) empty() bool {
@@ -81,7 +137,7 @@ func TestNetfilterLayout(t *testing.T) {
 	chain := routeChain(g.ID)
 	set4, set6 := ipsetName(g.ID, false), ipsetName(g.ID, true)
 
-	for _, tc := range []struct {
+	checks := []struct {
 		name  string
 		lines []string
 		want  []string
@@ -100,34 +156,69 @@ func TestNetfilterLayout(t *testing.T) {
 			"-A POSTROUTING -j MT_ROUTING",
 			"-A MT_ROUTING -j " + chain,
 			fmt.Sprintf("-A %s -m set --match-set %s dst -j MASQUERADE", chain, set4)}},
-		{"filter6", s.filter6, []string{
-			fmt.Sprintf("-A %s -o nwg5 -m set --match-set %s dst -j ACCEPT", chain, set6)}},
-		{"mangle6", s.mangle6, []string{
-			fmt.Sprintf("-A %s -m set --match-set %s dst -j MARK --set-xmark 0x%x/0xffffffff", chain, set6, firstMark)}},
-		{"nat6", s.nat6, []string{
-			fmt.Sprintf("-A %s -m set --match-set %s dst -j MASQUERADE", chain, set6)}},
-	} {
+	}
+	if ipv6Supported {
+		checks = append(checks,
+			struct {
+				name  string
+				lines []string
+				want  []string
+			}{"filter6", s.filter6, []string{
+				fmt.Sprintf("-A %s -o nwg5 -m set --match-set %s dst -j ACCEPT", chain, set6)}},
+			struct {
+				name  string
+				lines []string
+				want  []string
+			}{"mangle6", s.mangle6, []string{
+				fmt.Sprintf("-A %s -m set --match-set %s dst -j MARK --set-xmark 0x%x/0xffffffff", chain, set6, firstMark)}},
+			struct {
+				name  string
+				lines []string
+				want  []string
+			}{"nat6", s.nat6, []string{
+				fmt.Sprintf("-A %s -m set --match-set %s dst -j MASQUERADE", chain, set6)}},
+		)
+	}
+	for _, tc := range checks {
 		for _, w := range tc.want {
 			if !containsLine(tc.lines, w) {
 				t.Errorf("%s: missing %q in\n%s", tc.name, w, strings.Join(tc.lines, "\n"))
 			}
 		}
 	}
-	if len(s.sets) != 2 {
-		t.Errorf("ipsets = %v, want the _4 and _6 set", s.sets)
+	wantSets := 1
+	if ipv6Supported {
+		wantSets = 2
+	}
+	if len(s.sets) != wantSets {
+		t.Errorf("ipsets = %v, want %d sets", s.sets, wantSets)
 	}
 	if !strings.Contains(s.rules4, fmt.Sprintf("fwmark 0x%x lookup %d", firstMark, firstTable)) {
 		t.Errorf("ip rule: %q", s.rules4)
 	}
-	if !strings.Contains(s.rules6, fmt.Sprintf("fwmark 0x%x lookup %d", firstMark, firstTable)) {
+	if ipv6Supported && !strings.Contains(s.rules6, fmt.Sprintf("fwmark 0x%x lookup %d", firstMark, firstTable)) {
 		t.Errorf("ip -6 rule: %q", s.rules6)
 	}
 	// Every jump is installed exactly once.
-	for name, j := range map[string]struct {
+	jumpChecks := map[string]struct {
 		lines  []string
 		parent string
-	}{"filter4": {s.filter4, "FORWARD"}, "mangle4": {s.mangle4, "PREROUTING"}, "nat4": {s.nat4, "POSTROUTING"},
-		"filter6": {s.filter6, "FORWARD"}, "mangle6": {s.mangle6, "PREROUTING"}, "nat6": {s.nat6, "POSTROUTING"}} {
+	}{"filter4": {s.filter4, "FORWARD"}, "mangle4": {s.mangle4, "PREROUTING"}, "nat4": {s.nat4, "POSTROUTING"}}
+	if ipv6Supported {
+		jumpChecks["filter6"] = struct {
+			lines  []string
+			parent string
+		}{s.filter6, "FORWARD"}
+		jumpChecks["mangle6"] = struct {
+			lines  []string
+			parent string
+		}{s.mangle6, "PREROUTING"}
+		jumpChecks["nat6"] = struct {
+			lines  []string
+			parent string
+		}{s.nat6, "POSTROUTING"}
+	}
+	for name, j := range jumpChecks {
 		if n := jumps(j.lines, j.parent, "MT_ROUTING"); n != 1 {
 			t.Errorf("%s: %d jumps to MT_ROUTING, want 1", name, n)
 		}
@@ -153,8 +244,15 @@ func TestDNSRemapRules(t *testing.T) {
 	if strings.TrimSpace(first) != "-A PREROUTING -j MT_DNSOR" {
 		t.Errorf("first PREROUTING rule: %q", first)
 	}
-	if !containsLine(s.nat6, "-A PREROUTING -j MT_DNSOR") || !containsLine(s.nat6, "--dport 53 -j DNAT --to-destination :3553") {
-		t.Errorf("IPv6 remap missing:\n%s", strings.Join(s.nat6, "\n"))
+	if ipv6Supported {
+		if !containsLine(s.nat6, "-A PREROUTING -j MT_DNSOR") {
+			t.Errorf("IPv6 remap jump missing:\n%s", strings.Join(s.nat6, "\n"))
+		}
+		if out, err := rt.Run("ip -6 addr show dev " + lanIface); err == nil && strings.Contains(out, "inet6 ") {
+			if !containsLine(s.nat6, "--dport 53 -j DNAT --to-destination :3553") {
+				t.Errorf("IPv6 remap missing:\n%s", strings.Join(s.nat6, "\n"))
+			}
+		}
 	}
 	// Only the LAN-facing address of the router is redirected, not arbitrary DNS traffic.
 	if containsLine(s.nat4, "-d 0.0.0.0/0") {
@@ -191,6 +289,7 @@ func TestDisableIPv6(t *testing.T) {
 }
 
 func TestDisableIPv4(t *testing.T) {
+	requireIPv6(t)
 	StartDaemon(t, DaemonConfig{DisableIPv4: true})
 	g := api.CreateGroup(t, Group{Name: "g", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "v6 chains", func() bool { return count(snapshot(t).mangle6, g.ID) > 0 })
@@ -219,7 +318,10 @@ func TestGroupDisableEnableDelete(t *testing.T) {
 	}
 	present := func() bool {
 		s := snapshot(t)
-		return count(s.mangle4, g.ID) > 0 && count(s.nat6, g.ID) > 0 && len(s.sets) == 2
+		if ipv6Supported {
+			return count(s.mangle4, g.ID) > 0 && count(s.nat6, g.ID) > 0 && len(s.sets) == 2
+		}
+		return count(s.mangle4, g.ID) > 0 && len(s.sets) == 1
 	}
 
 	// Disable through PUT.
@@ -322,7 +424,11 @@ func TestStartupCleansStaleState(t *testing.T) {
 			t.Errorf("%s: %d jumps to the route of %s after restart:\n%s", name, n, g.ID, strings.Join(j.lines, "\n"))
 		}
 	}
-	if len(s.sets) != 2 {
+	wantSets := 1
+	if ipv6Supported {
+		wantSets = 2
+	}
+	if len(s.sets) != wantSets {
 		t.Errorf("ipsets after restart: %v", s.sets)
 	}
 	if n := strings.Count(s.rules4, "fwmark"); n != 1 || !strings.Contains(s.rules4, fmt.Sprintf("0x%x", firstMark)) {
@@ -362,7 +468,7 @@ func TestStartupLeavesForeignIPRulesAlone(t *testing.T) {
 	WaitFor(t, 5*time.Second, "ours removed", func() bool {
 		return routeTable(t, false, firstTable) == "" && routeTable(t, false, firstTable+2) == ""
 	})
-	rules := rt.MustRun(t, "ip rule | grep -E 'fwmark .* lookup [0-9]+' || true") // not the firmware's "lookup main"
+	rules := mtIPRules(t, false)
 	if n := strings.Count(rules, "fwmark"); n != 1 || !strings.Contains(rules, fmt.Sprintf("lookup %d", foreign)) {
 		t.Errorf("ip rules after restart: %q, want only the foreign one", rules)
 	}
@@ -394,19 +500,27 @@ func TestRestartRemovesStaleIPTablesEntries(t *testing.T) {
 	WaitFor(t, 5*time.Second, "daemon killed", d.Exited)
 	rt.MustRun(t, "rm -f "+pidFile+" "+sockFile)
 
-	// Plus a foreign leftover under the prefix, in every table of both families.
-	for _, tool := range []string{"iptables", "ip6tables"} {
+	// Plus a foreign leftover under the prefix, in every table of supported families.
+	tools := []string{"iptables"}
+	if ipv6Supported {
+		tools = append(tools, "ip6tables")
+	}
+	for _, tool := range tools {
 		for _, table := range []string{"filter", "mangle", "nat"} {
 			parent := map[string]string{"filter": "FORWARD", "mangle": "PREROUTING", "nat": "POSTROUTING"}[table]
 			rt.MustRun(t, fmt.Sprintf("%[1]s -t %[2]s -N MT_deadbeef && %[1]s -t %[2]s -A MT_deadbeef -j RETURN && %[1]s -t %[2]s -A %[3]s -j MT_deadbeef", tool, table, parent))
 		}
 	}
 	// ...and an orphaned set from a group that no longer exists.
-	rt.MustRun(t, "ipset create mt_deadbeef_4 hash:net && ipset create mt_deadbeef_6 hash:net family inet6 && ipset create other_keep hash:ip")
+	setSetup := "ipset create mt_deadbeef_4 hash:net && ipset create other_keep hash:ip"
+	if ipv6Supported {
+		setSetup = "ipset create mt_deadbeef_4 hash:net && ipset create mt_deadbeef_6 hash:net family inet6 && ipset create other_keep hash:ip"
+	}
+	rt.MustRun(t, setSetup)
 	t.Cleanup(func() { rt.Run("ipset destroy other_keep") })
 	before := snapshot(t)
 	for _, c := range []string{chain, "MT_deadbeef"} {
-		if count(before.mangle4, c) == 0 || count(before.nat6, c) == 0 {
+		if count(before.mangle4, c) == 0 || (ipv6Supported && count(before.nat6, c) == 0) {
 			t.Fatalf("setup failed, %s not present:\n%s", c, before)
 		}
 	}
