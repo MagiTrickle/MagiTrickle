@@ -197,3 +197,57 @@ func TestKeeneticRCIAuthToken(t *testing.T) {
 		t.Errorf("token file still exists after DELETE")
 	}
 }
+
+func TestKeeneticRawOutGuard(t *testing.T) {
+	requireKeenetic(t)
+
+	d := StartDaemon(t, DaemonConfig{ShowAll: true})
+	if _, err := rt.Run("iptables-save -t raw_out >/dev/null 2>&1"); err != nil {
+		t.Skip("raw_out table not available on this Keenetic kernel")
+	}
+
+	lowPrio := 100
+	highPrio := 200
+	low := api.CreateGroup(t, Group{Name: "rawout-low", Interface: wan, Enable: ptr(true), Priority: &lowPrio})
+	high := api.CreateGroup(t, Group{Name: "rawout-high", Interface: "blackhole", Enable: ptr(true), Priority: &highPrio})
+
+	lowSet := ipsetName(low.ID, false)
+	highSet := ipsetName(high.ID, false)
+	WaitFor(t, 5*time.Second, "raw_out MT_ROUTING rules", func() bool {
+		lines := mtRules(t, "raw_out", false)
+		return containsLine(lines, lowSet) && containsLine(lines, highSet)
+	})
+
+	lines := mtRules(t, "raw_out", false)
+	if !containsLine(lines, "-A POSTROUTING ! -o lo -j MT_ROUTING") {
+		t.Errorf("raw_out POSTROUTING hook missing:\n%s", strings.Join(lines, "\n"))
+	}
+	if !containsLine(lines, "-A MT_ROUTING -m conntrack --ctdir REPLY -j RETURN") {
+		t.Errorf("raw_out REPLY guard missing:\n%s", strings.Join(lines, "\n"))
+	}
+	if !containsLine(lines, "--ctorigsrc 192.168.1.1") {
+		t.Errorf("raw_out local router ctorigsrc guard missing:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Higher-priority group (blackhole) must be checked before lower-priority group (wan).
+	highIdx, lowIdx := -1, -1
+	for i, l := range lines {
+		if highIdx == -1 && strings.Contains(l, highSet) {
+			highIdx = i
+		}
+		if lowIdx == -1 && strings.Contains(l, lowSet) {
+			lowIdx = i
+		}
+	}
+	if highIdx < 0 || lowIdx < 0 || highIdx >= lowIdx {
+		t.Errorf("raw_out priority order wrong (high=%d, low=%d):\n%s", highIdx, lowIdx, strings.Join(lines, "\n"))
+	}
+
+	// Graceful shutdown must completely clean up raw_out.
+	if err := d.Stop(15 * time.Second); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if left := mtRules(t, "raw_out", false); len(left) != 0 {
+		t.Errorf("raw_out leftovers after SIGTERM:\n%s", strings.Join(left, "\n"))
+	}
+}

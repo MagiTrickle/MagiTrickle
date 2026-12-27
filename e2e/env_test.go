@@ -502,6 +502,8 @@ func StartDaemon(t testing.TB, cfg DaemonConfig) *Daemon {
 func StartDaemonRaw(t testing.TB, yaml string) *Daemon {
 	t.Helper()
 	StopAll(t)
+	// Clear persisted tmpfs DNS cache so independent tests start with an empty recordsCache.
+	rt.Run("rm -f /tmp/magitrickle-dns-cache.gob")
 	rt.MustPut(t, configPath, []byte(yaml), 0o644)
 	return spawnDaemon(t)
 }

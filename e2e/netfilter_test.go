@@ -555,3 +555,31 @@ func jumpPresent(t testing.TB, tool, table, parent, chain string) bool {
 	_, err := rt.Run(fmt.Sprintf("%s -t %s -C %s -j %s", tool, table, parent, chain))
 	return err == nil
 }
+
+func TestIPSetMaxElem(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		StartDaemon(t, DaemonConfig{ShowAll: true})
+		g := api.CreateGroup(t, Group{Name: "maxelem-def", Interface: wan, Enable: ptr(true)})
+		WaitFor(t, 5*time.Second, "ipset", func() bool { return ipsetExists(t, ipsetName(g.ID, false)) })
+		hdr := rt.MustRun(t, "ipset list -t "+shq(ipsetName(g.ID, false)))
+		if !strings.Contains(hdr, "maxelem 131072") {
+			t.Errorf("default ipset header = %q, want maxelem 131072", hdr)
+		}
+	})
+
+	t.Run("configured", func(t *testing.T) {
+		cfg := strings.Replace(
+			DaemonConfig{ShowAll: true}.YAML(),
+			"      tablePrefix: mt_\n",
+			"      tablePrefix: mt_\n      maxElem: 2048\n",
+			1,
+		)
+		StartDaemonRaw(t, cfg)
+		g := api.CreateGroup(t, Group{Name: "maxelem-cfg", Interface: wan, Enable: ptr(true)})
+		WaitFor(t, 5*time.Second, "ipset", func() bool { return ipsetExists(t, ipsetName(g.ID, false)) })
+		hdr := rt.MustRun(t, "ipset list -t "+shq(ipsetName(g.ID, false)))
+		if !strings.Contains(hdr, "maxelem 2048") {
+			t.Errorf("configured ipset header = %q, want maxelem 2048", hdr)
+		}
+	})
+}

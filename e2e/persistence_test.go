@@ -126,6 +126,22 @@ func TestMissingConfigStartsWithDefaults(t *testing.T) {
 	rt.MustRun(t, "test -s "+configPath)
 }
 
+// A graceful restart preserves non-expired DNS records in /tmp so ipsets are repopulated immediately.
+func TestDNSCacheSurvivesRestart(t *testing.T) {
+	StartDaemon(t, DaemonConfig{ShowAll: true})
+	g := api.CreateGroup(t, Group{Name: "dnscache", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Type: "domain", Rule: "cached.persist.test", Enable: true}}})
+	api.Save(t)
+
+	SetZone(t, ZoneRecord{Name: "cached.persist.test", Type: "A", Value: "203.0.113.88", TTL: 120})
+	query(t, "cached.persist.test", "A")
+	waitMembers(t, ipsetName(g.ID, false), "203.0.113.88")
+
+	d := Restart(t)
+	d.WaitLog(`restored cached DNS records`, 10*time.Second)
+	waitMembers(t, ipsetName(g.ID, false), "203.0.113.88")
+}
+
 // A config that cannot be used makes the daemon exit with an error and leave the file alone: starting on defaults
 // would let the next save overwrite the user's groups.
 func TestUnusableConfigStopsTheDaemon(t *testing.T) {

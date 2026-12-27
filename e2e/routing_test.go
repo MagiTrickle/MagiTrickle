@@ -276,3 +276,33 @@ done`)
 	}
 	t.Errorf("idle daemon used %d CPU ticks in 5 s", used)
 }
+
+// If firmware or an external tool deletes a group's ip rule, a netfilter.d refresh restores it without duplicates.
+func TestMissingIPRuleRestored(t *testing.T) {
+	StartDaemon(t, DaemonConfig{ShowAll: true})
+	api.CreateGroup(t, Group{Name: "rule-heal", Interface: wan, Enable: ptr(true)})
+	WaitFor(t, 5*time.Second, "fwmark ip rule", func() bool {
+		return strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark))
+	})
+
+	rt.MustRun(t, fmt.Sprintf(`prio=$(ip rule | awk '/0x%x/ {gsub(":", "", $1); print $1; exit}'); ip rule del pref "$prio" 2>/dev/null || ip rule del priority "$prio"`, firstMark))
+	if strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark)) {
+		t.Fatal("failed to delete ip rule for test")
+	}
+
+	if code := api.Status(t, "POST", "/system/hooks/netfilterd", map[string]string{"type": "iptables", "table": "mangle"}); code != 200 {
+		t.Fatalf("netfilterd hook = %d, want 200", code)
+	}
+	WaitFor(t, 10*time.Second, "ip rule restored", func() bool {
+		return strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark))
+	})
+
+	// A second refresh must not add a duplicate ip rule.
+	if code := api.Status(t, "POST", "/system/hooks/netfilterd", map[string]string{"type": "iptables", "table": "mangle"}); code != 200 {
+		t.Fatalf("2nd netfilterd hook = %d, want 200", code)
+	}
+	time.Sleep(3 * time.Second)
+	if n := strings.Count(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark)); n != 1 {
+		t.Errorf("fwmark rule count after 2nd refresh = %d, want 1:\n%s", n, mtIPRules(t, false))
+	}
+}
