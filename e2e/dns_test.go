@@ -237,6 +237,8 @@ func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
 			for i := 0; ; i++ {
 				select {
 				case <-stopDNS:
@@ -251,6 +253,11 @@ func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
 					default:
 					}
 					return
+				}
+				select {
+				case <-stopDNS:
+					return
+				case <-ticker.C:
 				}
 			}
 		}(w)

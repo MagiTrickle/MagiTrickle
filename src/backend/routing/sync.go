@@ -81,21 +81,48 @@ type batchRoute interface {
 	AddIPv6Subnets(want map[netfilterTools.IPv6Subnet]netfilterTools.IPSetTimeout) error
 }
 
+// maxJournalReplayRounds ограничивает число повторных проходов по журналу,
+// чтобы непрерывный поток DNS-ответов для одних и тех же IP не запирал Apply
+// в бесконечном ожидании пустого журнала.
+// shortcut: при непрерывном флуде на один IP запись из последнего прохода может
+// на несколько мс отставать от параллельного ответа; IPSet.isFresh гасит перезапись.
+const maxJournalReplayRounds = 4
+
 // replayJournal проигрывает журнал маршрута, пока он не опустеет: DNS-ответ,
 // пришедший во время проигрывания, тоже попадает в журнал и проигрывается
 // последним, поэтому более старая запись не может перекрыть более свежую.
 func (t *Table) replayJournal(route Route) error {
 	var errs []error
-	for {
-		addresses, done := t.drainJournal(route)
+	var prev map[netip.Addr]Address
+	for round := 0; ; round++ {
+		final := round >= maxJournalReplayRounds
+		addresses, done := t.drainJournal(route, final)
 		if done {
 			return errors.Join(errs...)
 		}
-		for _, address := range addresses {
+		replayed := 0
+		for key, address := range addresses {
+			// После первого прохода fill уже завершён, поэтому перезаписать
+			// параллельный DNS-ответ могли только адреса, проигранные в прошлом проходе.
+			if prev != nil {
+				if _, overlap := prev[key]; !overlap {
+					delete(addresses, key)
+					continue
+				}
+			}
+			replayed++
 			if err := addAddress(route, address); err != nil {
 				errs = append(errs, fmt.Errorf("failed to re-add %s: %w", address.IP, err))
 			}
 		}
+		if final {
+			return errors.Join(errs...)
+		}
+		if replayed == 0 {
+			t.stopJournal(route)
+			return errors.Join(errs...)
+		}
+		prev = addresses
 	}
 }
 
@@ -103,15 +130,21 @@ func (t *Table) startJournal(route Route) {
 	t.journalMu.Lock()
 	defer t.journalMu.Unlock()
 	if t.journals == nil {
-		t.journals = make(map[Route][]Address)
+		t.journals = make(map[Route]map[netip.Addr]Address)
 	}
-	t.journals[route] = []Address{}
+	t.journals[route] = make(map[netip.Addr]Address)
 }
 
-// drainJournal забирает накопленные адреса. Если журнал пуст, удаляет его:
-// после этого DNS пишет в маршрут напрямую, и его записи идут позже всех
-// записей fill.
-func (t *Table) drainJournal(route Route) (addresses []Address, done bool) {
+func (t *Table) stopJournal(route Route) {
+	t.journalMu.Lock()
+	defer t.journalMu.Unlock()
+	delete(t.journals, route)
+}
+
+// drainJournal забирает накопленные адреса. Если журнал пуст или stop=true,
+// удаляет его: после этого DNS пишет в маршрут напрямую, и его записи идут
+// позже всех записей fill.
+func (t *Table) drainJournal(route Route, stop bool) (addresses map[netip.Addr]Address, done bool) {
 	t.journalMu.Lock()
 	defer t.journalMu.Unlock()
 	addresses = t.journals[route]
@@ -119,7 +152,11 @@ func (t *Table) drainJournal(route Route) (addresses []Address, done bool) {
 		delete(t.journals, route)
 		return nil, true
 	}
-	t.journals[route] = []Address{}
+	if stop {
+		delete(t.journals, route)
+		return addresses, false
+	}
+	t.journals[route] = make(map[netip.Addr]Address)
 	return addresses, false
 }
 
@@ -127,10 +164,14 @@ func (t *Table) drainJournal(route Route) (addresses []Address, done bool) {
 // Вызывается до записи в ipset: иначе запись могла бы пройти во время
 // сверки, а в журнал попасть уже после её окончания.
 func (t *Table) journal(route Route, address Address) {
+	addr, ok := netip.AddrFromSlice(address.IP)
+	if !ok {
+		return
+	}
 	t.journalMu.Lock()
 	defer t.journalMu.Unlock()
 	if addresses, ok := t.journals[route]; ok {
-		t.journals[route] = append(addresses, address)
+		addresses[addr] = address
 	}
 }
 

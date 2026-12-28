@@ -312,6 +312,15 @@ func TestKeeneticRawOutGuard(t *testing.T) {
 		}
 
 		// Simulate Keenetic's _NDM_HOTSPOT_PREROUTING_MANGL marking the included client with policyMark.
+		// Route policyMark-tagged test packets through table main (254) instead of Policy0's table
+		// (which routes via ISP, not mtdir0), so a non-dropped policy-marked packet reaches mtdir1.
+		policyRuleFwd := "pref 1 fwmark " + policyMark + "/0xfffffff to " + cdnAddr4 + "/32 lookup 254"
+		policyRuleRev := "pref 2 fwmark " + policyMark + "/0xfffffff to 198.18.1.0/24 lookup 254"
+		rt.MustRun(t, "ip rule add "+policyRuleFwd+" && ip rule add "+policyRuleRev)
+		t.Cleanup(func() {
+			rt.Run("ip rule del " + policyRuleFwd + "; ip rule del " + policyRuleRev)
+		})
+
 		markRule := "PREROUTING 1 -i mtlan0 -j MARK --set-mark " + policyMark
 		rt.MustRun(t, "iptables -t mangle -I "+markRule)
 		t.Cleanup(func() { rt.Run("iptables -t mangle -D PREROUTING -i mtlan0 -j MARK --set-mark " + policyMark) })
