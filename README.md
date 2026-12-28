@@ -5,7 +5,7 @@
 MagiTrickle (произносится *Мэджитрикл*) позволяет настроить на роутере маршруты для отдельных доменов и IP-подсетей. Например, можно открывать одни сайты через VPN, а другие — напрямую.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/MagiTrickle/MagiTrickle/develop/img/main_screenshot.png" alt="MagiTrickle Screenshot"/>
+  <img src="https://raw.githubusercontent.com/MagiTrickle/MagiTrickle/develop/img/main.png" alt="MagiTrickle Screenshot"/>
 </p>
 
 После запуска сервиса роутер узнаёт IP-адрес домена из первого ответа DNS и применяет правило. Если устройство уже сохранило адрес в кэше, дождитесь нового DNS-запроса через роутер или очистите DNS-кэш на устройстве.
