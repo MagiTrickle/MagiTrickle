@@ -5,10 +5,14 @@ on:
     branches:
       - develop
       - main
-    paths-ignore:
-      - '**.md'
-      - '.github/**'
-      - '!.github/workflows/build.yml'
+    paths:
+      - 'src/**'
+      - 'files/**'
+      - 'config/**'
+      - 'Makefile'
+      - '.gitmodules'
+      - '!**_test.go'
+      - '!**.md'
   workflow_dispatch:
   release:
     types: [published]
