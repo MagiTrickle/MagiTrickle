@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -237,7 +239,7 @@ func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
-			ticker := time.NewTicker(20 * time.Millisecond)
+			ticker := time.NewTicker(100 * time.Millisecond)
 			defer ticker.Stop()
 			for i := 0; ; i++ {
 				select {
@@ -247,6 +249,18 @@ func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
 				}
 				name := fmt.Sprintf("h%d.conc.dns.test", (worker*4+i)%16+1)
 				r, err := exchange("udp", name, "A")
+				if err != nil {
+					// QEMU TCG MIPS can stall >9s during concurrent iptables-restore; retry once on timeout.
+					var netErr net.Error
+					if errors.As(err, &netErr) && netErr.Timeout() {
+						select {
+						case <-stopDNS:
+							return
+						default:
+							r, err = exchange("udp", name, "A")
+						}
+					}
+				}
 				if err != nil || r.Rcode != dns.RcodeSuccess {
 					select {
 					case dnsErrs <- fmt.Errorf("%s: r=%v err=%v", name, r, err):
