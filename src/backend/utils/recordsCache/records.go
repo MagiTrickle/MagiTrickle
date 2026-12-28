@@ -33,6 +33,15 @@ type Records struct {
 
 	// Обратный индекс: alias → []domains, которые на него ссылаются
 	reverseAliases map[string][]string
+
+	nowFn func() time.Time
+}
+
+func (r *Records) now() time.Time {
+	if r.nowFn != nil {
+		return r.nowFn()
+	}
+	return time.Now()
 }
 
 func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
@@ -45,7 +54,7 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
+	deadline := r.now().Add(time.Duration(ttl) * time.Second)
 
 	// Удаляем старый reverse alias если был
 	if oldAlias, ok := r.aliases[domainName]; ok {
@@ -86,7 +95,7 @@ func (r *Records) AddFakeAddress(domainName string, addr, real net.IP, ttl uint3
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
+	deadline := r.now().Add(time.Duration(ttl) * time.Second)
 
 	addresses := r.addresses[domainName]
 	for _, aRecord := range addresses {
@@ -140,7 +149,7 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
-	now := time.Now()
+	now := r.now()
 	var seen map[string]struct{}
 
 	for {
@@ -191,7 +200,7 @@ func (r *Records) GetTargets(domainName string) []string {
 	if !ok {
 		return nil
 	}
-	now := time.Now()
+	now := r.now()
 	if now.After(alias.Deadline) {
 		return nil
 	}
@@ -241,7 +250,7 @@ func (r *Records) cleanupRecords() {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	now := time.Now()
+	now := r.now()
 
 	// Очистка адресов
 	for name, addresses := range r.addresses {
@@ -311,7 +320,7 @@ type cacheAlias struct {
 // SaveFile atomically writes non-expired, non-FakeIP DNS cache entries to path.
 func (r *Records) SaveFile(path string) error {
 	r.locker.RLock()
-	now := time.Now()
+	now := r.now()
 	snap := cacheSnapshot{
 		Addresses: make(map[string][]cacheAddress, len(r.addresses)),
 		Aliases:   make(map[string]cacheAlias, len(r.aliases)),
@@ -369,7 +378,7 @@ func (r *Records) LoadFile(path string) (int, error) {
 		return 0, err
 	}
 
-	now := time.Now()
+	now := r.now()
 	loaded := 0
 	r.locker.Lock()
 	defer r.locker.Unlock()

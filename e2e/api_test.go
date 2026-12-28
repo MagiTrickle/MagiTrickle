@@ -4,10 +4,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGroupCRUD(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 
 	if got := api.Groups(t, false); len(got) != 0 {
 		t.Fatalf("fresh daemon has groups: %+v", got)
@@ -60,7 +61,7 @@ func TestGroupCRUD(t *testing.T) {
 }
 
 func TestGroupBadRequests(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	for name, tc := range map[string]struct {
 		method, path string
 		body         any
@@ -99,7 +100,7 @@ func TestGroupBadRequests(t *testing.T) {
 }
 
 func TestRuleCRUD(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "rules", Interface: wan, Enable: ptr(true)})
 
 	var r Rule
@@ -160,7 +161,7 @@ func TestRuleCRUD(t *testing.T) {
 }
 
 func TestPutGroupsReplacesEverything(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	old := api.CreateGroup(t, Group{Name: "old", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Type: "subnet", Rule: "192.0.2.1", Enable: true}}})
 	keep := api.CreateGroup(t, Group{Name: "keep", Interface: wan, Enable: ptr(true)})
@@ -178,13 +179,13 @@ func TestPutGroupsReplacesEverything(t *testing.T) {
 	if c := api.Status(t, "GET", "/groups/"+old.ID, nil); c != 404 {
 		t.Errorf("old group still exists: %d", c)
 	}
-	WaitFor(t, 5e9, "old ipset removed", func() bool { return !ipsetExists(t, ipsetName(old.ID, false)) })
+	WaitFor(t, 5*time.Second, "old ipset removed", func() bool { return !ipsetExists(t, ipsetName(old.ID, false)) })
 	waitMembers(t, ipsetName(keep.ID, false), "192.0.2.2")
 	waitMembers(t, ipsetName(res.Groups[1].ID, false))
 }
 
 func TestUnknownRoutes(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	if c := api.Status(t, "GET", "/nope", nil); c != 404 {
 		t.Errorf("unknown route = %d", c)
 	}
@@ -194,7 +195,7 @@ func TestUnknownRoutes(t *testing.T) {
 }
 
 func TestWebUIIsServed(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	resp, err := http.Get("http://127.0.0.1:8081/")
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +208,7 @@ func TestWebUIIsServed(t *testing.T) {
 
 func TestUnixSocketAPI(t *testing.T) {
 	// The UNIX socket serves the same API.
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	out := rt.MustRun(t, `printf 'GET /api/v1/groups HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' | socat - UNIX-CONNECT:`+sockFile)
 	if !strings.HasPrefix(out, "HTTP/1.1 200") || !strings.Contains(out, `"groups"`) {
 		t.Errorf("unix socket API: %q", out)

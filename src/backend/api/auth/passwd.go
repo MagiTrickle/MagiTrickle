@@ -9,11 +9,16 @@ import (
 	"strings"
 )
 
+var (
+	shadowFile = constant.ShadowFile
+	passwdFile = constant.PasswdFile
+)
+
 func loadPasswordHash(login string) (string, error) {
-	filePath := constant.ShadowFile
-	if _, err := os.Stat(constant.ShadowFile); err != nil {
+	filePath := shadowFile
+	if _, err := os.Stat(shadowFile); err != nil {
 		if os.IsNotExist(err) {
-			filePath = constant.PasswdFile
+			filePath = passwdFile
 		}
 	}
 

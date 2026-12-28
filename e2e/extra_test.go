@@ -70,6 +70,7 @@ func TestAuthTokenSurvivesRestart(t *testing.T) {
 	rt.MustRun(t, "rm -f "+stateDir+"/auth_secret")
 }
 
+// Full log-level parsing matrix is covered in backend unit tests; E2E verifies representative levels end-to-end.
 func TestLogLevels(t *testing.T) {
 	SetZone(t, ZoneRecord{Name: "lvl.test", Type: "A", Value: "203.0.113.90"})
 	for _, tc := range []struct {
@@ -80,14 +81,7 @@ func TestLogLevels(t *testing.T) {
 		wantAnyLog bool
 	}{
 		{"trace", true, true, true, true},
-		{"debug", true, true, false, true},
 		{"info", true, false, false, true},
-		{"", true, false, false, true}, // default
-		{"nonsense", true, false, false, true},
-		{"warn", false, false, false, true},
-		{"error", false, false, false, true},
-		{"fatal", false, false, false, false},
-		{"panic", false, false, false, false},
 		{"disabled", false, false, false, false},
 	} {
 		t.Run("level="+tc.level, func(t *testing.T) {
@@ -119,7 +113,7 @@ func TestLogLevels(t *testing.T) {
 }
 
 func TestDNSOverTCPKeepsConnectionOpen(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "tcpk", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Type: "namespace", Rule: "tcpk.test", Enable: true}}})
 	SetZone(t,
@@ -201,7 +195,7 @@ func TestGroupPutValidation(t *testing.T) {
 }
 
 func TestSubscriptionPutValidation(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	if c := api.Status(t, "PUT", "/subscriptions", map[string]any{}); c != 400 {
 		t.Errorf("PUT without subscriptions = %d", c)
 	}
@@ -223,16 +217,23 @@ func TestSubscriptionPutValidation(t *testing.T) {
 	}
 	// A subscription without an interface is stored but inert.
 	api.OK(t, "POST", "/subscriptions", Subscription{Name: "noif", URL: listURL + "z"}, nil)
-	if s := snapshot(t); count(s.mangle4, "sub-") > 0 && len(api.Subscriptions(t)) == 3 {
-		for _, sub := range api.Subscriptions(t) {
-			if sub.Name == "noif" && count(s.mangle4, sub.ID) > 0 {
-				t.Errorf("interface-less subscription installed netfilter rules")
+	s := snapshot(t)
+	foundNoif := false
+	for _, sub := range api.Subscriptions(t) {
+		if sub.Name == "noif" {
+			foundNoif = true
+			if count(s.mangle4, sub.ID)+count(s.filter4, sub.ID)+count(s.nat4, sub.ID) > 0 || ipsetExists(t, subSet(sub.ID, false)) {
+				t.Errorf("interface-less subscription installed netfilter rules or ipset")
 			}
 		}
 	}
+	if !foundNoif {
+		t.Fatal("interface-less subscription was not stored")
+	}
 	// Creating a subscription with an already used id conflicts.
-	c := api.Status(t, "POST", "/subscriptions", Subscription{ID: subs[0].ID, Name: "dup", Interface: wan, URL: listURL + "d"})
-	t.Logf("POST subscription with existing id = %d", c)
+	if c := api.Status(t, "POST", "/subscriptions", Subscription{ID: subs[0].ID, Name: "dup", Interface: wan, URL: listURL + "d"}); c != 409 {
+		t.Errorf("POST subscription with existing id = %d, want 409", c)
+	}
 }
 
 func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
@@ -273,7 +274,7 @@ func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
 
 // Removing rules removes their addresses from the sets (both families).
 func TestSubnetRemovalShrinksSets(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "shrink", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Type: "subnet", Rule: "192.0.2.21", Enable: true},
 		{Type: "subnet", Rule: "192.0.2.22", Enable: true},

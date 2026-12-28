@@ -176,3 +176,76 @@ func TestKeeneticPolicyLifecycleAndD79Retention(t *testing.T) {
 		t.Fatal("failed enable mutated running config")
 	}
 }
+
+func TestKeeneticPolicyAdditionalPaths(t *testing.T) {
+	restoreDelay := iptables.SetCommitRetryDelay(0)
+	t.Cleanup(restoreDelay)
+
+	var fetchErr error
+	policies := []models.KeeneticPolicy{{ID: "Policy0", Name: "VPN", Mark: 0x100, Available: true}}
+	a, _ := newPolicyTestApp(t, func(context.Context) ([]models.KeeneticPolicy, error) {
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		return policies, nil
+	})
+
+	// ListKeeneticPolicies success and RCI error.
+	got, err := a.ListKeeneticPolicies(context.Background())
+	if err != nil || len(got) != 1 || got[0].ID != "Policy0" {
+		t.Fatalf("ListKeeneticPolicies = (%+v, %v)", got, err)
+	}
+	fetchErr = errors.New("down")
+	if _, err := a.ListKeeneticPolicies(context.Background()); !errors.Is(err, app.ErrKeeneticRCIUnavailable) {
+		t.Fatalf("ListKeeneticPolicies err = %v", err)
+	}
+	fetchErr = nil
+
+	// SetKeeneticPolicy rejects invalid settings with ErrKeeneticPolicyInvalid.
+	if _, err := a.SetKeeneticPolicy(context.Background(), models.AppConfigKeeneticPolicy{Enabled: true, PolicyID: "", Mode: "include"}); !errors.Is(err, app.ErrKeeneticPolicyInvalid) {
+		t.Fatalf("invalid policy err = %v", err)
+	}
+
+	// SetKeeneticRCIToken rejects invalid token without touching disk.
+	if err := a.SetKeeneticRCIToken("bad token with space"); !errors.Is(err, app.ErrKeeneticRCITokenInvalid) {
+		t.Fatalf("invalid RCI token err = %v", err)
+	}
+
+	// initKeeneticPolicyForStart, setRouter, setDNSQueue, setDNSOverrider, currentPolicyScope, refreshPolicyLocalAddrs.
+	a.initKeeneticPolicyForStart(func() {})
+	if scope := a.currentPolicyScope(); scope.Mode != netfilterTools.PolicyTrafficOff {
+		t.Fatalf("initial scope = %+v", scope)
+	}
+	pr := a.nfHelper.PortRemap("DNSOR", 53, 3553, nil)
+	if err := pr.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	a.setRouter(a.router)
+	a.setDNSQueue(a.dnsQueue)
+	a.setDNSOverrider(pr)
+	a.onRouterMarksChanged([]uint32{0x4d616769})
+	a.refreshPolicyLocalAddrs()
+
+	// Disable DNSQueue/Router and check nil branches.
+	a.setDNSQueue(nil)
+	a.onRouterMarksChanged([]uint32{0x1})
+	a.setRouter(nil)
+	a.refreshPolicyLocalAddrs()
+	a.initKeeneticPolicyForStart(nil)
+
+	// Force applyErr state via statusLocked (error / NETFILTER_APPLY_FAILED).
+	a.keeneticPolicy.mu.Lock()
+	a.keeneticPolicy.applyErr = errors.New("ipt fail")
+	a.keeneticPolicy.mu.Unlock()
+	if st := a.KeeneticPolicyStatus(); st.Runtime.State != models.KeeneticPolicyStateError || st.Runtime.Reason != models.KeeneticPolicyReasonNetfilterFail {
+		t.Fatalf("error status = %+v", st)
+	}
+
+	// Verify computePolicyScope cover for unknown/unmarked/absent/resolved in both modes.
+	if sc := computePolicyScope(models.AppConfigKeeneticPolicy{Enabled: true, Mode: models.KeeneticPolicyModeExclude}, keeneticPolicyResolved, 0x200); sc.Mode != netfilterTools.PolicyTrafficExclude || sc.Mark != 0x200 {
+		t.Fatalf("exclude resolved = %+v", sc)
+	}
+	if sc := computePolicyScope(models.AppConfigKeeneticPolicy{Enabled: true, Mode: models.KeeneticPolicyModeInclude}, keeneticPolicyUnknown, 0); sc.Mode != netfilterTools.PolicyTrafficNone {
+		t.Fatalf("include unknown = %+v", sc)
+	}
+}

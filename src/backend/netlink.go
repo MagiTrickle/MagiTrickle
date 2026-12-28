@@ -34,7 +34,7 @@ func subscribeAddrUpdates() (chan netlink.AddrUpdate, chan struct{}, error) {
 }
 
 // netlinkResubscribeDelay — пауза перед повторной подпиской, чтобы непрерывный поток событий не превратил её в цикл.
-const netlinkResubscribeDelay = time.Second
+var netlinkResubscribeDelay = time.Second
 
 // watchUpdates передаёт события из updates в handle, пока не отменён ctx. Библиотека закрывает канал при ошибке чтения
 // (например, при переполнении сокета); тогда подписка создаётся заново, и вызывается resubscribed: события за это

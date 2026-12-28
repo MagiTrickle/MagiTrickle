@@ -596,7 +596,7 @@ func (s *slowSave) Save() ([]byte, error) {
 	s.mu.Lock()
 	data, err := s.inner.Save()
 	s.mu.Unlock()
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(2 * time.Millisecond)
 	return data, err
 }
 

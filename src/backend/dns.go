@@ -30,24 +30,26 @@ func normalizeDomain(name string) string {
 }
 
 func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
+	proxy := a.dnsMITM
+	host := fmt.Sprintf("%s:%d", a.cfg().DNSProxy.Host.Address, a.cfg().DNSProxy.Host.Port)
 	go func() {
-		addr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", a.cfg().DNSProxy.Host.Address, a.cfg().DNSProxy.Host.Port))
+		addr, err := net.ResolveUDPAddr("udp", host)
 		if err != nil {
 			errChan <- fmt.Errorf("failed to resolve udp address: %v", err)
 			return
 		}
-		if err = a.dnsMITM.ListenUDP(ctx, addr); err != nil {
+		if err = proxy.ListenUDP(ctx, addr); err != nil {
 			errChan <- fmt.Errorf("failed to serve DNS UDP proxy: %v", err)
 		}
 	}()
 
 	go func() {
-		addr, err := net.ResolveTCPAddr("tcp", fmt.Sprintf("%s:%d", a.cfg().DNSProxy.Host.Address, a.cfg().DNSProxy.Host.Port))
+		addr, err := net.ResolveTCPAddr("tcp", host)
 		if err != nil {
 			errChan <- fmt.Errorf("failed to resolve tcp address: %v", err)
 			return
 		}
-		if err = a.dnsMITM.ListenTCP(ctx, addr); err != nil {
+		if err = proxy.ListenTCP(ctx, addr); err != nil {
 			errChan <- fmt.Errorf("failed to serve DNS TCP proxy: %v", err)
 		}
 	}()

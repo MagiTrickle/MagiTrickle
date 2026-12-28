@@ -182,4 +182,67 @@ func TestKeeneticPolicyEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || fa.token != "" || !bytes.Contains(rec.Body.Bytes(), []byte(`"configured":false`)) {
 		t.Fatalf("DELETE /keenetic/token = %d %s", rec.Code, rec.Body.String())
 	}
+
+	// PUT /keenetic/policy remaining error branches: invalid (400), RCI unavailable (502), netfilter fail (500), generic (500).
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{app.ErrKeeneticPolicyInvalid, http.StatusBadRequest},
+		{app.ErrKeeneticRCIUnavailable, http.StatusBadGateway},
+		{&app.KeeneticPolicyApplyError{Code: app.KeeneticPolicyErrCodeNetfilter, Status: fa.status, Err: errors.New("ipt")}, http.StatusInternalServerError},
+		{errors.New("unexpected"), http.StatusInternalServerError},
+	} {
+		fa.setErr = tc.err
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/keenetic/policy", bytes.NewBufferString(`{"enabled":true,"policy_id":"Policy0","mode":"include"}`)))
+		if rec.Code != tc.want {
+			t.Errorf("PUT policy err=%v: got %d, want %d", tc.err, rec.Code, tc.want)
+		}
+	}
+	fa.setErr = nil
+
+	// PUT /keenetic/token edge cases: bad json, trailing json, empty token deletes, delete/set 500.
+	for _, body := range []string{`{}`, `{bad`, `{"token":"a"}{}`} {
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/keenetic/token", bytes.NewBufferString(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("PUT token(%s) = %d, want 400", body, rec.Code)
+		}
+	}
+	fa.token = "existing"
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/keenetic/token", bytes.NewBufferString(`{"token":""}`)))
+	if rec.Code != http.StatusOK || fa.token != "" {
+		t.Fatalf("PUT empty token = %d token=%q", rec.Code, fa.token)
+	}
+	fa.tokenErr = errors.New("io error")
+	for _, tc := range []struct{ method, body string }{
+		{http.MethodPut, `{"token":""}`},
+		{http.MethodPut, `{"token":"abc"}`},
+		{http.MethodDelete, ""},
+	} {
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(tc.method, "/keenetic/token", bytes.NewBufferString(tc.body)))
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s token io error = %d, want 500", tc.method, rec.Code)
+		}
+	}
+
+	// Non-controller app returns 404 on all keenetic routes.
+	plainRouter := NewRouter(&handlerStubApp{})
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/keenetic/policies"},
+		{http.MethodGet, "/keenetic/policy"},
+		{http.MethodPut, "/keenetic/policy"},
+		{http.MethodGet, "/keenetic/token"},
+		{http.MethodPut, "/keenetic/token"},
+		{http.MethodDelete, "/keenetic/token"},
+	} {
+		rec = httptest.NewRecorder()
+		plainRouter.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(`{}`)))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("plain %s %s = %d, want 404", tc.method, tc.path, rec.Code)
+		}
+	}
 }

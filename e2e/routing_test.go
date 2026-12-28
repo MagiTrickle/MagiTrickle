@@ -132,7 +132,26 @@ func TestAddressChangeIsHandled(t *testing.T) {
 }
 
 func TestInterfaceListShowsTunnels(t *testing.T) {
-	newVPN(t, "nwg5")
+	// Try creating a real POINTOPOINT tunnel interface (filterManaged only exposes FlagPointToPoint).
+	settleAfter(t)
+	ptpDev := ""
+	for _, tc := range []struct {
+		name string
+		add  string
+		del  string
+	}{
+		{"mttun0", "ip tuntap add dev mttun0 mode tun && ip link set mttun0 up", "ip tuntap del dev mttun0 mode tun"},
+		{"mtgre0", "ip tunnel add mtgre0 mode gre local 192.168.1.1 remote 192.0.2.99 && ip link set mtgre0 up", "ip tunnel del mtgre0"},
+		{"mtipip0", "ip tunnel add mtipip0 mode ipip local 192.168.1.1 remote 192.0.2.99 && ip link set mtipip0 up", "ip tunnel del mtipip0"},
+	} {
+		if _, err := rt.Run(tc.add); err == nil {
+			ptpDev = tc.name
+			delCmd := tc.del
+			t.Cleanup(func() { rt.Run(delCmd) })
+			break
+		}
+		rt.Run(tc.del)
+	}
 	StartDaemon(t, DaemonConfig{})
 
 	var res struct {
@@ -149,6 +168,11 @@ func TestInterfaceListShowsTunnels(t *testing.T) {
 	for _, hidden := range []string{wan, lanIface, "lo"} {
 		if _, ok := byID[hidden]; ok {
 			t.Errorf("%s must not be offered as a routing target by default", hidden)
+		}
+	}
+	if ptpDev != "" {
+		if _, ok := byID[ptpDev]; !ok {
+			t.Errorf("point-to-point tunnel %s missing from /system/interfaces: %+v", ptpDev, res.Interfaces)
 		}
 	}
 }
@@ -312,5 +336,55 @@ func TestMissingIPRuleRestored(t *testing.T) {
 	}
 	if all := rt.MustRun(t, "ip rule"); !strings.Contains(all, "500:") || !strings.Contains(all, "198.51.100.77") {
 		t.Errorf("foreign ip rule at pref 500 was disturbed:\n%s", all)
+	}
+}
+
+// Switching a group's interface on the fly (VPN -> blackhole -> VPN -> deleted) must redirect or drop real traffic
+// for both IPv4 and IPv6 without restarting the daemon.
+func TestDataPlaneInterfaceSwitchAndIPv6Blackhole(t *testing.T) {
+	fakeIPNetwork(t)
+	StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true})
+
+	rules := []Rule{{Type: "subnet", Rule: cdnAddr4, Enable: true}}
+	if ipv6Supported {
+		rules = append(rules, Rule{Type: "subnet6", Rule: cdnAddr6, Enable: true})
+	}
+	g := api.CreateGroup(t, Group{
+		Name:      "dp-switch",
+		Interface: "mtvpn0",
+		Enable:    ptr(true),
+		Rules:     &rules,
+	})
+
+	expectPath(t, "initial vpn v4", cdnAddr4, "mtvpn1")
+	if ipv6Supported {
+		expectPath(t, "initial vpn v6", cdnAddr6, "mtvpn1")
+	}
+
+	// Switch to blackhole: both IPv4 and IPv6 packets must be dropped.
+	g.Interface = "blackhole"
+	api.OK(t, "PUT", "/groups/"+g.ID, g, nil)
+	if got := askCDN(cdnAddr4); !strings.HasPrefix(got, "no answer") {
+		t.Errorf("blackhole v4 leaked: got %q", got)
+	}
+	if ipv6Supported {
+		if got := askCDN(cdnAddr6); !strings.HasPrefix(got, "no answer") {
+			t.Errorf("blackhole v6 leaked: got %q", got)
+		}
+	}
+
+	// Switch back to VPN: traffic resumes over mtvpn1.
+	g.Interface = "mtvpn0"
+	api.OK(t, "PUT", "/groups/"+g.ID, g, nil)
+	expectPath(t, "restored vpn v4", cdnAddr4, "mtvpn1")
+	if ipv6Supported {
+		expectPath(t, "restored vpn v6", cdnAddr6, "mtvpn1")
+	}
+
+	// Delete group: traffic returns to the direct path.
+	api.OK(t, "DELETE", "/groups/"+g.ID, nil, nil)
+	expectPath(t, "deleted group direct v4", cdnAddr4, "mtdir1")
+	if ipv6Supported {
+		expectPath(t, "deleted group direct v6", cdnAddr6, "mtdir1")
 	}
 }

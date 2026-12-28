@@ -52,12 +52,16 @@ func mtIPRules(t testing.TB, v6 bool) string {
 	if v6 && !ipv6Supported {
 		return ""
 	}
+	return filterMTIPRules(rawIPRules(v6), v6)
+}
+
+func filterMTIPRules(raw string, v6 bool) string {
 	base := baseRules4
 	if v6 {
 		base = baseRules6
 	}
 	var kept []string
-	for _, line := range strings.Split(rawIPRules(v6), "\n") {
+	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || base[line] || maskedFwmarkLine.MatchString(line) {
 			continue
@@ -77,19 +81,66 @@ type mtState struct {
 
 func snapshot(t testing.TB) mtState {
 	t.Helper()
-	sets := rt.MustRun(t, "ipset list -n | grep '^mt_' || true")
-	s := mtState{
-		filter4: mtRules(t, "filter", false),
-		mangle4: mtRules(t, "mangle", false),
-		nat4:    mtRules(t, "nat", false),
-		sets:    strings.Fields(sets),
-		rules4:  mtIPRules(t, false),
-	}
+	cmd := "set -e; printf '===SETS===\\n'; ipset list -n | grep '^mt_' || true; " +
+		"printf '===V4===\\n'; iptables-save; " +
+		"printf '===R4===\\n'; ip rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"
 	if ipv6Supported {
-		s.filter6 = mtRules(t, "filter", true)
-		s.mangle6 = mtRules(t, "mangle", true)
-		s.nat6 = mtRules(t, "nat", true)
-		s.rules6 = mtIPRules(t, true)
+		cmd += "; printf '===V6===\\n'; ip6tables-save; " +
+			"printf '===R6===\\n'; ip -6 rule | grep -E 'fwmark .* (lookup [0-9]+|iif )' || true"
+	}
+	out := rt.MustRun(t, cmd)
+
+	var s mtState
+	var r4, r6 strings.Builder
+	section, table := "", ""
+	for _, line := range strings.Split(out, "\n") {
+		switch strings.TrimSpace(line) {
+		case "===SETS===", "===V4===", "===R4===", "===V6===", "===R6===":
+			section, table = strings.TrimSpace(line), ""
+			continue
+		}
+		switch section {
+		case "===SETS===":
+			if f := strings.TrimSpace(line); f != "" {
+				s.sets = append(s.sets, f)
+			}
+		case "===V4===":
+			if strings.HasPrefix(line, "*") {
+				table = strings.TrimSpace(line[1:])
+			} else if strings.Contains(line, "MT_") {
+				switch table {
+				case "filter":
+					s.filter4 = append(s.filter4, line)
+				case "mangle":
+					s.mangle4 = append(s.mangle4, line)
+				case "nat":
+					s.nat4 = append(s.nat4, line)
+				}
+			}
+		case "===R4===":
+			r4.WriteString(line)
+			r4.WriteByte('\n')
+		case "===V6===":
+			if strings.HasPrefix(line, "*") {
+				table = strings.TrimSpace(line[1:])
+			} else if strings.Contains(line, "MT_") {
+				switch table {
+				case "filter":
+					s.filter6 = append(s.filter6, line)
+				case "mangle":
+					s.mangle6 = append(s.mangle6, line)
+				case "nat":
+					s.nat6 = append(s.nat6, line)
+				}
+			}
+		case "===R6===":
+			r6.WriteString(line)
+			r6.WriteByte('\n')
+		}
+	}
+	s.rules4 = filterMTIPRules(r4.String(), false)
+	if ipv6Supported {
+		s.rules6 = filterMTIPRules(r6.String(), true)
 	}
 	return s
 }
@@ -406,10 +457,8 @@ func TestStartupCleansStaleState(t *testing.T) {
 	if s := snapshot(t); s.empty() {
 		t.Fatal("SIGKILL cleaned up, so the test proves nothing")
 	}
-	rt.MustRun(t, "rm -f "+pidFile+" "+sockFile)
-
-	d2 := spawnDaemon(t)
-	_ = d2
+	// Keep the stale pidFile and sockFile left by SIGKILL: startup must take over cleanly.
+	spawnDaemon(t)
 	WaitFor(t, 5*time.Second, "chains again", func() bool { return count(mtRules(t, "mangle", false), g.ID) > 0 })
 	time.Sleep(time.Second)
 	s := snapshot(t)
@@ -459,7 +508,6 @@ func TestStartupLeavesForeignIPRulesAlone(t *testing.T) {
 	})
 	d.Signal("KILL")
 	WaitFor(t, 5*time.Second, "daemon killed", d.Exited)
-	rt.MustRun(t, "rm -f "+pidFile+" "+sockFile)
 
 	// The next instance has no groups: everything of ours must go, the foreign rule and its table must stay.
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)

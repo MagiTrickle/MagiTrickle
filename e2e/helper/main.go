@@ -55,6 +55,11 @@ func rr(r Record) dns.RR {
 		return &dns.AAAA{Hdr: hdr(dns.TypeAAAA), AAAA: net.ParseIP(r.Value)}
 	case "CNAME":
 		return &dns.CNAME{Hdr: hdr(dns.TypeCNAME), Target: dns.Fqdn(r.Value)}
+	case "HTTPS", "SVCB":
+		rec, err := dns.NewRR(fmt.Sprintf("%s %d IN %s %s", dns.Fqdn(r.Name), ttl, strings.ToUpper(r.Type), r.Value))
+		if err == nil {
+			return rec
+		}
 	}
 	return nil
 }

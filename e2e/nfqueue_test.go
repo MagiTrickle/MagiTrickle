@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -69,18 +70,19 @@ func routerDNSFromZone(t *testing.T) {
 func TestNFQueueLANAnswersAreRouted(t *testing.T) {
 	requireNFQueue(t)
 	routerDNSFromZone(t)
-	for _, network := range []string{"udp", "tcp"} {
+	d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
+	for i, network := range []string{"udp", "tcp"} {
 		t.Run(network, func(t *testing.T) {
-			d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
 			name := "nfq-" + network + ".test"
-			g := api.CreateGroup(t, Group{Name: "nfq", Interface: wan, Enable: ptr(true),
+			addr := []string{"203.0.113.130", "203.0.113.139"}[i]
+			g := api.CreateGroup(t, Group{Name: "nfq-" + network, Interface: wan, Enable: ptr(true),
 				Rules: &[]Rule{{Type: "domain", Rule: name, Enable: true}}})
-			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: "203.0.113.130"})
+			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: addr})
 
-			if got := queryNet(t, network, name, "A"); len(got) != 1 || got[0] != "203.0.113.130" {
+			if got := queryNet(t, network, name, "A"); len(got) != 1 || got[0] != addr {
 				t.Fatalf("answer: %v", got)
 			}
-			waitMembers(t, ipsetName(g.ID, false), "203.0.113.130")
+			waitMembers(t, ipsetName(g.ID, false), addr)
 			d.WaitLog(`requested record.*clientAddr=192\.168\.1\.\d+:\d+.*name=`+regexp.QuoteMeta(name)+`.*network=`+network, 5*time.Second)
 		})
 	}
@@ -121,13 +123,20 @@ func TestNFQueueAnswersOfRedirectedQueries(t *testing.T) {
 		rt.MustRun(t, "iptables -t nat -I"+rule)
 		t.Cleanup(func() { rt.Run("iptables -t nat -D" + rule) })
 	}
+	WaitFor(t, 10*time.Second, "helper DNS on port "+port, func() bool {
+		if p.Exited() {
+			t.Fatalf("helper DNS on port %s exited early: %s", port, p.Log.String())
+		}
+		_, err := rt.Run("dig +time=1 +tries=1 -p " + port + " @127.0.0.1 probe.test A >/dev/null 2>&1")
+		return err == nil
+	})
 
+	d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
 	for i, network := range []string{"udp", "tcp"} {
 		t.Run(network, func(t *testing.T) {
-			d := StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
 			name := "nfq-redirect-" + network + ".test"
 			addr := []string{"203.0.113.140", "203.0.113.141"}[i]
-			g := api.CreateGroup(t, Group{Name: "redirect", Interface: wan, Enable: ptr(true),
+			g := api.CreateGroup(t, Group{Name: "redirect-" + network, Interface: wan, Enable: ptr(true),
 				Rules: &[]Rule{{Type: "domain", Rule: name, Enable: true}}})
 			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: addr})
 
@@ -137,6 +146,45 @@ func TestNFQueueAnswersOfRedirectedQueries(t *testing.T) {
 			waitMembers(t, ipsetName(g.ID, false), addr)
 			d.WaitLog(`requested record.*name=`+regexp.QuoteMeta(name)+`.*network=`+network, 5*time.Second)
 		})
+	}
+}
+
+// Large multi-record answers over UDP and TCP plus IPv6 AAAA (with disableDropAAAA) must pass intact and populate ipsets.
+func TestNFQueueLargeResponseAndIPv6(t *testing.T) {
+	requireNFQueue(t)
+	routerDNSFromZone(t)
+	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true, DisableAAAA: true})
+
+	g := api.CreateGroup(t, Group{Name: "big-nfq", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Type: "namespace", Rule: "big.nfq.test", Enable: true}}})
+	var zone []ZoneRecord
+	var wantUDP, wantTCP []string
+	for i := 1; i <= 12; i++ {
+		ipUDP := fmt.Sprintf("203.0.117.%d", i)
+		ipTCP := fmt.Sprintf("203.0.118.%d", i)
+		zone = append(zone,
+			ZoneRecord{Name: "udp.big.nfq.test", Type: "A", Value: ipUDP},
+			ZoneRecord{Name: "tcp.big.nfq.test", Type: "A", Value: ipTCP},
+		)
+		wantUDP = append(wantUDP, ipUDP)
+		wantTCP = append(wantTCP, ipTCP)
+	}
+	zone = append(zone, ZoneRecord{Name: "v6.big.nfq.test", Type: "AAAA", Value: "2001:db8:77::1"})
+	SetZone(t, zone...)
+
+	if got := queryNet(t, "udp", "udp.big.nfq.test", "A"); len(got) != len(wantUDP) {
+		t.Fatalf("UDP big answer count = %d, want %d: %v", len(got), len(wantUDP), got)
+	}
+	if got := queryNet(t, "tcp", "tcp.big.nfq.test", "A"); len(got) != len(wantTCP) {
+		t.Fatalf("TCP big answer count = %d, want %d: %v", len(got), len(wantTCP), got)
+	}
+	waitMembers(t, ipsetName(g.ID, false), append(wantUDP, wantTCP...)...)
+
+	if got := query(t, "v6.big.nfq.test", "AAAA"); len(got) != 1 || got[0] != "2001:db8:77::1" {
+		t.Fatalf("AAAA answer = %v", got)
+	}
+	if ipv6Supported {
+		waitMembers(t, ipsetName(g.ID, true), "2001:db8:77::1")
 	}
 }
 

@@ -1,0 +1,198 @@
+//go:build testing
+
+package magitrickle
+
+import (
+	"context"
+	"net"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"magitrickle/constant"
+	"magitrickle/models"
+	"magitrickle/utils/iptables"
+	"magitrickle/utils/netfilterTools"
+
+	"github.com/vishvananda/netlink"
+)
+
+func newFakeHelper(t *testing.T) (*netfilterTools.Helper, *iptables.FakeIPTables) {
+	t.Helper()
+	fake := iptables.NewFakeIPTables(iptables.ProtocolIPv4)
+	ipt := iptables.NewIPTables(fake)
+	for _, tc := range [][2]string{
+		{"filter", "FORWARD"},
+		{"mangle", "PREROUTING"},
+		{"mangle", "POSTROUTING"},
+		{"nat", "PREROUTING"},
+		{"nat", "POSTROUTING"},
+		{"nat", "OUTPUT"},
+	} {
+		_ = ipt.RegisterChainPatch(tc[0], tc[1])
+	}
+	return &netfilterTools.Helper{
+		ChainPrefix: "MT_",
+		IpsetPrefix: "mt_",
+		IPTables4:   ipt,
+	}, fake
+}
+
+func TestDNSInterceptionModes(t *testing.T) {
+	restoreDelay := iptables.SetCommitRetryDelay(0)
+	t.Cleanup(restoreDelay)
+
+	nfh, fake := newFakeHelper(t)
+	cfg := constant.DefaultAppConfig
+	cfg.DNSProxy.Host = models.AppConfigDNSProxyServer{Address: "127.0.0.1", Port: 0}
+	cfg.DNSProxy.Mode = models.DNSModeProxy
+	cfg.DNSProxy.DisableRemap53 = false
+
+	a := &App{nfHelper: nfh}
+	a.config.Store(&cfg)
+
+	addrs := []netlink.Addr{{IPNet: &net.IPNet{IP: net.IPv4(192, 168, 1, 1), Mask: net.CIDRMask(24, 32)}}}
+
+	// 1. Proxy mode with PortRemap enabled
+	ctx, cancel := context.WithCancel(context.Background())
+	errChan := make(chan error, 4)
+	stop, err := a.startDNSInterception(ctx, errChan, addrs)
+	if err != nil {
+		cancel()
+		t.Fatalf("startDNSInterception(proxy): %v", err)
+	}
+	if !fake.ChainExists("nat", "MT_DNSOR") {
+		t.Error("MT_DNSOR chain not created in proxy mode")
+	}
+	stop()
+	cancel()
+	if a.dnsMITM != nil {
+		_ = a.dnsMITM.Close()
+	}
+	if fake.ChainExists("nat", "MT_DNSOR") {
+		t.Error("MT_DNSOR chain not cleaned up on stop")
+	}
+
+	// 2. Auto mode + DisableRemap53=true forces proxy mode without PortRemap.
+	cfg2 := cfg
+	cfg2.DNSProxy.Mode = models.DNSModeAuto
+	cfg2.DNSProxy.DisableRemap53 = true
+	a.config.Store(&cfg2)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	stop2, err := a.startDNSInterception(ctx2, errChan, addrs)
+	if err != nil {
+		cancel2()
+		t.Fatalf("startDNSInterception(auto+disableRemap53): %v", err)
+	}
+	if fake.ChainExists("nat", "MT_DNSOR") {
+		t.Error("MT_DNSOR should not be created when DisableRemap53=true")
+	}
+	stop2()
+	cancel2()
+	if a.dnsMITM != nil {
+		_ = a.dnsMITM.Close()
+	}
+
+	// When unprivileged, NFQUEUE open fails: Mode=nfqueue returns error, Mode=auto falls back to proxy.
+	if os.Geteuid() != 0 {
+		cfg3 := cfg
+		cfg3.DNSProxy.Mode = models.DNSModeNFQueue
+		a.config.Store(&cfg3)
+		if _, err := a.startDNSInterception(context.Background(), errChan, addrs); err == nil {
+			t.Error("Mode=nfqueue succeeded without privileges")
+		}
+
+		cfg4 := cfg
+		cfg4.DNSProxy.Mode = models.DNSModeAuto
+		cfg4.DNSProxy.DisableRemap53 = false
+		a.config.Store(&cfg4)
+		ctx4, cancel4 := context.WithCancel(context.Background())
+		stop4, err := a.startDNSInterception(ctx4, errChan, addrs)
+		if err != nil {
+			cancel4()
+			t.Fatalf("Mode=auto fallback failed: %v", err)
+		}
+		stop4()
+		cancel4()
+		if a.dnsMITM != nil {
+			_ = a.dnsMITM.Close()
+		}
+	}
+}
+
+func TestStartFakeIPAndForceCommitAndInterfaceEvents(t *testing.T) {
+	restoreDelay := iptables.SetCommitRetryDelay(0)
+	t.Cleanup(restoreDelay)
+
+	nfh, fake := newFakeHelper(t)
+	cfg := constant.DefaultAppConfig
+	cfg.DNSProxy.FakeIP.Enabled = false
+	a := &App{nfHelper: nfh}
+	a.config.Store(&cfg)
+
+	// startFakeIP disabled -> no-op
+	stop, err := a.startFakeIP(context.Background())
+	if err != nil || a.fakeIP != nil {
+		t.Fatalf("disabled startFakeIP = (%v, %v)", a.fakeIP, err)
+	}
+	stop()
+
+	// startFakeIP invalid pool -> error
+	cfg.DNSProxy.FakeIP.Enabled = true
+	cfg.DNSProxy.FakeIP.Pool = []string{"not-a-cidr"}
+	a.config.Store(&cfg)
+	if _, err := a.startFakeIP(context.Background()); err == nil {
+		t.Fatal("startFakeIP with bad pool succeeded")
+	}
+
+	// startFakeIP valid dual-stack pool on IPv4-only helper filters out IPv6 and creates FAKEIP chain.
+	cfg.DNSProxy.FakeIP.Pool = []string{"198.19.0.0/16", "2001:2::/112"}
+	a.config.Store(&cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	stop, err = a.startFakeIP(ctx)
+	if err != nil || a.fakeIP == nil || !nfh.FakeIP {
+		cancel()
+		t.Fatalf("enabled startFakeIP = (%v, %v)", a.fakeIP, err)
+	}
+	if !fake.ChainExists("nat", "MT_FAKEIP") {
+		t.Error("MT_FAKEIP chain not created")
+	}
+	cancel()
+	stop()
+	if fake.ChainExists("nat", "MT_FAKEIP") {
+		t.Error("MT_FAKEIP chain not removed by stop")
+	}
+
+	// ForceCommitIPTables: nil helper -> nil; real fake helper -> commits and invokes requestRetry.
+	if err := (&App{}).ForceCommitIPTables(); err != nil {
+		t.Fatalf("ForceCommitIPTables(nil) = %v", err)
+	}
+	var retried atomic.Int32
+	trigger := func() { retried.Add(1) }
+	a.requestRetry.Store(&trigger)
+	if err := a.ForceCommitIPTables(); err != nil || retried.Load() != 1 {
+		t.Fatalf("ForceCommitIPTables = (%v, retried=%d)", err, retried.Load())
+	}
+
+	// applyInterfaceEvents & refreshLinks with enabled router
+	router := nfh.Router("ROUTING")
+	if err := router.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	a.router = router
+	events := newInterfaceEvents()
+	events.putLink("wg0", netlink.LinkUpdate{Link: &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "wg0"}}})
+	if hadAddrs := a.applyInterfaceEvents(events); hadAddrs {
+		t.Error("applyInterfaceEvents without addrs returned true")
+	}
+	events.putAddr("wg0", netlink.AddrUpdate{LinkIndex: 1, NewAddr: true})
+	if hadAddrs := a.applyInterfaceEvents(events); !hadAddrs {
+		t.Error("applyInterfaceEvents with addrs returned false")
+	}
+	a.refreshLinks()
+	_ = router.Disable()
+
+	// Brief yield so startDNSListeners goroutines finish closing cleanly if any.
+	time.Sleep(time.Millisecond)
+}
