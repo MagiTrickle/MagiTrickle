@@ -36,7 +36,7 @@ func expectDSCPPath(t *testing.T, what, addr string, dscp int, server string) {
 func TestDSCPNetfilterRules(t *testing.T) {
 	// Runs on every target (including Keenetic kernels without veth) to verify xt_dscp autoload and iptables-restore.
 	newVPN(t, "nwg5")
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 
 	g := api.CreateGroup(t, Group{
 		Name:      "qos-rules",
@@ -92,7 +92,7 @@ func TestDSCPNetfilterRules(t *testing.T) {
 
 func TestDSCPRouting(t *testing.T) {
 	fakeIPNetwork(t)
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 
 	g := api.CreateGroup(t, Group{
 		Name:      "qos-vpn",
@@ -150,7 +150,7 @@ func TestDSCPRouting(t *testing.T) {
 
 func TestDSCPPriorityWithSubnet(t *testing.T) {
 	fakeIPNetwork(t)
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 
 	dscpGroup := api.CreateGroup(t, Group{
 		Name:      "dscp-low",

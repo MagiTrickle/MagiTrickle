@@ -657,7 +657,7 @@ func (d *Daemon) CountLog(pattern string) int {
 func StopAll(t testing.TB) {
 	t.Helper()
 	stopSharedDaemon()
-	if _, err := rt.Run(initd + " stop >/dev/null 2>&1; if pidof magitrickled >/dev/null 2>&1; then killall magitrickled 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pidof magitrickled >/dev/null || exit 0; sleep 1; done; killall -9 magitrickled; fi"); err != nil {
+	if _, err := rt.Run("if pidof magitrickled >/dev/null 2>&1; then " + initd + " stop >/dev/null 2>&1; killall magitrickled 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pidof magitrickled >/dev/null || exit 0; sleep 1; done; killall -9 magitrickled; fi"); err != nil {
 		t.Logf("stopAll: %v", err)
 	}
 }
