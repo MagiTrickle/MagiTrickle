@@ -308,22 +308,21 @@ func TestMissingIPRuleRestored(t *testing.T) {
 	rt.MustRun(t, "ip rule add pref 500 from 198.51.100.77 lookup 200")
 	t.Cleanup(func() { rt.Run("ip rule del pref 500 from 198.51.100.77 lookup 200") })
 
-	UseDaemon(t, DaemonConfig{ShowAll: true})
+	d := UseDaemon(t, DaemonConfig{ShowAll: true})
 	api.CreateGroup(t, Group{Name: "rule-heal", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "fwmark ip rule", func() bool {
 		return strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark))
 	})
-	// Let the 2s startup netlink debounce flush before deleting the rule, otherwise Refresh() races with ip rule del.
-	time.Sleep(2500 * time.Millisecond)
+	// Let startup syncKeeneticPolicy + 2s netlink debounce flush before deleting the rule.
+	time.Sleep(3 * time.Second)
 
-	rt.MustRun(t, fmt.Sprintf(`prio=$(ip rule | awk '/0x%x/ {gsub(":", "", $1); print $1; exit}'); ip rule del pref "$prio" 2>/dev/null || ip rule del priority "$prio"`, firstMark))
-	if strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark)) {
-		t.Fatal("failed to delete ip rule for test")
-	}
+	// Delete and verify absence in one SSH call so a concurrent netlink/NDM event cannot race between two SSH sessions.
+	rt.MustRun(t, fmt.Sprintf(`prio=$(ip rule | awk '/0x%x/ {gsub(":", "", $1); print $1; exit}'); [ -n "$prio" ] && (ip rule del pref "$prio" 2>/dev/null || ip rule del priority "$prio") && ! ip rule | grep -q '0x%x'`, firstMark, firstMark))
 
 	if code := api.Status(t, "POST", "/system/hooks/netfilterd", map[string]string{"type": "iptables", "table": "mangle"}); code != 200 {
 		t.Fatalf("netfilterd hook = %d, want 200", code)
 	}
+	d.WaitLog(`restored missing ip rule`, 10*time.Second)
 	WaitFor(t, 10*time.Second, "ip rule restored", func() bool {
 		return strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark))
 	})
