@@ -1,7 +1,10 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,7 +14,7 @@ import (
 )
 
 func TestCNAMEChain(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "cname", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Type: "namespace", Rule: "cn.dns.test", Enable: true}}})
 	SetZone(t,
@@ -58,7 +61,7 @@ func TestIPSetTimeoutIsTTLPlusAdditional(t *testing.T) {
 
 func TestIPv6AndDropAAAA(t *testing.T) {
 	t.Run("AAAA dropped from response by default", func(t *testing.T) {
-		StartDaemon(t, DaemonConfig{ShowAll: true})
+		UseDaemon(t, DaemonConfig{ShowAll: true})
 		g := api.CreateGroup(t, Group{Name: "v6", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 			{Type: "domain", Rule: "v6.dns.test", Enable: true}}})
 		SetZone(t,
@@ -91,7 +94,7 @@ func TestIPv6AndDropAAAA(t *testing.T) {
 
 func TestFakePTR(t *testing.T) {
 	t.Run("answers NXDOMAIN without asking upstream", func(t *testing.T) {
-		d := StartDaemon(t, DaemonConfig{ShowAll: true})
+		d := UseDaemon(t, DaemonConfig{ShowAll: true})
 		SetZone(t, ZoneRecord{Name: "9.113.0.203.in-addr.arpa", Type: "A", Value: "1.2.3.4"}) // would answer if asked
 		if st := queryRcode(t, "9.113.0.203.in-addr.arpa", "PTR"); st != "NXDOMAIN" {
 			t.Errorf("status = %s", st)
@@ -108,7 +111,7 @@ func TestFakePTR(t *testing.T) {
 }
 
 func TestNXDOMAINNotRouted(t *testing.T) {
-	d := StartDaemon(t, DaemonConfig{ShowAll: true})
+	d := UseDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "nx", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Type: "namespace", Rule: "nx.dns.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "gone.nx.dns.test", Type: "NXDOMAIN"})
@@ -122,7 +125,7 @@ func TestNXDOMAINNotRouted(t *testing.T) {
 }
 
 func TestDNSOverTCP(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "tcp", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Type: "domain", Rule: "tcp.dns.test", Enable: true}}})
 	SetZone(t, ZoneRecord{Name: "tcp.dns.test", Type: "A", Value: "203.0.113.54"})
@@ -136,7 +139,7 @@ func TestDNSOnIPv6Listener(t *testing.T) {
 	if _, err := rt.Run("ip -6 addr show dev lo | grep -q '::1'"); err != nil {
 		t.Skip("IPv6 loopback ::1 is not available")
 	}
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	SetZone(t, ZoneRecord{Name: "six.dns.test", Type: "A", Value: "203.0.113.55"})
 	out := rt.MustRun(t, "dig +short +time=3 +tries=1 -p 3553 @::1 six.dns.test A")
 	if strings.TrimSpace(out) != "203.0.113.55" {
@@ -145,7 +148,7 @@ func TestDNSOnIPv6Listener(t *testing.T) {
 }
 
 func TestManyParallelQueries(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	g := api.CreateGroup(t, Group{Name: "par", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Type: "namespace", Rule: "par.dns.test", Enable: true}}})
 	const n = 60
@@ -193,8 +196,120 @@ func TestUnreachableUpstream(t *testing.T) {
 }
 
 func TestRequestLogging(t *testing.T) {
-	d := StartDaemon(t, DaemonConfig{ShowAll: true})
+	d := UseDaemon(t, DaemonConfig{ShowAll: true})
 	SetZone(t, ZoneRecord{Name: "log.dns.test", Type: "A", Value: "203.0.113.56"})
 	query(t, "log.dns.test", "A")
 	d.WaitLog(`requested record.*name=log\.dns\.test\.`, 5*time.Second)
+}
+
+// Rapid API mutations (creating/updating/switching/deleting groups) concurrent with live DNS traffic
+// must not crash the daemon, return 500s, or leave orphaned kernel rules.
+func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
+	d := UseDaemon(t, DaemonConfig{ShowAll: true})
+	var zone []ZoneRecord
+	for i := 1; i <= 16; i++ {
+		zone = append(zone, ZoneRecord{
+			Name:  fmt.Sprintf("h%d.conc.dns.test", i),
+			Type:  "A",
+			Value: fmt.Sprintf("203.0.116.%d", i),
+		})
+	}
+	SetZone(t, zone...)
+
+	g := api.CreateGroup(t, Group{
+		Name:      "conc",
+		Interface: wan,
+		Enable:    ptr(true),
+		Rules:     &[]Rule{{Type: "namespace", Rule: "conc.dns.test", Enable: true}},
+	})
+
+	stopDNS := make(chan struct{})
+	var stopOnce sync.Once
+	var wg sync.WaitGroup
+	stopWorkers := func() {
+		stopOnce.Do(func() {
+			close(stopDNS)
+			wg.Wait()
+		})
+	}
+	defer stopWorkers()
+
+	dnsErrs := make(chan error, 64)
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			for i := 0; ; i++ {
+				select {
+				case <-stopDNS:
+					return
+				default:
+				}
+				name := fmt.Sprintf("h%d.conc.dns.test", (worker*4+i)%16+1)
+				r, err := exchange("udp", name, "A")
+				if err != nil {
+					// QEMU TCG MIPS can stall >9s during concurrent iptables-restore; retry once on timeout.
+					var netErr net.Error
+					if errors.As(err, &netErr) && netErr.Timeout() {
+						select {
+						case <-stopDNS:
+							return
+						default:
+							r, err = exchange("udp", name, "A")
+						}
+					}
+				}
+				if err != nil || r.Rcode != dns.RcodeSuccess {
+					select {
+					case dnsErrs <- fmt.Errorf("%s: r=%v err=%v", name, r, err):
+					default:
+					}
+					return
+				}
+				select {
+				case <-stopDNS:
+					return
+				case <-ticker.C:
+				}
+			}
+		}(w)
+	}
+
+	ifaces := []string{wan, lanIface}
+	for i := 0; i < 12; i++ {
+		g.Interface = ifaces[i%len(ifaces)]
+		if c := api.Status(t, "PUT", "/groups/"+g.ID, g); c != 200 {
+			t.Fatalf("PUT group iter %d = %d, want 200", i, c)
+		}
+		tmp := api.CreateGroup(t, Group{
+			Name:      fmt.Sprintf("tmp-%d", i),
+			Interface: wan,
+			Enable:    ptr(true),
+			Rules:     &[]Rule{{Type: "subnet", Rule: fmt.Sprintf("198.51.100.%d", i+10), Enable: true}},
+		})
+		if c := api.Status(t, "DELETE", "/groups/"+tmp.ID, nil); c != 200 {
+			t.Fatalf("DELETE tmp group iter %d = %d, want 200", i, c)
+		}
+	}
+
+	stopWorkers()
+	close(dnsErrs)
+	for err := range dnsErrs {
+		t.Errorf("concurrent DNS failed: %v", err)
+	}
+	if d.Exited() {
+		t.Fatal("daemon died during concurrent API + DNS traffic")
+	}
+
+	// Clean up and verify only our final group exists with no leaked chains or ipsets.
+	query(t, "h1.conc.dns.test", "A")
+	WaitFor(t, 5*time.Second, "final group member", func() bool {
+		return slices.Contains(ipsetMembers(t, ipsetName(g.ID, false)), "203.0.116.1")
+	})
+	api.OK(t, "DELETE", "/groups/"+g.ID, nil, nil)
+	WaitFor(t, 5*time.Second, "all conc sets gone", func() bool {
+		return len(snapshot(t).sets) == 0
+	})
 }

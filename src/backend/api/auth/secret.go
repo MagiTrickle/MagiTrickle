@@ -19,6 +19,7 @@ var (
 	secretOnce  sync.Once
 	secretValue []byte
 	secretErr   error
+	secretDir   = constant.AppStateDir
 )
 
 func LoadAppSecret() ([]byte, error) {
@@ -29,7 +30,7 @@ func LoadAppSecret() ([]byte, error) {
 }
 
 func loadOrCreateSecret() ([]byte, error) {
-	secretPath := filepath.Join(constant.AppStateDir, secretFileName)
+	secretPath := filepath.Join(secretDir, secretFileName)
 	data, err := os.ReadFile(secretPath)
 	if err == nil {
 		trimmed := strings.TrimSpace(string(data))
@@ -51,7 +52,7 @@ func loadOrCreateSecret() ([]byte, error) {
 		return nil, fmt.Errorf("failed to generate auth secret: %w", err)
 	}
 	encoded := base64.StdEncoding.EncodeToString(secret)
-	if err := os.MkdirAll(constant.AppStateDir, 0700); err != nil {
+	if err := os.MkdirAll(secretDir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create auth secret dir: %w", err)
 	}
 	if err := os.WriteFile(secretPath, []byte(encoded), 0600); err != nil {

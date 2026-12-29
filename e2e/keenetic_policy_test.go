@@ -312,6 +312,15 @@ func TestKeeneticRawOutGuard(t *testing.T) {
 		}
 
 		// Simulate Keenetic's _NDM_HOTSPOT_PREROUTING_MANGL marking the included client with policyMark.
+		// Route policyMark-tagged test packets through table main (254) instead of Policy0's table
+		// (which routes via ISP, not mtdir0), so a non-dropped policy-marked packet reaches mtdir1.
+		policyRuleFwd := "pref 1 fwmark " + policyMark + "/0xfffffff to " + cdnAddr4 + "/32 lookup 254"
+		policyRuleRev := "pref 2 fwmark " + policyMark + "/0xfffffff to 198.18.1.0/24 lookup 254"
+		rt.MustRun(t, "ip rule add "+policyRuleFwd+" && ip rule add "+policyRuleRev)
+		t.Cleanup(func() {
+			rt.Run("ip rule del " + policyRuleFwd + "; ip rule del " + policyRuleRev)
+		})
+
 		markRule := "PREROUTING 1 -i mtlan0 -j MARK --set-mark " + policyMark
 		rt.MustRun(t, "iptables -t mangle -I "+markRule)
 		t.Cleanup(func() { rt.Run("iptables -t mangle -D PREROUTING -i mtlan0 -j MARK --set-mark " + policyMark) })
@@ -335,6 +344,44 @@ func TestKeeneticRawOutGuard(t *testing.T) {
 		})
 		if got := askCDN(cdnAddr4); got != answerOf("mtvpn1", cdnAddr4) {
 			t.Errorf("included client after netfilterd restore = %q, want vpn %q", got, answerOf("mtvpn1", cdnAddr4))
+		}
+
+		// Exclude mode: marked (excluded) client must pass direct even during NDM mangle wipe,
+		// while unmarked (included) client is routed to VPN and guarded by raw_out during a wipe.
+		api.OK(t, "PUT", "/keenetic/policy", map[string]any{
+			"enabled":   true,
+			"policy_id": policyID,
+			"mode":      "exclude",
+		}, nil)
+		exclLines := mtRules(t, "raw_out", false)
+		if !containsLine(exclLines, "-A MT_ROUTING -m mark --mark "+policyMark+"/0xfffffff -j RETURN") {
+			t.Errorf("exclude mode missing policy-mark RETURN in raw_out:\n%s", strings.Join(exclLines, "\n"))
+		}
+
+		// Marked client is excluded -> reaches direct path normally and during mangle wipe.
+		if got := askCDN(cdnAddr4); got != answerOf("mtdir1", cdnAddr4) {
+			t.Errorf("excluded client in exclude mode = %q, want direct %q", got, answerOf("mtdir1", cdnAddr4))
+		}
+		rt.MustRun(t, "iptables -t mangle -D PREROUTING ! -i lo -j MT_ROUTING")
+		if got := askCDN(cdnAddr4); got != answerOf("mtdir1", cdnAddr4) {
+			t.Errorf("excluded client blocked during mangle wipe = %q, want direct %q", got, answerOf("mtdir1", cdnAddr4))
+		}
+
+		// Remove policy mark -> client is now included in exclude mode -> blocked by raw_out while MT_ROUTING is gone.
+		rt.MustRun(t, "iptables -t mangle -D PREROUTING -i mtlan0 -j MARK --set-mark "+policyMark)
+		if got := askCDN(cdnAddr4); !strings.HasPrefix(got, "no answer") {
+			t.Errorf("included client in exclude mode leaked during mangle wipe: got %q, want blocked by raw_out", got)
+		}
+
+		// Restore mangle via netfilter.d -> unmarked client resumes VPN routing.
+		if code := api.Status(t, "POST", "/system/hooks/netfilterd", map[string]string{"type": "iptables", "table": "mangle"}); code != 200 {
+			t.Fatalf("netfilterd hook (exclude) = %d, want 200", code)
+		}
+		WaitFor(t, 5*time.Second, "MT_ROUTING restored (exclude)", func() bool {
+			return containsLine(mtRules(t, "mangle", false), "-A PREROUTING ! -i lo -j MT_ROUTING")
+		})
+		if got := askCDN(cdnAddr4); got != answerOf("mtvpn1", cdnAddr4) {
+			t.Errorf("included client in exclude mode after restore = %q, want vpn %q", got, answerOf("mtvpn1", cdnAddr4))
 		}
 	}
 

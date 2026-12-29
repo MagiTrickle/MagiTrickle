@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/vishvananda/netlink"
 )
 
@@ -13,10 +14,17 @@ func TestRetryLoopMergesBurstOfRequests(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	requests := make(chan struct{}, 1)
 	var calls atomic.Int32
+	called := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		retryLoop(ctx, requests, time.Hour, 50*time.Millisecond, func() { calls.Add(1) })
+		retryLoop(ctx, requests, time.Hour, 5*time.Millisecond, func() {
+			calls.Add(1)
+			select {
+			case called <- struct{}{}:
+			default:
+			}
+		})
 	}()
 
 	// Пачка запросов, как при переподключении интерфейса.
@@ -25,9 +33,13 @@ func TestRetryLoopMergesBurstOfRequests(t *testing.T) {
 		case requests <- struct{}{}:
 		default:
 		}
-		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-called:
+	case <-time.After(time.Second):
+		t.Fatal("retry was not called")
+	}
+	time.Sleep(15 * time.Millisecond)
 	if got := calls.Load(); got != 1 {
 		t.Errorf("burst of requests caused %d retries, want 1", got)
 	}
@@ -84,6 +96,10 @@ func TestInterfaceEventsKeepLatestPerInterface(t *testing.T) {
 }
 
 func TestWatchUpdatesResubscribesAfterClose(t *testing.T) {
+	oldDelay := netlinkResubscribeDelay
+	netlinkResubscribeDelay = time.Millisecond
+	t.Cleanup(func() { netlinkResubscribeDelay = oldDelay })
+
 	ctx, cancel := context.WithCancel(context.Background())
 	first, firstDone := make(chan int, 1), make(chan struct{})
 	second, secondDone := make(chan int, 1), make(chan struct{})
@@ -123,6 +139,40 @@ func TestWatchUpdatesResubscribesAfterClose(t *testing.T) {
 		case <-ch:
 		case <-time.After(time.Second):
 			t.Errorf("%s was not closed", name)
+		}
+	}
+}
+
+func TestSetupLoggingLevels(t *testing.T) {
+	orig := zerolog.GlobalLevel()
+	t.Cleanup(func() { zerolog.SetGlobalLevel(orig) })
+
+	a, err := New()
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	for _, tc := range []struct {
+		level string
+		want  zerolog.Level
+	}{
+		{"trace", zerolog.TraceLevel},
+		{"debug", zerolog.DebugLevel},
+		{"info", zerolog.InfoLevel},
+		{"warn", zerolog.WarnLevel},
+		{"error", zerolog.ErrorLevel},
+		{"fatal", zerolog.FatalLevel},
+		{"panic", zerolog.PanicLevel},
+		{"nolevel", zerolog.NoLevel},
+		{"disabled", zerolog.Disabled},
+		{"", zerolog.InfoLevel},
+		{"nonsense", zerolog.InfoLevel},
+	} {
+		cfg := a.Config()
+		cfg.LogLevel = tc.level
+		a.config.Store(&cfg)
+		a.setupLogging()
+		if got := zerolog.GlobalLevel(); got != tc.want {
+			t.Errorf("setupLogging(%q): global level = %v, want %v", tc.level, got, tc.want)
 		}
 	}
 }

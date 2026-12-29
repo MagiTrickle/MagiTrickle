@@ -60,7 +60,11 @@ func (p udpPacket) frame() []byte {
 	binary.BigEndian.PutUint16(udp[2:], p.dst.Port())
 	binary.BigEndian.PutUint16(udp[4:], uint16(8+len(p.payload)))
 	udp = append(udp, p.payload...)
-	binary.BigEndian.PutUint16(udp[6:], checksum(src, dst, []byte{0, protoUDP}, udp[4:6], udp))
+	csum := checksum(src, dst, []byte{0, protoUDP}, udp[4:6], udp)
+	if csum == 0 {
+		csum = 0xffff
+	}
+	binary.BigEndian.PutUint16(udp[6:], csum)
 
 	var ip []byte
 	etherType := uint16(0x0800)

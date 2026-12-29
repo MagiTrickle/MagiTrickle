@@ -10,8 +10,7 @@ import (
 )
 
 func authedConfig() string {
-	return strings.Replace(DaemonConfig{ShowAll: true}.YAML(),
-		"    auth:\n      enabled: false\n", "    auth:\n      enabled: true\n", 1)
+	return DaemonConfig{ShowAll: true, Auth: true}.YAML()
 }
 
 func rawDo(t testing.TB, method, path, token string, body any) (int, []byte) {
@@ -91,7 +90,7 @@ func TestHTTPAuth(t *testing.T) {
 }
 
 func TestAuthDisabledRejectsLogin(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	code, body := rawDo(t, "GET", "/auth", "", nil)
 	if code != 200 || !strings.Contains(string(body), `"enabled":false`) {
 		t.Errorf("GET /auth = %d %s", code, body)
@@ -102,7 +101,7 @@ func TestAuthDisabledRejectsLogin(t *testing.T) {
 }
 
 func TestStaticFilesCannotEscapeSkinDir(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	for _, p := range []string{"/../../../../etc/passwd", "/%2e%2e/%2e%2e/%2e%2e/etc/passwd", "/..%2f..%2f..%2fetc/passwd"} {
 		req, _ := http.NewRequest("GET", "http://127.0.0.1:8081"+p, nil)
 		resp, err := http.DefaultClient.Do(req)
@@ -111,8 +110,8 @@ func TestStaticFilesCannotEscapeSkinDir(t *testing.T) {
 		}
 		data, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if strings.Contains(string(data), "root:") {
-			t.Errorf("GET %s leaked /etc/passwd", p)
+		if resp.StatusCode != http.StatusNotFound || strings.Contains(string(data), "root:") {
+			t.Errorf("GET %s = %d (leaked=%v)", p, resp.StatusCode, strings.Contains(string(data), "root:"))
 		}
 	}
 }

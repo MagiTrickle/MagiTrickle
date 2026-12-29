@@ -10,23 +10,24 @@ import (
 
 // A query to port 53 from a LAN client is redirected to MagiTrickle, which feeds the group's ipset.
 func TestLANClientDNSIsRedirectedToProxy(t *testing.T) {
-	for _, network := range []string{"tcp", "udp"} {
+	d := UseDaemon(t, DaemonConfig{ShowAll: true})
+	WaitFor(t, 5*time.Second, "DNSOR", func() bool { return jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR") })
+	for i, network := range []string{"tcp", "udp"} {
 		t.Run(network, func(t *testing.T) {
-			d := StartDaemon(t, DaemonConfig{ShowAll: true})
 			name := "lan-" + network + ".test"
-			g := api.CreateGroup(t, Group{Name: "lan", Interface: wan, Enable: ptr(true),
+			addr := []string{"203.0.113.120", "203.0.113.123"}[i]
+			g := api.CreateGroup(t, Group{Name: "lan-" + network, Interface: wan, Enable: ptr(true),
 				Rules: &[]Rule{{Type: "domain", Rule: name, Enable: true}}})
-			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: "203.0.113.120"})
-			WaitFor(t, 5*time.Second, "DNSOR", func() bool { return jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR") })
+			SetZone(t, ZoneRecord{Name: name, Type: "A", Value: addr})
 
 			r, err := exchange(network, name, "A")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(r.Answer) != 1 || r.Answer[0].(*dns.A).A.String() != "203.0.113.120" {
+			if len(r.Answer) != 1 || r.Answer[0].(*dns.A).A.String() != addr {
 				t.Fatalf("answer: %v", r.Answer)
 			}
-			waitMembers(t, ipsetName(g.ID, false), "203.0.113.120")
+			waitMembers(t, ipsetName(g.ID, false), addr)
 			// The client address the proxy saw is the emulated LAN host, not loopback: the packet really
 			// went through nat PREROUTING.
 			d.WaitLog(`requested record.*clientAddr=192\.168\.1\.\d+:\d+.*name=`+regexp.QuoteMeta(name), 5*time.Second)

@@ -9,7 +9,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// SetCommitRetryDelay overrides commitRetryDelay for tests in other packages.
+func SetCommitRetryDelay(d time.Duration) func() {
+	old := commitRetryDelay
+	commitRetryDelay = d
+	return func() { commitRetryDelay = old }
+}
 
 type FakeIPTables struct {
 	rules map[string]map[string][]Rule

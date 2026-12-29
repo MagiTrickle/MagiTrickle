@@ -39,6 +39,13 @@ umask 077
 type Manager struct {
 	lockDir string
 
+	// Optional overrides for unit tests; zero values use production defaults.
+	transport http.RoundTripper
+	geteuid   func() int
+	shellPath string
+	initPath  string
+	detect    func(string) (string, string, bool, bool)
+
 	mu     sync.Mutex
 	state  Status
 	cancel context.CancelFunc
@@ -53,14 +60,26 @@ func New() *Manager {
 }
 
 func (m *Manager) capability() (suffix, manager string, isAPK bool, reason string) {
-	suffix, manager, isAPK, ok := detectPlatform(constant.BuildTarget)
+	detect := detectPlatform
+	if m.detect != nil {
+		detect = m.detect
+	}
+	suffix, manager, isAPK, ok := detect(constant.BuildTarget)
 	if !ok {
 		return "", "", false, "Unsupported build target"
 	}
 	if _, ok := ParseVersion(constant.Version, installedRevision()); !ok {
 		return suffix, manager, isAPK, "Unknown installed version"
 	}
-	if os.Geteuid() != 0 || !isExecutable(installShell) || !isExecutable(manager) {
+	euid := os.Geteuid
+	if m.geteuid != nil {
+		euid = m.geteuid
+	}
+	shell := installShell
+	if m.shellPath != "" {
+		shell = m.shellPath
+	}
+	if euid() != 0 || !isExecutable(shell) || !isExecutable(manager) {
 		return suffix, manager, isAPK, "Installer unavailable"
 	}
 	return suffix, manager, isAPK, ""
@@ -208,7 +227,8 @@ func (m *Manager) runPrepare(ctx context.Context, req InstallRequest,
 	}
 
 	client := &http.Client{
-		Timeout: 180 * time.Second,
+		Timeout:   180 * time.Second,
+		Transport: m.transport,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 4 || !DownloadHostAllowed(r.URL.String()) {
 				return http.ErrUseLastResponse
@@ -312,8 +332,16 @@ func (m *Manager) runPrepare(ctx context.Context, req InstallRequest,
 	}
 
 	m.setStage("installing", "")
-	cmd := exec.Command(installShell, "-c", installCommand, "magitrickle-install",
-		managerPath, pkgPath, initScript, tmpDir, ext)
+	shell := installShell
+	if m.shellPath != "" {
+		shell = m.shellPath
+	}
+	initBin := initScript
+	if m.initPath != "" {
+		initBin = m.initPath
+	}
+	cmd := exec.Command(shell, "-c", installCommand, "magitrickle-install",
+		managerPath, pkgPath, initBin, tmpDir, ext)
 	cmd.Env = []string{
 		"PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"LC_ALL=C",

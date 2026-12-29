@@ -7,7 +7,7 @@ import (
 )
 
 func TestUpdateEndpoints(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 
 	var info struct {
 		InstalledVersion  string `json:"installed_version"`

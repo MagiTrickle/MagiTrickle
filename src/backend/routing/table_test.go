@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"magitrickle/models"
 	"magitrickle/rulesets"
@@ -845,5 +847,82 @@ func TestAddAddressesUsesBatchRouteAndSkipsPermanentHosts(t *testing.T) {
 	}
 	if ttl := route.v4[host4(1, 1, 1, 1)]; ttl != nil {
 		t.Fatalf("permanent host overwritten with ttl=%d", *ttl)
+	}
+}
+
+type slowSyncRoute struct {
+	mu    sync.Mutex
+	delay time.Duration
+	v4    map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout
+}
+
+func (r *slowSyncRoute) AddIPv4Subnet(s netfilterTools.IPv4Subnet, ttl netfilterTools.IPSetTimeout) error {
+	if r.delay > 0 {
+		time.Sleep(r.delay)
+	}
+	r.mu.Lock()
+	r.v4[s] = ttl
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *slowSyncRoute) AddIPv6Subnet(netfilterTools.IPv6Subnet, netfilterTools.IPSetTimeout) error {
+	return nil
+}
+
+type slowSyncRouter struct {
+	delay time.Duration
+}
+
+func (r slowSyncRouter) Prepare(specs []netfilterTools.RouteSpec, _ map[string]bool) ([]Route, error) {
+	out := make([]Route, len(specs))
+	for i := range specs {
+		out[i] = &slowSyncRoute{delay: r.delay, v4: make(map[netfilterTools.IPv4Subnet]netfilterTools.IPSetTimeout)}
+	}
+	return out, nil
+}
+func (r slowSyncRouter) Commit([]Route) error { return nil }
+
+func TestApplyDoesNotLivelockUnderContinuousDNS(t *testing.T) {
+	records := newRecords()
+	table := New(slowSyncRouter{delay: time.Millisecond}, records)
+	if err := table.Apply([]rulesets.RuleSet{ruleSet(1, "wg0", domain("example.com"))}); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(id byte) {
+			defer wg.Done()
+			ip := net.IPv4(1, 1, 1, id+1).To4()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				table.AddAddresses([]string{"example.com"}, []Address{{IP: ip, TTL: 300}})
+			}
+		}(byte(w))
+	}
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- table.Apply([]rulesets.RuleSet{ruleSet(1, "wg1", domain("example.com"))})
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Apply livelocked in replayJournal under continuous DNS traffic")
 	}
 }

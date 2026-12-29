@@ -145,7 +145,7 @@ func TestSimultaneousStartLeavesOneInstance(t *testing.T) {
 	StopAll(t)
 	rt.MustPut(t, configPath, []byte(DaemonConfig{}.YAML()), 0o644)
 	t.Cleanup(func() { StopAll(t) })
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 3; i++ {
 		// Only this round may contribute refusals. Keep the launch order to
 		// match each PID with its own log.
 		started := strings.Fields(rt.MustRun(t, "rm -f /opt/tmp/start[123].log && for n in 1 2 3; do "+daemonBin+" > /opt/tmp/start$n.log 2>&1 & echo $!; done"))

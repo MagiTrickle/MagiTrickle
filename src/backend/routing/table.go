@@ -83,7 +83,7 @@ type Table struct {
 	// journals — адреса, которые DNS добавил в маршрут, пока тот наполняется
 	// (см. fill).
 	journalMu sync.Mutex
-	journals  map[Route][]Address
+	journals  map[Route]map[netip.Addr]Address
 }
 
 // ApplyError — Apply выполнен не полностью.

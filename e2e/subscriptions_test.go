@@ -28,7 +28,7 @@ func createSub(t testing.TB, s Subscription) Subscription {
 }
 
 func TestSubscriptionSyncParsesAndRoutes(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "list1.txt", strings.Join([]string{
 		"# a comment",
 		"sub.example.org",
@@ -95,7 +95,7 @@ func TestSubscriptionSyncParsesAndRoutes(t *testing.T) {
 }
 
 func TestSubscriptionResyncKeepsRuleIDsAndDisabledState(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "list2.txt", "keep.example.org\ndrop.example.org\n")
 	sub := createSub(t, Subscription{Name: "resync", Interface: wan, Enable: ptr(true), URL: url})
 
@@ -138,7 +138,7 @@ func TestSubscriptionResyncKeepsRuleIDsAndDisabledState(t *testing.T) {
 }
 
 func TestSubscriptionSyncErrors(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	if c := api.Status(t, "POST", "/subscriptions/00000001/sync", nil); c != 404 {
 		t.Errorf("unknown subscription = %d", c)
 	}
@@ -156,23 +156,29 @@ func TestSubscriptionSyncErrors(t *testing.T) {
 	if c := api.Status(t, "POST", "/subscriptions", Subscription{Name: "nourl", Interface: wan}); c != 400 {
 		t.Errorf("subscription without url = %d", c)
 	}
-	// Failed syncs must not wipe previously fetched rules.
-	url := publishList(t, "list3.txt", "stay.example.org\n")
+	// Failed syncs must not wipe previously fetched rules or their live ipset members.
+	url := publishList(t, "list3.txt", "stay.example.org\n198.51.100.88\n")
 	sub3 := createSub(t, Subscription{Name: "stay", Interface: wan, Enable: ptr(true), URL: url})
 	api.OK(t, "POST", "/subscriptions/"+sub3.ID+"/sync", nil, nil)
+	waitMembers(t, subSet(sub3.ID, false), "198.51.100.88")
 	rt.MustRun(t, "rm /opt/tmp/www/list3.txt")
 	if c := api.Status(t, "POST", "/subscriptions/"+sub3.ID+"/sync", nil); c != 502 {
 		t.Errorf("sync of vanished list = %d", c)
 	}
 	for _, s := range api.Subscriptions(t) {
-		if s.ID == sub3.ID && (s.Rules == nil || len(*s.Rules) != 1) {
+		if s.ID == sub3.ID && (s.Rules == nil || len(*s.Rules) != 2) {
 			t.Errorf("rules lost after failed sync: %+v", s)
 		}
 	}
+	waitMembers(t, subSet(sub3.ID, false), "198.51.100.88")
+	// Once the upstream recovers, sync applies the new list and updates the live ipset.
+	publishList(t, "list3.txt", "stay.example.org\n198.51.100.89\n")
+	api.OK(t, "POST", "/subscriptions/"+sub3.ID+"/sync", nil, nil)
+	waitMembers(t, subSet(sub3.ID, false), "198.51.100.89")
 }
 
 func TestSubscriptionSyncWithURLOverride(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	a := publishList(t, "a.txt", "a.example.org\n")
 	b := publishList(t, "b.txt", "b.example.org\n")
 	sub := createSub(t, Subscription{Name: "override", Interface: wan, Enable: ptr(true), URL: a})
@@ -190,7 +196,7 @@ func TestSubscriptionSyncWithURLOverride(t *testing.T) {
 }
 
 func TestSubscriptionRulesPreview(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "preview.txt", "p1.example.org\n192.0.2.0/24\n")
 	var res struct{ Rules []SubRule }
 	api.OK(t, "GET", "/subscriptions/rules?url="+url, nil, &res)
@@ -209,7 +215,7 @@ func TestSubscriptionRulesPreview(t *testing.T) {
 }
 
 func TestSubscriptionFetchFollowsRedirects(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	// busybox httpd-style redirect via a tiny shell server on a second port
 	rt.MustPut(t, "/opt/tmp/redir.sh", []byte(`#!/bin/sh
 read line
@@ -300,7 +306,7 @@ func TestSubscriptionPersistsAcrossRestart(t *testing.T) {
 }
 
 func TestSubscriptionDeleteAndDisable(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	url := publishList(t, "del.txt", "198.51.100.0/24\n")
 	sub := createSub(t, Subscription{Name: "del", Interface: wan, Enable: ptr(true), URL: url})
 	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync", nil, nil)
@@ -317,7 +323,8 @@ func TestSubscriptionDeleteAndDisable(t *testing.T) {
 
 	api.OK(t, "DELETE", "/subscriptions/"+sub.ID, nil, nil)
 	WaitFor(t, 5*time.Second, "sets removed on delete", func() bool { return !ipsetExists(t, subSet(sub.ID, false)) })
-	if s := snapshot(t); count(s.mangle4, "sub-"+sub.ID) != 0 {
+	if s := snapshot(t); count(s.mangle4, sub.ID)+count(s.filter4, sub.ID)+count(s.nat4, sub.ID)+
+		count(s.mangle6, sub.ID)+count(s.filter6, sub.ID)+count(s.nat6, sub.ID) != 0 {
 		t.Errorf("iptables rules left for deleted subscription:\n%s", s)
 	}
 	if c := api.Status(t, "DELETE", "/subscriptions/"+sub.ID, nil); c != 404 {

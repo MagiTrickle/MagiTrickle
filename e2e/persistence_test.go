@@ -118,8 +118,8 @@ func TestMissingConfigStartsWithDefaults(t *testing.T) {
 	if d.Exited() {
 		t.Fatal("daemon died without config")
 	}
-	if got := api.Groups(t, false); got == nil && false {
-		t.Fatal()
+	if got := api.Groups(t, false); len(got) != 0 {
+		t.Errorf("default groups without config = %+v, want empty", got)
 	}
 	// First save creates the file.
 	api.Save(t)

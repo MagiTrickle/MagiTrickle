@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 )
 
 // Fake IP: domains that share one real address get addresses of their own, so routing one of them does not affect
@@ -88,7 +90,7 @@ func askCDN(addr string) string {
 	if strings.Contains(addr, ":") {
 		client = "2001:db8:1::2"
 	}
-	out, err := rt.Run("/opt/tmp/helper ask mtlan1 mtlan0 " + client + " " + addr + " 50")
+	out, err := rt.Run("/opt/tmp/helper ask mtlan1 mtlan0 " + client + " " + addr + " 15")
 	if err != nil {
 		return strings.TrimSpace("no answer " + out)
 	}
@@ -132,35 +134,41 @@ func vpnGroup(t *testing.T, name, ruleType, rule string) Group {
 func TestFakeIPSeparatesDomainsOnOneAddress(t *testing.T) {
 	fakeIPNetwork(t)
 	SetZone(t,
-		ZoneRecord{Name: "vpn.test", Type: "CNAME", Value: "cdn.test"},
-		ZoneRecord{Name: "direct.test", Type: "CNAME", Value: "cdn.test"},
+		ZoneRecord{Name: "vpn4.test", Type: "CNAME", Value: "cdn.test"},
+		ZoneRecord{Name: "direct4.test", Type: "CNAME", Value: "cdn.test"},
+		ZoneRecord{Name: "vpn6.test", Type: "CNAME", Value: "cdn.test"},
+		ZoneRecord{Name: "direct6.test", Type: "CNAME", Value: "cdn.test"},
 		ZoneRecord{Name: "cdn.test", Type: "A", Value: cdnAddr4},
 		ZoneRecord{Name: "cdn.test", Type: "AAAA", Value: cdnAddr6})
 
-	qtypes := []string{"A"}
+	cases := []struct{ qtype, vpnName, directName string }{
+		{"A", "vpn4.test", "direct4.test"},
+	}
 	if ipv6Supported {
-		qtypes = append(qtypes, "AAAA")
+		cases = append(cases, struct{ qtype, vpnName, directName string }{"AAAA", "vpn6.test", "direct6.test"})
 	}
 	for _, mode := range []string{"all", "routed"} {
-		for _, qtype := range qtypes {
-			t.Run(mode+"/"+qtype, func(t *testing.T) {
-				StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true, FakeIP: "{enabled: true, mode: " + mode + "}"})
-				vpnGroup(t, "vpn", "domain", "vpn.test")
+		t.Run(mode, func(t *testing.T) {
+			StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true, FakeIP: "{enabled: true, mode: " + mode + "}"})
+			for _, tc := range cases {
+				t.Run(tc.qtype, func(t *testing.T) {
+					vpnGroup(t, "vpn-"+tc.qtype, "domain", tc.vpnName)
 
-				vpn, direct := one(t, "vpn.test", qtype), one(t, "direct.test", qtype)
-				if !isFake(vpn) || isFake(direct) != (mode == "all") || vpn == direct {
-					t.Fatalf("vpn.test %s, direct.test %s", vpn, direct)
-				}
-				expectPath(t, "vpn.test", vpn, "mtvpn1")
-				expectPath(t, "direct.test", direct, "mtdir1")
+					vpn, direct := one(t, tc.vpnName, tc.qtype), one(t, tc.directName, tc.qtype)
+					if !isFake(vpn) || isFake(direct) != (mode == "all") || vpn == direct {
+						t.Fatalf("%s %s, %s %s", tc.vpnName, vpn, tc.directName, direct)
+					}
+					expectPath(t, tc.vpnName, vpn, "mtvpn1")
+					expectPath(t, tc.directName, direct, "mtdir1")
 
-				if mode == "all" {
-					// The client does not ask again: the rule must reach the address it already has.
-					vpnGroup(t, "later", "domain", "direct.test")
-					expectPath(t, "direct.test after adding a rule", direct, "mtvpn1")
-				}
-			})
-		}
+					if mode == "all" {
+						// The client does not ask again: the rule must reach the address it already has.
+						vpnGroup(t, "later-"+tc.qtype, "domain", tc.directName)
+						expectPath(t, tc.directName+" after adding a rule", direct, "mtvpn1")
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -213,6 +221,9 @@ func TestFakeIPCleanup(t *testing.T) {
 	d := StartDaemon(t, cfg)
 	vpnGroup(t, "clean", "domain", "clean.test")
 	addr := one(t, "clean.test", "A")
+	if !isFake(addr) {
+		t.Fatalf("expected fake address, got %s", addr)
+	}
 	if n := fakeJumps(t); n != 2 {
 		t.Fatalf("%d jumps to MT_FAKEIP, want PREROUTING and OUTPUT", n)
 	}
@@ -261,13 +272,65 @@ func TestFakeIPExpiry(t *testing.T) {
 	}
 }
 
+func assertHTTPSHints(t *testing.T, name string, wantHints bool) {
+	t.Helper()
+	r, err := exchange("udp", name, "HTTPS")
+	if err != nil {
+		t.Fatalf("HTTPS query %s: %v", name, err)
+	}
+	var found *dns.HTTPS
+	for _, rr := range r.Answer {
+		if h, ok := rr.(*dns.HTTPS); ok {
+			found = h
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("no HTTPS record in answer for %s: %v", name, r.Answer)
+	}
+	hasALPN, hasHint := false, false
+	for _, kv := range found.Value {
+		switch kv.(type) {
+		case *dns.SVCBAlpn:
+			hasALPN = true
+		case *dns.SVCBIPv4Hint, *dns.SVCBIPv6Hint:
+			hasHint = true
+		}
+	}
+	if !hasALPN {
+		t.Errorf("%s: alpn parameter lost in HTTPS RR: %v", name, found)
+	}
+	if hasHint != wantHints {
+		t.Errorf("%s: HTTPS address hints present = %v, want %v (%v)", name, hasHint, wantHints, found)
+	}
+}
+
+// HTTPS/SVCB records carrying ipv4hint/ipv6hint must have those hints stripped for FakeIP-eligible domains
+// so browsers cannot bypass FakeIP translation, while non-eligible domains keep their hints intact.
+func TestFakeIPStripsHTTPSAddrHints(t *testing.T) {
+	SetZone(t,
+		ZoneRecord{Name: "https.fake.test", Type: "HTTPS", Value: "1 . alpn=h2 ipv4hint=203.0.113.200 ipv6hint=2001:db8:200::1"},
+		ZoneRecord{Name: "plain.fake.test", Type: "HTTPS", Value: "1 . alpn=h2 ipv4hint=203.0.113.200 ipv6hint=2001:db8:200::1"},
+	)
+	StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true, FakeIP: "{enabled: true, mode: routed}"})
+	api.CreateGroup(t, Group{Name: "https", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Type: "domain", Rule: "https.fake.test", Enable: true}}})
+
+	assertHTTPSHints(t, "https.fake.test", false)
+	assertHTTPSHints(t, "plain.fake.test", true)
+}
+
 // The same over NFQUEUE, where the answer is rewritten in flight.
 func TestFakeIPNFQueue(t *testing.T) {
 	requireNFQueue(t)
 	fakeIPNetwork(t)
 	routerDNSFromZone(t)
-	SetZone(t, ZoneRecord{Name: "nfq-fake.test", Type: "A", Value: cdnAddr4},
-		ZoneRecord{Name: "nfq-plain.test", Type: "A", Value: cdnAddr4})
+	SetZone(t,
+		ZoneRecord{Name: "nfq-fake.test", Type: "A", Value: cdnAddr4},
+		ZoneRecord{Name: "nfq-plain.test", Type: "A", Value: cdnAddr4},
+		ZoneRecord{Name: "nfq-fake.test", Type: "HTTPS", Value: "1 . alpn=h2 ipv4hint=" + cdnAddr4},
+		ZoneRecord{Name: "nfq-plain.test", Type: "HTTPS", Value: "1 . alpn=h2 ipv4hint=" + cdnAddr4},
+	)
 	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
 	vpnGroup(t, "nfq", "domain", "nfq-fake.test")
 	fake := one(t, "nfq-fake.test", "A")
@@ -276,17 +339,19 @@ func TestFakeIPNFQueue(t *testing.T) {
 	}
 	expectPath(t, "nfq-fake.test", fake, "mtvpn1")
 	expectPath(t, "nfq-plain.test", one(t, "nfq-plain.test", "A"), "mtdir1")
+	assertHTTPSHints(t, "nfq-fake.test", false)
+	assertHTTPSHints(t, "nfq-plain.test", true)
 }
 
-// With disableRemap53 the router's own DNS server asks MagiTrickle, so the router itself gets fake addresses too.
+// With disableRemap53 the router's own DNS server asks MagiTrickle on port 3553, so the router itself gets fake addresses too.
 func TestFakeIPWorksForRouterItself(t *testing.T) {
 	SetZone(t, ZoneRecord{Name: "self.test", Type: "A", Value: "192.168.1.1"})
-	StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
+	StartDaemon(t, DaemonConfig{ShowAll: true, DisableRemap53: true, FakeIP: "{enabled: true, mode: routed}"})
 	api.CreateGroup(t, Group{Name: "self", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Type: "domain", Rule: "self.test", Enable: true}}})
-	addr := one(t, "self.test", "A")
+	addr := strings.TrimSpace(rt.MustRun(t, "dig +short +time=3 +tries=1 -p 3553 @127.0.0.1 self.test A"))
 	if !isFake(addr) {
-		t.Fatalf("answer: %s", addr)
+		t.Fatalf("answer from local port 3553: %q", addr)
 	}
 	// The WAN is offline: stand in for the default route a real router has.
 	rt.MustRun(t, "ip route add "+fakePool4+" dev "+wan)

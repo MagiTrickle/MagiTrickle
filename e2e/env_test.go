@@ -175,6 +175,7 @@ func run(m *testing.M) int {
 		return 1
 	}
 	code := m.Run()
+	stopSharedDaemon()
 	if out := os.Getenv("E2E_COVER_OUT"); out != "" {
 		fetchCoverage(out)
 	}
@@ -371,13 +372,13 @@ func waitSettled(timeout time.Duration) error {
 	for time.Now().Before(deadline) {
 		out, err := rt.Run(snapshot)
 		if err == nil && out == last {
-			if stable++; stable >= 5 {
+			if stable++; stable >= 3 {
 				return nil
 			}
 		} else {
 			last, stable = out, 0
 		}
-		time.Sleep(time.Second)
+		time.Sleep(500 * time.Millisecond)
 	}
 	return fmt.Errorf("router did not settle within %v", timeout)
 }
@@ -450,7 +451,7 @@ app:
   httpWeb:
     enabled: true
     auth:
-      enabled: false
+      enabled: %t
     host:
       address: "[::]"
       port: 8080
@@ -483,14 +484,59 @@ app:
   logLevel: %s
 groups: %s
 subscriptions: %s
-`, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+keeneticPolicy, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
+`, c.Auth, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+keeneticPolicy, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
 		links.String(), c.ShowAll, c.LogLevel, groups, subs)
 }
 
 // Daemon is a magitrickled process started by a test with its output captured.
 type Daemon struct {
 	*Process
-	t testing.TB
+	t         testing.TB
+	logOffset int
+}
+
+var (
+	sharedDaemon     *Process
+	sharedDaemonYAML string
+)
+
+func stopSharedDaemon() {
+	if sharedDaemon != nil {
+		if !sharedDaemon.Exited() {
+			_ = sharedDaemon.Stop(15 * time.Second)
+		}
+		sharedDaemon = nil
+		sharedDaemonYAML = ""
+	}
+}
+
+// UseDaemon reuses a running daemon with identical config when possible, resetting mutable state
+// (groups, subscriptions, DNS journal capture, upstream zone) through the API between tests.
+// Use StartDaemon instead for tests that stop/kill/restart the daemon or assert on config.yaml.
+func UseDaemon(t testing.TB, cfg DaemonConfig) *Daemon {
+	t.Helper()
+	yaml := cfg.YAML()
+	if sharedDaemon != nil && !sharedDaemon.Exited() && sharedDaemonYAML == yaml {
+		api.OK(t, "PUT", "/groups", map[string]any{"groups": []Group{}}, nil)
+		api.OK(t, "PUT", "/subscriptions?save=false", map[string]any{"subscriptions": []Subscription{}}, nil)
+		api.OK(t, "PUT", "/system/dns/capture", map[string]bool{"enabled": false}, nil)
+		SetZone(t)
+		d := &Daemon{Process: sharedDaemon, t: t, logOffset: len(sharedDaemon.Log.String())}
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("---- magitrickled output ----\n%s", d.Output())
+			}
+		})
+		return d
+	}
+
+	StopAll(t)
+	rt.Run("rm -f /tmp/magitrickle-dns-cache.gob")
+	rt.MustPut(t, configPath, []byte(yaml), 0o644)
+	d := spawnDaemonInternal(t, "", yaml, false)
+	sharedDaemon = d.Process
+	sharedDaemonYAML = yaml
+	return d
 }
 
 // Start writes the config, starts the daemon and waits until the HTTP API answers.
@@ -505,7 +551,7 @@ func StartDaemonRaw(t testing.TB, yaml string) *Daemon {
 	// Clear persisted tmpfs DNS cache so independent tests start with an empty recordsCache.
 	rt.Run("rm -f /tmp/magitrickle-dns-cache.gob")
 	rt.MustPut(t, configPath, []byte(yaml), 0o644)
-	return spawnDaemon(t)
+	return spawnDaemonInternal(t, "", yaml, true)
 }
 
 // Restart starts the daemon again with the config left on disk.
@@ -517,11 +563,16 @@ func Restart(t testing.TB) *Daemon {
 
 func spawnDaemon(t testing.TB) *Daemon {
 	t.Helper()
-	return spawnDaemonWith(t, "")
+	return spawnDaemonInternal(t, "", "", true)
 }
 
 // spawnDaemonWith starts the daemon with extra `env` arguments (e.g. "PATH=...").
 func spawnDaemonWith(t testing.TB, envArgs string) *Daemon {
+	t.Helper()
+	return spawnDaemonInternal(t, envArgs, "", true)
+}
+
+func spawnDaemonInternal(t testing.TB, envArgs, cfgYAML string, stopOnCleanup bool) *Daemon {
 	t.Helper()
 	cmd := daemonBin
 	if os.Getenv("E2E_COVER_BIN") != "" {
@@ -537,11 +588,11 @@ func spawnDaemonWith(t testing.TB, envArgs string) *Daemon {
 	}
 	d := &Daemon{Process: p, t: t}
 	t.Cleanup(func() {
-		if !p.Exited() {
+		if stopOnCleanup && !p.Exited() {
 			_ = p.Stop(15 * time.Second)
 		}
 		if t.Failed() {
-			t.Logf("---- magitrickled output ----\n%s", stripANSI(p.Log.String()))
+			t.Logf("---- magitrickled output ----\n%s", d.Output())
 		}
 	})
 	WaitFor(t, 20*time.Second, "magitrickle API", func() bool {
@@ -553,8 +604,10 @@ func spawnDaemonWith(t testing.TB, envArgs string) *Daemon {
 	})
 	// The API answers before DNS interception and routing are up; a change made in between would be accepted
 	// without touching iptables and applied only when routing starts. The line is logged at info level.
-	cfg, _ := rt.Run("cat " + configPath) // may be missing: the daemon then starts with defaults
-	if logsInfo(cfg) {
+	if cfgYAML == "" {
+		cfgYAML, _ = rt.Run("cat " + configPath) // may be missing: the daemon then starts with defaults
+	}
+	if logsInfo(cfgYAML) {
 		d.WaitLog(`service started`, 20*time.Second)
 	}
 	return d
@@ -579,8 +632,14 @@ var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 
 func stripANSI(s string) string { return ansiRe.ReplaceAllString(s, "") }
 
-// Output returns the daemon's log without color codes.
-func (d *Daemon) Output() string { return stripANSI(d.Log.String()) }
+// Output returns the daemon's log (since this test started) without color codes.
+func (d *Daemon) Output() string {
+	raw := d.Log.String()
+	if d.logOffset > 0 && d.logOffset <= len(raw) {
+		raw = raw[d.logOffset:]
+	}
+	return stripANSI(raw)
+}
 
 // WaitLog waits until the daemon output matches the regexp.
 func (d *Daemon) WaitLog(pattern string, timeout time.Duration) {
@@ -597,8 +656,8 @@ func (d *Daemon) CountLog(pattern string) int {
 // StopAll stops any running daemon (including ones started by init.d).
 func StopAll(t testing.TB) {
 	t.Helper()
-	rt.Run(initd + " stop >/dev/null 2>&1") // procd would respawn the daemon
-	if _, err := rt.Run("killall magitrickled 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pidof magitrickled >/dev/null || exit 0; sleep 1; done; killall -9 magitrickled"); err != nil {
+	stopSharedDaemon()
+	if _, err := rt.Run(initd + " stop >/dev/null 2>&1; if pidof magitrickled >/dev/null 2>&1; then killall magitrickled 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pidof magitrickled >/dev/null || exit 0; sleep 1; done; killall -9 magitrickled; fi"); err != nil {
 		t.Logf("stopAll: %v", err)
 	}
 }

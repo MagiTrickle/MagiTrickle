@@ -133,21 +133,39 @@ func TestDisableFailsGracefullyWhenIPTablesIsBroken(t *testing.T) {
 	WaitFor(t, 5*time.Second, "chains", func() bool { return jumps(mtRules(t, "mangle", false), "MT_ROUTING", routeChain(g.ID)) == 1 })
 
 	failIPTables(t, true)
-	for name, call := range map[string]func() int{
-		"PUT group":    func() int { g.Name = "x"; return api.Status(t, "PUT", "/groups/"+g.ID, g) },
-		"DELETE group": func() int { return api.Status(t, "DELETE", "/groups/"+g.ID, nil) },
-		"PUT groups": func() int {
-			return api.Status(t, "PUT", "/groups", map[string]any{"groups": []Group{{Name: "n", Interface: wan}}})
-		},
+	// Renaming without changing routes/rules does not touch iptables and succeeds.
+	g.Name = "x"
+	if c := api.Status(t, "PUT", "/groups/"+g.ID, g); c != 200 {
+		t.Errorf("PUT group rename with broken iptables = %d, want 200", c)
+	}
+	// Mutations that must commit iptables fail with 500 and roll back in-memory state.
+	gDisable := g
+	gDisable.Enable = ptr(false)
+	for _, tc := range []struct {
+		name string
+		call func() int
+	}{
+		{"PUT disable group", func() int { return api.Status(t, "PUT", "/groups/"+g.ID, gDisable) }},
+		{"DELETE group", func() int { return api.Status(t, "DELETE", "/groups/"+g.ID, nil) }},
+		{"PUT groups", func() int {
+			return api.Status(t, "PUT", "/groups", map[string]any{"groups": []Group{{Name: "n", Interface: wan, Enable: ptr(true)}}})
+		}},
 	} {
-		t.Logf("%s with broken iptables = %d", name, call())
+		if c := tc.call(); c != 500 {
+			t.Errorf("%s with broken iptables = %d, want 500", tc.name, c)
+		}
+		groups := api.Groups(t, false)
+		if len(groups) != 1 || groups[0].ID != g.ID || groups[0].Enable == nil || !*groups[0].Enable {
+			t.Errorf("after failed %s: groups = %+v, want original enabled group %s", tc.name, groups, g.ID)
+		}
 	}
 	if d.Exited() {
 		t.Fatal("daemon died")
 	}
 	failIPTables(t, false)
-	if code, _, err := api.Do("GET", "/groups", nil); err != nil || code != 200 {
-		t.Errorf("API unavailable afterwards: %v %d", err, code)
+	api.OK(t, "DELETE", "/groups/"+g.ID, nil, nil)
+	if groups := api.Groups(t, false); len(groups) != 0 {
+		t.Errorf("group not deleted after recovery: %+v", groups)
 	}
 }
 
@@ -243,8 +261,8 @@ func TestConfigOptionsTakeEffect(t *testing.T) {
 	if !strings.Contains(out, "XT_DNSOR") || !strings.Contains(out, "--to-destination :4553") {
 		t.Errorf("DNS redirect ignores chainPrefix/port:\n%s", out)
 	}
-	if strings.Contains(rt.MustRun(t, "iptables-save | grep -c '^-A.* MT_' || true"), "1") {
-		t.Error("default MT_ prefix still in use")
+	if out := strings.TrimSpace(rt.MustRun(t, "iptables-save | grep -c '^-A.* MT_' || true")); out != "0" {
+		t.Errorf("default MT_ prefix still in use: %s rules", out)
 	}
 	// DNS listener moved to the configured port, and the set uses the configured prefix and mark.
 	if res := strings.TrimSpace(rt.MustRun(t, "dig +short +time=3 +tries=1 -p 4553 @127.0.0.1 opts.test A")); res != "203.0.113.98" {

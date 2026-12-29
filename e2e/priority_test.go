@@ -70,7 +70,7 @@ func TestPriorityDecidesWhereTheTrafficGoes(t *testing.T) {
 
 // Among groups with the same priority the later one in the list wins, as before priorities.
 func TestPriorityOrdersGroups(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	first := api.CreateGroup(t, Group{Name: "first", Interface: wan, Enable: ptr(true)})
 	second := api.CreateGroup(t, Group{Name: "second", Interface: wan, Enable: ptr(true)})
 	expectOrder := func(what string, ids ...string) {

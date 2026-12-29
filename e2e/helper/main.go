@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/miekg/dns"
 )
@@ -30,13 +32,26 @@ type Record struct {
 	NoFollow bool `json:"nofollow"`
 }
 
+var (
+	zoneMu   sync.Mutex
+	zoneRaw  []byte
+	zoneRecs []Record
+)
+
 func loadZone(path string) []Record {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
+	zoneMu.Lock()
+	defer zoneMu.Unlock()
+	if bytes.Equal(data, zoneRaw) {
+		return zoneRecs
+	}
 	var zone []Record
 	_ = json.Unmarshal(data, &zone)
+	zoneRaw = data
+	zoneRecs = zone
 	return zone
 }
 
@@ -55,6 +70,11 @@ func rr(r Record) dns.RR {
 		return &dns.AAAA{Hdr: hdr(dns.TypeAAAA), AAAA: net.ParseIP(r.Value)}
 	case "CNAME":
 		return &dns.CNAME{Hdr: hdr(dns.TypeCNAME), Target: dns.Fqdn(r.Value)}
+	case "HTTPS", "SVCB":
+		rec, err := dns.NewRR(fmt.Sprintf("%s %d IN %s %s", dns.Fqdn(r.Name), ttl, strings.ToUpper(r.Type), r.Value))
+		if err == nil {
+			return rec
+		}
 	}
 	return nil
 }

@@ -46,10 +46,17 @@ func TestA(t *testing.T) {
 	}
 }
 
-func TestDeprecated(t *testing.T) {
+func newWithClock() (*Records, func(time.Duration)) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	r := New()
+	r.nowFn = func() time.Time { return now }
+	return r, func(d time.Duration) { now = now.Add(d) }
+}
+
+func TestDeprecated(t *testing.T) {
+	r, advance := newWithClock()
 	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 0)
-	time.Sleep(time.Second)
+	advance(time.Nanosecond)
 	records := r.GetAddresses("example.com")
 	if records != nil {
 		t.Fatal("deprecated records")
@@ -124,7 +131,7 @@ func TestMultipleAddresses(t *testing.T) {
 }
 
 func TestAddressDeadlineUpdate(t *testing.T) {
-	r := New()
+	r, advance := newWithClock()
 	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 1)
 	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 60) // same IP, longer TTL
 
@@ -133,7 +140,7 @@ func TestAddressDeadlineUpdate(t *testing.T) {
 		t.Fatalf("expected 1 address, got %d", len(records))
 	}
 
-	time.Sleep(time.Second * 2)
+	advance(2 * time.Second)
 	records = r.GetAddresses("example.com")
 	if records == nil {
 		t.Fatal("address should still be valid after TTL update")
@@ -171,11 +178,11 @@ func TestAliasUpdate(t *testing.T) {
 }
 
 func TestAliasesWithExpiredAddress(t *testing.T) {
-	r := New()
+	r, advance := newWithClock()
 	r.AddAddress("1", []byte{1, 2, 3, 4}, 0)
 	r.AddAlias("2", "1", 60)
 
-	time.Sleep(time.Second)
+	advance(time.Second)
 	r.cleanupRecords()
 
 	aliases := r.GetAliases("1")
@@ -189,12 +196,12 @@ func TestAliasesWithExpiredAddress(t *testing.T) {
 }
 
 func TestExpiredAliasInChain(t *testing.T) {
-	r := New()
+	r, advance := newWithClock()
 	r.AddAddress("target", []byte{1, 2, 3, 4}, 60)
 	r.AddAlias("middle", "target", 0) // expires immediately
 	r.AddAlias("start", "middle", 60)
 
-	time.Sleep(time.Second)
+	advance(time.Second)
 
 	records := r.GetAddresses("start")
 	if records != nil {
@@ -254,11 +261,11 @@ func TestSelfAlias(t *testing.T) {
 }
 
 func TestPartialExpiredAddresses(t *testing.T) {
-	r := New()
+	r, advance := newWithClock()
 	r.AddAddress("example.com", []byte{1, 1, 1, 1}, 0)  // expires immediately
 	r.AddAddress("example.com", []byte{2, 2, 2, 2}, 60) // valid
 
-	time.Sleep(time.Second)
+	advance(time.Second)
 
 	records := r.GetAddresses("example.com")
 	if len(records) != 1 {
@@ -270,14 +277,14 @@ func TestPartialExpiredAddresses(t *testing.T) {
 }
 
 func TestCleanup(t *testing.T) {
-	r := New()
+	r, advance := newWithClock()
 	r.AddAddress("expired.com", []byte{1, 1, 1, 1}, 0)
 	r.AddAddress("valid.com", []byte{2, 2, 2, 2}, 60)
 	r.AddAlias("expired-alias.com", "valid.com", 0)
 	r.AddAlias("valid-alias.com", "valid.com", 60)
 	r.AddAlias("valid-expired-alias.com", "expired.com", 60)
 
-	time.Sleep(time.Second)
+	advance(time.Second)
 	r.cleanupRecords()
 
 	domains := r.ListKnownDomains()
