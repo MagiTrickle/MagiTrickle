@@ -69,6 +69,21 @@ func TestDSCPNetfilterRules(t *testing.T) {
 		}
 	}
 
+	// Updating DSCP rules on an active group must remove the old matchers and install the new ones.
+	api.OK(t, "PUT", "/groups/"+g.ID+"/rules", map[string]any{
+		"rules": []Rule{{Type: "dscp", Rule: "34", Enable: true}},
+	}, nil)
+	WaitFor(t, 5*time.Second, "DSCP mangle rules replaced", func() bool {
+		m := mtRules(t, "mangle", false)
+		return containsLine(m, "--dscp 0x22") && !containsLine(m, "--dscp 0x1a") && !containsLine(m, "--dscp 0x2e")
+	})
+	if ipv6Supported {
+		m6 := mtRules(t, "mangle", true)
+		if !containsLine(m6, "--dscp 0x22") || containsLine(m6, "--dscp 0x1a") || containsLine(m6, "--dscp 0x2e") {
+			t.Errorf("IPv6 mangle after DSCP replacement:\n%s", strings.Join(m6, "\n"))
+		}
+	}
+
 	api.OK(t, "PUT", "/groups/"+g.ID+"/rules", map[string]any{"rules": []Rule{}}, nil)
 	WaitFor(t, 5*time.Second, "DSCP rules removed", func() bool {
 		return !containsLine(mtRules(t, "mangle", false), "--dscp")
@@ -110,12 +125,27 @@ func TestDSCPRouting(t *testing.T) {
 		expectDSCPPath(t, "IPv6 unmarked DSCP 0", cdnAddr6, 0, "mtdir1")
 	}
 
+	// Updating DSCP rules on the active group switches live traffic to the new mark only.
+	api.OK(t, "PUT", "/groups/"+g.ID+"/rules", map[string]any{
+		"rules": []Rule{{Type: "dscp", Rule: "18", Enable: true}},
+	}, nil)
+	WaitFor(t, 5*time.Second, "DSCP rule updated to 18", func() bool {
+		m := mtRules(t, "mangle", false)
+		return containsLine(m, "--dscp 0x12") && !containsLine(m, "--dscp 0x1a") && !containsLine(m, "--dscp 0x2e")
+	})
+	expectDSCPPath(t, "IPv4 old DSCP 26 after update", cdnAddr4, 26, "mtdir1")
+	expectDSCPPath(t, "IPv4 new DSCP 18 after update", cdnAddr4, 18, "mtvpn1")
+	if ipv6Supported {
+		expectDSCPPath(t, "IPv6 old DSCP 26 after update", cdnAddr6, 26, "mtdir1")
+		expectDSCPPath(t, "IPv6 new DSCP 18 after update", cdnAddr6, 18, "mtvpn1")
+	}
+
 	// Removing the DSCP rule returns colored packets to the direct path.
 	api.OK(t, "PUT", "/groups/"+g.ID+"/rules", map[string]any{"rules": []Rule{}}, nil)
 	WaitFor(t, 5*time.Second, "DSCP rule removed", func() bool {
 		return !containsLine(mtRules(t, "mangle", false), "--dscp")
 	})
-	expectDSCPPath(t, "IPv4 after removing DSCP rule", cdnAddr4, 26, "mtdir1")
+	expectDSCPPath(t, "IPv4 after removing DSCP rule", cdnAddr4, 18, "mtdir1")
 }
 
 func TestDSCPPriorityWithSubnet(t *testing.T) {
