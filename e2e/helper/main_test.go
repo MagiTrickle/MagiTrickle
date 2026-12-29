@@ -57,3 +57,33 @@ func TestUDPFrameZeroChecksumNormalizedToFFFF(t *testing.T) {
 		t.Fatalf("IPv6 UDP checksum = 0x%04x, want 0xffff", got)
 	}
 }
+
+func TestUDPFrameSetsDSCP(t *testing.T) {
+	v4 := (udpPacket{
+		srcMAC:  net.HardwareAddr{0, 1, 2, 3, 4, 5},
+		dstMAC:  net.HardwareAddr{6, 7, 8, 9, 10, 11},
+		src:     netip.MustParseAddrPort("198.18.1.2:20000"),
+		dst:     netip.MustParseAddrPort("203.0.113.200:7777"),
+		dscp:    26,
+		payload: []byte(askPayload),
+	}).frame()
+	if got := v4[14+1]; got != 26<<2 {
+		t.Fatalf("IPv4 DSCP/TOS byte = 0x%02x, want 0x%02x", got, 26<<2)
+	}
+	if sum := checksum(v4[14 : 14+20]); sum != 0 {
+		t.Fatalf("IPv4 header checksum invalid: residual 0x%04x", sum)
+	}
+
+	v6 := (udpPacket{
+		srcMAC:  net.HardwareAddr{0, 1, 2, 3, 4, 5},
+		dstMAC:  net.HardwareAddr{6, 7, 8, 9, 10, 11},
+		src:     netip.MustParseAddrPort("[2001:db8:1::2]:20000"),
+		dst:     netip.MustParseAddrPort("[2001:db8:200::1]:7777"),
+		dscp:    46,
+		payload: []byte(askPayload),
+	}).frame()
+	tc := ((v6[14] & 0x0f) << 4) | (v6[14+1] >> 4)
+	if v6[14]>>4 != 6 || tc != 46<<2 {
+		t.Fatalf("IPv6 version=%d tc=0x%02x, want version=6 tc=0x%02x", v6[14]>>4, tc, 46<<2)
+	}
+}

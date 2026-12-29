@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 
@@ -16,7 +17,51 @@ const (
 	RuleTypeRegEx     string = "regex"
 	RuleTypeSubnet    string = "subnet"
 	RuleTypeSubnet6   string = "subnet6"
+	RuleTypeDSCP      string = "dscp"
 )
+
+// dscpClassValues maps standard non-zero RFC 2474/2597/3246/5865/8622 DSCP class names to 6-bit values.
+// CS0/BE (0) is intentionally excluded: matching DSCP 0 would capture all uncolored traffic.
+var dscpClassValues = map[string]uint8{
+	"le":   1,
+	"cs1":  8,
+	"af11": 10,
+	"af12": 12,
+	"af13": 14,
+	"cs2":  16,
+	"af21": 18,
+	"af22": 20,
+	"af23": 22,
+	"cs3":  24,
+	"af31": 26,
+	"af32": 28,
+	"af33": 30,
+	"cs4":  32,
+	"af41": 34,
+	"af42": 36,
+	"af43": 38,
+	"cs5":  40,
+	"va":   44,
+	"ef":   46,
+	"cs6":  48,
+	"cs7":  56,
+}
+
+// ParseDSCP parses a non-zero DSCP value (decimal 1..63 or standard class name such as EF, AF31, CS1).
+func ParseDSCP(raw string) (uint8, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	if raw[0] >= '1' && raw[0] <= '9' {
+		v, err := strconv.ParseUint(raw, 10, 8)
+		if err != nil || v < 1 || v > 63 {
+			return 0, false
+		}
+		return uint8(v), true
+	}
+	v, ok := dscpClassValues[strings.ToLower(raw)]
+	return v, ok
+}
 
 type Rule struct {
 	ID     intID.ID `yaml:"id"`
@@ -85,7 +130,7 @@ func (d *Rule) IsMatch(domainName string) bool {
 		}
 		return d.compiled(domainName)
 
-	case RuleTypeSubnet, RuleTypeSubnet6:
+	case RuleTypeSubnet, RuleTypeSubnet6, RuleTypeDSCP:
 		return false
 	}
 	return false

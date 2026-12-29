@@ -304,6 +304,7 @@ func (l *fakeLink) routeIPSet(proto iptables.Protocol) string {
 	return base + "_6"
 }
 func (l *fakeLink) setRouteGuard(bool) error                { return nil }
+func (l *fakeLink) setDSCPMask(uint64)                      {}
 func (l *fakeLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
 func (l *fakeLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
 func (l *fakeLink) refresh() error                          { return nil }
@@ -694,6 +695,7 @@ func (l *stagedLink) routeMark() uint32                       { return 0 }
 func (l *stagedLink) routeIface() string                      { return "wg0" }
 func (l *stagedLink) routeIPSet(iptables.Protocol) string     { return "mt_" + l.chain + "_4" }
 func (l *stagedLink) setRouteGuard(bool) error                { return nil }
+func (l *stagedLink) setDSCPMask(uint64)                      {}
 func (l *stagedLink) linkUpHook(netlink.LinkUpdate) error     { return nil }
 func (l *stagedLink) addrChangeHook(netlink.AddrUpdate) error { return nil }
 func (l *stagedLink) refresh() error                          { return nil }
@@ -906,5 +908,91 @@ func TestRouterRawOutGuard(t *testing.T) {
 	}
 	if fake.ChainExists("raw_out", "MT_ROUTING") {
 		t.Error("raw_out MT_ROUTING still exists after Disable")
+	}
+}
+
+func TestRouterDSCPDispatchAndRawOut(t *testing.T) {
+	fake := iptables.NewFakeIPTables(iptables.ProtocolIPv4)
+	for _, hook := range routerHooks {
+		fake.SetInitialRules(hook.table, hook.chain, nil)
+	}
+	fake.SetInitialRules("raw_out", "POSTROUTING", nil)
+	ipt := iptables.NewIPTables(fake)
+	for _, hook := range routerHooks {
+		if err := ipt.RegisterChainPatch(hook.table, hook.chain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ipt.RegisterChainPatch("raw_out", "POSTROUTING"); err != nil {
+		t.Fatal(err)
+	}
+
+	nh := &Helper{ChainPrefix: "MT_", IPTables4: ipt, rawOut: [2]bool{true, false}}
+	router := nh.Router("ROUTING")
+	addrs := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("192.168.1.1"), Mask: net.CIDRMask(24, 32)},
+	}
+	router.localAddrs = func() ([]net.Addr, error) { return addrs, nil }
+	if err := router.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	route := &Route{
+		routeSet: newFakeSet("dscp"),
+		link:     &fakeLink{chain: "MT_dscp-0", iface: "nwg0", ipset: "mt_dscp-0", mark: 0x4d616769},
+		spec:     RouteSpec{Name: "dscp", Interface: "nwg0", DSCPMask: uint64(1 << 26)},
+	}
+	if err := router.dispatch([]*Route{route}); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	router.active = []*Route{route}
+
+	wantMangle := [][]string{
+		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
+		{"-d", "192.168.1.1/32", "-j", "RETURN"},
+		{"-j", "MT_dscp-0"},
+	}
+	if got := fake.GetRules("mangle", "MT_ROUTING"); !reflect.DeepEqual(got, wantMangle) {
+		t.Fatalf("mangle MT_ROUTING =\n%v\nwant:\n%v", got, wantMangle)
+	}
+
+	wantRawOut := [][]string{
+		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
+		{"-m", "conntrack", "--ctorigsrc", "192.168.1.1/32", "-j", "RETURN"},
+		{"-d", "127.0.0.0/8", "-j", "RETURN"},
+		{"-d", "169.254.0.0/16", "-j", "RETURN"},
+		{"-d", "224.0.0.0/4", "-j", "RETURN"},
+		{"-d", "240.0.0.0/4", "-j", "RETURN"},
+		{"-o", "nwg0", "-m", "mark", "--mark", "0x4d616769", "-j", "RETURN"},
+		{"-m", "set", "--match-set", "mt_dscp-0_4", "dst", "-o", "nwg0", "-m", "mark", "--mark", "0x4d616769", "-j", "RETURN"},
+		{"-m", "set", "--match-set", "mt_dscp-0_4", "dst", "-j", "DROP"},
+		{"-m", "dscp", "--dscp", "26", "-j", "DROP"},
+	}
+	if got := fake.GetRules("raw_out", "MT_ROUTING"); !reflect.DeepEqual(got, wantRawOut) {
+		t.Fatalf("raw_out MT_ROUTING =\n%v\nwant:\n%v", got, wantRawOut)
+	}
+
+	// RefreshPolicy updates mangle local CIDR guard when router addresses change even with policy off.
+	addrs = append(addrs, &net.IPNet{IP: net.ParseIP("10.0.0.1"), Mask: net.CIDRMask(24, 32)})
+	if err := router.RefreshPolicy(); err != nil {
+		t.Fatalf("RefreshPolicy: %v", err)
+	}
+	if got := fake.GetRules("mangle", "MT_ROUTING"); !slices.ContainsFunc(got, func(r []string) bool {
+		return reflect.DeepEqual(r, []string{"-d", "10.0.0.1/32", "-j", "RETURN"})
+	}) {
+		t.Fatalf("mangle MT_ROUTING did not pick up new local addr: %v", got)
+	}
+
+	// Include mode scopes DSCP DROP to policy/route marks.
+	if err := router.SetPolicy(PolicyScope{Mode: PolicyTrafficInclude, Mark: 0x0ffffd00}); err != nil {
+		t.Fatalf("SetPolicy include: %v", err)
+	}
+	gotInclude := fake.GetRules("raw_out", "MT_ROUTING")
+	if !slices.ContainsFunc(gotInclude, func(r []string) bool {
+		return reflect.DeepEqual(r, []string{"-m", "dscp", "--dscp", "26", "-m", "mark", "--mark", "0xffffd00/0xfffffff", "-j", "DROP"})
+	}) || !slices.ContainsFunc(gotInclude, func(r []string) bool {
+		return reflect.DeepEqual(r, []string{"-m", "dscp", "--dscp", "26", "-m", "mark", "--mark", "0x4d616769", "-j", "DROP"})
+	}) {
+		t.Fatalf("raw_out include missing scoped DSCP drops: %v", gotInclude)
 	}
 }

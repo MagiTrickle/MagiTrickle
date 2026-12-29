@@ -93,6 +93,88 @@ func TestIPSetToLinkRules(t *testing.T) {
 	}
 }
 
+func TestIPSetToLinkDSCPRules(t *testing.T) {
+	mask := uint64(1<<26) | uint64(1<<46) | 1 // bit 0 must be ignored
+
+	t.Run("IPv4 regular interface", func(t *testing.T) {
+		fake := iptables.NewFakeIPTables(iptables.ProtocolIPv4)
+		ipt := iptables.NewIPTables(fake)
+		nh := &Helper{ChainPrefix: "MT_", IpsetPrefix: "mt_", IPTables4: ipt}
+		r := &IPSetToLink{chainName: "MT_grp", ifaceName: "nwg0", ipsetName: "mt_grp", nh: nh, mark: 100}
+		r.SetDSCPMask(mask)
+		if err := r.insertIPTablesRules(ipt); err != nil {
+			t.Fatalf("insertIPTablesRules: %v", err)
+		}
+		if err := ipt.Commit(); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+
+		wantFilter := [][]string{
+			{"-o", "nwg0", "-m", "set", "--match-set", "mt_grp_4", "dst", "-j", "ACCEPT"},
+			{"-o", "nwg0", "-m", "mark", "--mark", "0x64", "-j", "ACCEPT"},
+		}
+		if got := fake.GetRules("filter", "MT_grp"); !reflect.DeepEqual(got, wantFilter) {
+			t.Errorf("filter = %v, want %v", got, wantFilter)
+		}
+		wantNAT := [][]string{
+			{"-m", "set", "--match-set", "mt_grp_4", "dst", "-j", "MASQUERADE"},
+			{"-m", "mark", "--mark", "0x64", "-j", "MASQUERADE"},
+		}
+		if got := fake.GetRules("nat", "MT_grp"); !reflect.DeepEqual(got, wantNAT) {
+			t.Errorf("nat = %v, want %v", got, wantNAT)
+		}
+		wantMangle := [][]string{
+			{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
+			{"-m", "set", "--match-set", "mt_grp_4", "dst", "-j", "MARK", "--set-mark", "100"},
+			{"-m", "set", "--match-set", "mt_grp_4", "dst", "-j", "CONNMARK", "--save-mark"},
+			{"-d", "127.0.0.0/8", "-j", "RETURN"},
+			{"-d", "169.254.0.0/16", "-j", "RETURN"},
+			{"-d", "224.0.0.0/4", "-j", "RETURN"},
+			{"-d", "240.0.0.0/4", "-j", "RETURN"},
+			{"-m", "dscp", "--dscp", "26", "-j", "MARK", "--set-mark", "100"},
+			{"-m", "dscp", "--dscp", "26", "-j", "CONNMARK", "--save-mark"},
+			{"-m", "dscp", "--dscp", "46", "-j", "MARK", "--set-mark", "100"},
+			{"-m", "dscp", "--dscp", "46", "-j", "CONNMARK", "--save-mark"},
+		}
+		if got := fake.GetRules("mangle", "MT_grp"); !reflect.DeepEqual(got, wantMangle) {
+			t.Errorf("mangle = %v, want %v", got, wantMangle)
+		}
+	})
+
+	t.Run("IPv6 blackhole", func(t *testing.T) {
+		fake := iptables.NewFakeIPTables(iptables.ProtocolIPv6)
+		ipt := iptables.NewIPTables(fake)
+		nh := &Helper{ChainPrefix: "MT_", IpsetPrefix: "mt_", IPTables6: ipt}
+		r := &IPSetToLink{chainName: "MT_bh", ifaceName: Blackhole, ipsetName: "mt_bh", nh: nh, mark: 101}
+		r.SetDSCPMask(uint64(1 << 46))
+		if err := r.insertIPTablesRules(ipt); err != nil {
+			t.Fatalf("insertIPTablesRules: %v", err)
+		}
+		if err := ipt.Commit(); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+		if got := fake.GetRules("filter", "MT_bh"); len(got) != 0 {
+			t.Errorf("filter = %v, want empty", got)
+		}
+		if got := fake.GetRules("nat", "MT_bh"); len(got) != 0 {
+			t.Errorf("nat = %v, want empty", got)
+		}
+		wantMangle := [][]string{
+			{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
+			{"-m", "set", "--match-set", "mt_bh_6", "dst", "-j", "MARK", "--set-mark", "101"},
+			{"-m", "set", "--match-set", "mt_bh_6", "dst", "-j", "CONNMARK", "--save-mark"},
+			{"-d", "::1/128", "-j", "RETURN"},
+			{"-d", "fe80::/10", "-j", "RETURN"},
+			{"-d", "ff00::/8", "-j", "RETURN"},
+			{"-m", "dscp", "--dscp", "46", "-j", "MARK", "--set-mark", "101"},
+			{"-m", "dscp", "--dscp", "46", "-j", "CONNMARK", "--save-mark"},
+		}
+		if got := fake.GetRules("mangle", "MT_bh"); !reflect.DeepEqual(got, wantMangle) {
+			t.Errorf("mangle = %v, want %v", got, wantMangle)
+		}
+	})
+}
+
 func TestRuleExists(t *testing.T) {
 	want := &netlink.Rule{Mark: 0x4d616769, Table: 1298229097, SuppressPrefixlen: -1}
 	reply := &netlink.Rule{Mark: 0x4d616769, Table: 254, IifName: "nwg0", SuppressPrefixlen: 0}

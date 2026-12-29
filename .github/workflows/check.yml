@@ -215,7 +215,7 @@ jobs:
             cp -a /usr /tmp/e2e-usr
             mount -o bind /tmp/e2e-usr /usr
           fi
-          PKGS="ip-full ipset iptables-nft ip6tables-nft iptables-mod-conntrack-extra iptables-mod-nfqueue kmod-ipt-nat kmod-ipt-ipset kmod-nft-queue kmod-veth kmod-dummy curl ca-bundle bind-dig socat"
+          PKGS="ip-full ipset iptables-nft ip6tables-nft iptables-mod-conntrack-extra iptables-mod-ipopt iptables-mod-nfqueue kmod-ipt-nat kmod-ipt-ipset kmod-nft-queue kmod-veth kmod-dummy curl ca-bundle bind-dig socat"
           retry() {
             n=$1; shift
             for i in $(seq "$n"); do "$@" && return 0; sleep 3; done

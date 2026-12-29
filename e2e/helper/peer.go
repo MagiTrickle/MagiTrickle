@@ -34,6 +34,7 @@ func openRaw(dev string) (fd int, iface *net.Interface, err error) {
 type udpPacket struct {
 	srcMAC, dstMAC net.HardwareAddr
 	src, dst       netip.AddrPort
+	dscp           uint8
 	payload        []byte
 }
 
@@ -70,14 +71,15 @@ func (p udpPacket) frame() []byte {
 	etherType := uint16(0x0800)
 	if p.src.Addr().Is4() {
 		ip = make([]byte, 12, 20)
-		ip[0], ip[8], ip[9] = 0x45, 64, protoUDP
+		ip[0], ip[1], ip[8], ip[9] = 0x45, (p.dscp&0x3f)<<2, 64, protoUDP
 		binary.BigEndian.PutUint16(ip[2:], uint16(20+len(udp)))
 		ip = append(append(ip, src...), dst...)
 		binary.BigEndian.PutUint16(ip[10:], checksum(ip))
 	} else {
 		etherType = 0x86dd
+		tc := (p.dscp & 0x3f) << 2
 		ip = make([]byte, 8, 40)
-		ip[0], ip[6], ip[7] = 0x60, protoUDP, 64
+		ip[0], ip[1], ip[6], ip[7] = 0x60|(tc>>4), tc<<4, protoUDP, 64
 		binary.BigEndian.PutUint16(ip[4:], uint16(len(udp)))
 		ip = append(append(ip, src...), dst...)
 	}
@@ -150,7 +152,7 @@ func echo(dev string) error {
 
 // ask sends count packets of one connection, each after the answer to the previous one, and prints every answer that
 // differs from the one before it.
-func ask(dev, routerDev, src, dst string, count int) error {
+func ask(dev, routerDev, src, dst string, count int, dscp uint8) error {
 	srcAddr, err := netip.ParseAddr(src)
 	if err != nil {
 		return err
@@ -180,6 +182,7 @@ func ask(dev, routerDev, src, dst string, count int) error {
 	p := udpPacket{
 		srcMAC: iface.HardwareAddr, dstMAC: routerMAC,
 		src: netip.AddrPortFrom(srcAddr, port), dst: netip.AddrPortFrom(dstAddr, 7777),
+		dscp:    dscp,
 		payload: []byte(askPayload),
 	}
 	last := ""

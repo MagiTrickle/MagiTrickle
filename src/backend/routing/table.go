@@ -151,7 +151,7 @@ func (t *Table) Apply(ruleSets []rulesets.RuleSet) error {
 	specs := make([]netfilterTools.RouteSpec, len(ruleSets))
 	refill := make(map[string]bool)
 	for i, rs := range ruleSets {
-		specs[i] = netfilterTools.RouteSpec{Name: rs.Key(), Interface: rs.Interface}
+		specs[i] = netfilterTools.RouteSpec{Name: rs.Key(), Interface: rs.Interface, DSCPMask: rs.DSCPMask}
 		if prev, ok := previous[rs.Key()]; ok && (t.unsynced[rs.Key()] || !prev.ruleSet.SameRules(rs)) {
 			refill[rs.Key()] = true
 		}
@@ -276,7 +276,7 @@ func (t *Table) Pending() bool {
 // маршрутом должна сохраняться и применяться, когда маршрут восстановится.
 func (t *Table) changed(rs rulesets.RuleSet) bool {
 	prev, ok := t.requested[rs.Key()]
-	return !ok || prev.Interface != rs.Interface || !prev.SameRules(rs)
+	return !ok || prev.Interface != rs.Interface || prev.DSCPMask != rs.DSCPMask || !prev.SameRules(rs)
 }
 
 // splitRouteErrors разбирает ошибку роутера на ошибки отдельных маршрутов
