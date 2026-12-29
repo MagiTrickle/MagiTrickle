@@ -207,6 +207,42 @@ func TestRule_IsMatch_UnknownType(t *testing.T) {
 	}
 }
 
+func TestParseDSCP(t *testing.T) {
+	valid := []struct {
+		in   string
+		want uint8
+	}{
+		{"1", 1},
+		{"26", 26},
+		{"46", 46},
+		{"63", 63},
+		{"EF", 46},
+		{"ef", 46},
+		{"AF31", 26},
+		{"cs1", 8},
+		{"CS7", 56},
+		{"VA", 44},
+		{"le", 1},
+	}
+	for _, tc := range valid {
+		got, ok := ParseDSCP(tc.in)
+		if !ok || got != tc.want {
+			t.Errorf("ParseDSCP(%q) = (%d, %v), want (%d, true)", tc.in, got, ok, tc.want)
+		}
+	}
+
+	invalid := []string{"", "0", "00", "01", "64", "-1", "+1", " 46", "46 ", "cs0", "be", "af99", "abc"}
+	for _, in := range invalid {
+		if got, ok := ParseDSCP(in); ok {
+			t.Errorf("ParseDSCP(%q) = (%d, true), want false", in, got)
+		}
+	}
+
+	if (&Rule{Type: RuleTypeDSCP, Rule: "46"}).IsMatch("example.com") {
+		t.Error("DSCP rule must not match domain names")
+	}
+}
+
 // Бенчмарки
 
 func BenchmarkRule_IsMatch_Domain(b *testing.B) {

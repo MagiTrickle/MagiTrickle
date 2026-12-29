@@ -3,7 +3,7 @@
 //	helper dns  <listen> <zone.json>   scripted upstream DNS server (zone is re-read on every query)
 //	helper http <listen> <dir>         static file server for subscription lists
 //	helper echo <dev>                  answers every UDP packet arriving on dev with "<dev><-<source address it sees>" (see peer.go)
-//	helper ask  <dev> <routerDev> <src> <dst>
+//	helper ask  <dev> <routerDev> <src> <dst> <count> [dscp]
 //	                                   sends a UDP packet to the router as host src behind dev and prints the answer
 package main
 
@@ -117,10 +117,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "helper echo:", echo(os.Args[2]))
 		os.Exit(1)
 	}
-	if len(os.Args) == 7 && os.Args[1] == "ask" {
+	if (len(os.Args) == 7 || len(os.Args) == 8) && os.Args[1] == "ask" {
 		count, err := strconv.Atoi(os.Args[6])
+		var dscp uint8
+		if err == nil && len(os.Args) == 8 {
+			var v uint64
+			v, err = strconv.ParseUint(os.Args[7], 10, 8)
+			if err == nil && v > 63 {
+				err = fmt.Errorf("dscp %d out of range 0..63", v)
+			}
+			dscp = uint8(v)
+		}
 		if err == nil {
-			err = ask(os.Args[2], os.Args[3], os.Args[4], os.Args[5], count)
+			err = ask(os.Args[2], os.Args[3], os.Args[4], os.Args[5], count, dscp)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "helper ask:", err)

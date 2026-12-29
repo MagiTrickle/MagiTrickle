@@ -315,3 +315,45 @@ func TestBuilderReusesRuleSetOfClonedModelWithSameRules(t *testing.T) {
 		t.Error("changed rules were not rebuilt")
 	}
 }
+
+func TestFromGroupDSCP(t *testing.T) {
+	g := &models.Group{
+		ID:        intID.ID{7},
+		Name:      "QoS",
+		Interface: "nwg0",
+		Enable:    true,
+		Rules: []*models.Rule{
+			{ID: intID.ID{1}, Type: models.RuleTypeDSCP, Rule: "46", Enable: true},
+			{ID: intID.ID{2}, Type: models.RuleTypeDSCP, Rule: "EF", Enable: true},   // duplicate of 46
+			{ID: intID.ID{3}, Type: models.RuleTypeDSCP, Rule: "AF31", Enable: true}, // 26
+			{ID: intID.ID{4}, Type: models.RuleTypeDSCP, Rule: "0", Enable: true},    // invalid
+			{ID: intID.ID{5}, Type: models.RuleTypeDSCP, Rule: "16", Enable: false},  // disabled
+		},
+	}
+	rs, ok := FromGroup(g)
+	if !ok {
+		t.Fatal("FromGroup ok = false")
+	}
+	wantMask := uint64(1<<26) | uint64(1<<46)
+	if rs.DSCPMask != wantMask {
+		t.Fatalf("DSCPMask = 0x%x, want 0x%x", rs.DSCPMask, wantMask)
+	}
+
+	// Subscriptions must not honor DSCP rules.
+	sub := &models.Subscription{
+		ID:        intID.ID{8},
+		Name:      "Sub",
+		Interface: "nwg0",
+		Enable:    true,
+		Rules: []*models.SubscriptionRule{
+			{ID: intID.ID{1}, Type: models.RuleTypeDSCP, Rule: "46", Enable: true},
+		},
+	}
+	srs, ok := FromSubscription(sub)
+	if !ok {
+		t.Fatal("FromSubscription ok = false")
+	}
+	if srs.DSCPMask != 0 {
+		t.Fatalf("subscription DSCPMask = 0x%x, want 0", srs.DSCPMask)
+	}
+}

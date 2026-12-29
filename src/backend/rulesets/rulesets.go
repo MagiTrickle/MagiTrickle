@@ -25,8 +25,9 @@ type RuleSet struct {
 	Priority  int
 	// Subscription — набор собран из подписки, а не из группы.
 	Subscription bool
-	Domains      *Matcher       // все правила, кроме подсетей
+	Domains      *Matcher       // все правила, кроме подсетей и DSCP
 	Subnets      []netip.Prefix // правила subnet и subnet6
+	DSCPMask     uint64         // битовая маска уникальных значений DSCP (биты 1..63)
 	subnetRules  []MatchedRule  // метаданные правил из Subnets в том же порядке
 
 	// hosts — одиночные адреса из Subnets: они бессрочны, и временная
@@ -105,6 +106,10 @@ func (rs *RuleSet) add(id intID.ID, ruleType, rule string) {
 	case models.RuleTypeSubnet6:
 		if prefix, ok := parsePrefix(rule); ok && prefix.Addr().Is6() {
 			rs.addSubnet(prefix, MatchedRule{ID: id, Type: ruleType, Rule: rule})
+		}
+	case models.RuleTypeDSCP:
+		if dscp, ok := models.ParseDSCP(rule); ok {
+			rs.DSCPMask |= 1 << dscp
 		}
 	default:
 		rs.Domains.add(id, ruleType, rule)
@@ -229,7 +234,7 @@ func FromSubscription(sub *models.Subscription) (rs RuleSet, ok bool) {
 
 	rs = RuleSet{ID: sub.ID, Name: sub.Name, Interface: sub.Interface, Priority: sub.Priority, Subscription: true, Domains: new(Matcher)}
 	for _, rule := range sub.Rules {
-		if rule.Enable {
+		if rule.Enable && rule.Type != models.RuleTypeDSCP {
 			rs.add(rule.ID, rule.Type, rule.Rule)
 		}
 	}

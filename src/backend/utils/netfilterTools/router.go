@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"sync"
 
 	"magitrickle/utils/iptables"
@@ -47,6 +48,7 @@ var routerHooks = []struct {
 type RouteSpec struct {
 	Name      string
 	Interface string
+	DSCPMask  uint64
 }
 
 // routeSet — ipset маршрута. Наполняется только добавлением: маршрут с
@@ -75,6 +77,7 @@ type routeLink interface {
 	routeIface() string
 	routeIPSet(proto iptables.Protocol) string
 	setRouteGuard(enabled bool) error
+	setDSCPMask(mask uint64)
 	linkUpHook(event netlink.LinkUpdate) error
 	addrChangeHook(event netlink.AddrUpdate) error
 	refresh() error
@@ -118,6 +121,7 @@ func (l netlinkLink) routeMark() uint32                          { return l.IPSe
 func (l netlinkLink) routeIface() string                         { return l.IPSetToLink.IfaceName() }
 func (l netlinkLink) routeIPSet(proto iptables.Protocol) string  { return l.IPSetToLink.IPSetName(proto) }
 func (l netlinkLink) setRouteGuard(enabled bool) error           { return l.IPSetToLink.SetRouteGuard(enabled) }
+func (l netlinkLink) setDSCPMask(mask uint64)                    { l.IPSetToLink.SetDSCPMask(mask) }
 func (l netlinkLink) linkUpHook(event netlink.LinkUpdate) error {
 	return l.IPSetToLink.LinkUpHook(event)
 }
@@ -167,6 +171,7 @@ type Router struct {
 	// dispatchedValid; иначе состояние диспетчера неизвестно.
 	dispatched           []string
 	dispatchedPolicy     PolicyScope
+	dispatchedHasDSCP    bool
 	dispatchedLocalAddrs [2][]string
 	dispatchedValid      bool
 }
@@ -208,7 +213,7 @@ func (rt *Router) Enable() error {
 		rt.dispatched, rt.dispatchedPolicy, rt.dispatchedValid = nil, rt.policy, true
 		return nil
 	}
-	rt.dispatched, rt.dispatchedValid = nil, false
+	rt.dispatched, rt.dispatchedHasDSCP, rt.dispatchedValid = nil, false, false
 	if err := rt.dispatch(nil); err != nil {
 		rt.enabled = false
 		for _, ipt := range rt.nh.Enabled() {
@@ -251,7 +256,7 @@ func (rt *Router) RefreshPolicy() error {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	if !rt.enabled || (!rt.policy.Active() && !rt.nh.hasAnyRawOut()) {
+	if !rt.enabled || (!rt.policy.Active() && !rt.nh.hasAnyRawOut() && !rt.dispatchedHasDSCP) {
 		return nil
 	}
 	if rt.dispatchedValid && rt.dispatchedPolicy == rt.policy {
@@ -260,7 +265,7 @@ func (rt *Router) RefreshPolicy() error {
 		}
 		changed := false
 		for _, ipt := range rt.nh.Enabled() {
-			if !rt.policy.Active() && !rt.nh.HasRawOut(ipt.Proto()) {
+			if !rt.policy.Active() && !rt.nh.HasRawOut(ipt.Proto()) && !rt.dispatchedHasDSCP {
 				continue
 			}
 			cidrs, err := localAddrCIDRs(ipt.Proto(), rt.localAddrs)
@@ -344,7 +349,7 @@ func (rt *Router) Disable() error {
 	for _, ipt := range rt.nh.Enabled() {
 		errs = append(errs, rt.unhook(ipt))
 	}
-	rt.dispatched, rt.dispatchedValid = nil, false
+	rt.dispatched, rt.dispatchedHasDSCP, rt.dispatchedValid = nil, false, false
 	rt.release(nil)
 	rt.active, rt.prepared = nil, make(map[string]*Route)
 	notify = rt.prepareMarksNotifyLocked()
@@ -442,6 +447,7 @@ func (rt *Router) bringUp(spec RouteSpec, current *Route) (*Route, error) {
 		return nil, fmt.Errorf("failed to initialize ipset: %w", err)
 	}
 	link := rt.newLink(name, spec.Interface)
+	link.setDSCPMask(spec.DSCPMask)
 	if err := link.setRouteGuard(rt.policy.Active()); err != nil {
 		_ = set.disable()
 		return nil, fmt.Errorf("failed to configure route guard: %w", err)
@@ -656,6 +662,15 @@ func (rt *Router) commitIPTables() error {
 	return errors.Join(errs...)
 }
 
+func routesHaveDSCP(routes []*Route) bool {
+	for _, route := range routes {
+		if route.spec.DSCPMask&^1 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // dispatch переписывает диспетчерские цепочки так, чтобы они вызывали
 // цепочки routes в заданном порядке с учётом активной политики Keenetic.
 func (rt *Router) dispatch(routes []*Route) error {
@@ -663,7 +678,8 @@ func (rt *Router) dispatch(routes []*Route) error {
 	for i, route := range routes {
 		chains[i] = route.link.chainName()
 	}
-	if rt.dispatchedValid && rt.dispatchedPolicy == rt.policy && slices.Equal(chains, rt.dispatched) {
+	anyDSCP := routesHaveDSCP(routes)
+	if rt.dispatchedValid && rt.dispatchedPolicy == rt.policy && rt.dispatchedHasDSCP == anyDSCP && slices.Equal(chains, rt.dispatched) {
 		return nil
 	}
 
@@ -671,7 +687,7 @@ func (rt *Router) dispatch(routes []*Route) error {
 	var localByProto [2][]string
 	var errs []error
 	for _, ipt := range rt.nh.Enabled() {
-		cidrs, err := rt.dispatchTo(ipt, routes, chains)
+		cidrs, err := rt.dispatchTo(ipt, routes, chains, anyDSCP)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -681,11 +697,11 @@ func (rt *Router) dispatch(routes []*Route) error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	rt.dispatched, rt.dispatchedPolicy, rt.dispatchedLocalAddrs, rt.dispatchedValid = chains, rt.policy, localByProto, true
+	rt.dispatched, rt.dispatchedPolicy, rt.dispatchedHasDSCP, rt.dispatchedLocalAddrs, rt.dispatchedValid = chains, rt.policy, anyDSCP, localByProto, true
 	return nil
 }
 
-func (rt *Router) dispatchTo(ipt *iptables.IPTables, routes []*Route, chains []string) ([]string, error) {
+func (rt *Router) dispatchTo(ipt *iptables.IPTables, routes []*Route, chains []string, anyDSCP bool) ([]string, error) {
 	jumps := make([][]string, len(chains))
 	for i, chain := range chains {
 		jumps[i] = []string{"-j", chain}
@@ -693,7 +709,7 @@ func (rt *Router) dispatchTo(ipt *iptables.IPTables, routes []*Route, chains []s
 
 	hasRawOut := rt.nh.HasRawOut(ipt.Proto())
 	var localCIDRs []string
-	if rt.policy.Mode != PolicyTrafficNone && (rt.policy.Active() || hasRawOut) {
+	if rt.policy.Mode != PolicyTrafficNone && (rt.policy.Active() || hasRawOut || anyDSCP) {
 		var err error
 		localCIDRs, err = localAddrCIDRs(ipt.Proto(), rt.localAddrs)
 		if err != nil {
@@ -713,6 +729,14 @@ func (rt *Router) dispatchTo(ipt *iptables.IPTables, routes []*Route, chains []s
 		}
 		if guard, ok := policyMarkRule(rt.policy, false); ok {
 			mangleRules = append(mangleRules, guard)
+		}
+		mangleRules = append(mangleRules, jumps...)
+	} else if anyDSCP {
+		mangleRules = make([][]string, 0, 1+len(localCIDRs)+len(jumps))
+		mangleRules = append(mangleRules, []string{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"})
+		// Do not mark traffic addressed to the router itself when a group matches by DSCP.
+		for _, cidr := range localCIDRs {
+			mangleRules = append(mangleRules, []string{"-d", cidr, "-j", "RETURN"})
 		}
 		mangleRules = append(mangleRules, jumps...)
 	} else {
@@ -772,14 +796,21 @@ func buildRawOutRules(proto iptables.Protocol, routes []*Route, policy PolicySco
 		rules = append(rules, []string{"-m", "mark", "--mark", policyMarkExpr, "-j", "RETURN"})
 	}
 
+	if routesHaveDSCP(routes) {
+		for _, cidr := range dscpNonRoutableCIDRs(proto) {
+			rules = append(rules, []string{"-d", cidr, "-j", "RETURN"})
+		}
+	}
+
 	for i := len(routes) - 1; i >= 0; i-- {
 		link := routes[i].link
 		iface := link.routeIface()
 		setName := link.routeIPSet(proto)
 		markHex := fmt.Sprintf("0x%x", link.routeMark())
+		dscps := dscpValues(routes[i].spec.DSCPMask)
 
 		if iface != Blackhole {
-			if fakeIP {
+			if fakeIP || len(dscps) > 0 {
 				rules = append(rules, []string{"-o", iface, "-m", "mark", "--mark", markHex, "-j", "RETURN"})
 			}
 			rules = append(rules, []string{"-m", "set", "--match-set", setName, "dst", "-o", iface, "-m", "mark", "--mark", markHex, "-j", "RETURN"})
@@ -794,6 +825,18 @@ func buildRawOutRules(proto iptables.Protocol, routes []*Route, policy PolicySco
 			)
 		} else {
 			rules = append(rules, []string{"-m", "set", "--match-set", setName, "dst", "-j", "DROP"})
+		}
+
+		for _, dscp := range dscps {
+			dscpStr := strconv.Itoa(int(dscp))
+			if policy.Mode == PolicyTrafficInclude {
+				rules = append(rules,
+					[]string{"-m", "dscp", "--dscp", dscpStr, "-m", "mark", "--mark", policyMarkExpr, "-j", "DROP"},
+					[]string{"-m", "dscp", "--dscp", dscpStr, "-m", "mark", "--mark", markHex, "-j", "DROP"},
+				)
+			} else {
+				rules = append(rules, []string{"-m", "dscp", "--dscp", dscpStr, "-j", "DROP"})
+			}
 		}
 	}
 	return rules

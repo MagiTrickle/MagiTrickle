@@ -3,6 +3,7 @@ package netfilterTools
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"net"
 	"slices"
 	"strconv"
@@ -36,6 +37,7 @@ type IPSetToLink struct {
 	mark       uint32
 	table      int
 	routeGuard bool
+	dscpMask   uint64
 	ipRules    []*netlink.Rule
 	ip4Route   [2]*netlink.Route
 	ip6Route   [2]*netlink.Route
@@ -64,6 +66,35 @@ func (r *IPSetToLink) IPSetName(proto iptables.Protocol) string {
 		return r.ipsetName + "_4"
 	}
 	return r.ipsetName + "_6"
+}
+
+// SetDSCPMask задаёт битовую маску значений DSCP (биты 1..63), пакеты с
+// которыми должны направляться в этот маршрут. Вызывается до Enable.
+func (r *IPSetToLink) SetDSCPMask(mask uint64) {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	r.dscpMask = mask &^ 1
+}
+
+func dscpValues(mask uint64) []uint8 {
+	mask &^= 1
+	if mask == 0 {
+		return nil
+	}
+	out := make([]uint8, 0, bits.OnesCount64(mask))
+	for mask != 0 {
+		d := uint8(bits.TrailingZeros64(mask))
+		out = append(out, d)
+		mask &= mask - 1
+	}
+	return out
+}
+
+func dscpNonRoutableCIDRs(proto iptables.Protocol) []string {
+	if proto == iptables.ProtocolIPv6 {
+		return []string{"::1/128", "fe80::/10", "ff00::/8"}
+	}
+	return []string{"127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}
 }
 
 // SetRouteGuard включает/выключает проверку connmark маршрута в цепочках filter и nat,
@@ -116,7 +147,7 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 			filterRules = append(filterRules, connmarkGuard)
 		}
 		filterRules = append(filterRules, []string{"-o", r.ifaceName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "ACCEPT"})
-		if r.nh.FakeIP {
+		if r.nh.FakeIP || r.dscpMask != 0 {
 			filterRules = append(filterRules, append(append([]string{"-o", r.ifaceName}, byMark...), "-j", "ACCEPT"))
 		}
 	}
@@ -134,6 +165,18 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 		{"-m", "set", "--match-set", ipsetName, "dst", "-j", "MARK", "--set-mark", markStr},
 		{"-m", "set", "--match-set", ipsetName, "dst", "-j", "CONNMARK", "--save-mark"}, // Without this rule, routing on Keenetic routers did not work; DO NOT REMOVE!
 	}
+	if dscps := dscpValues(r.dscpMask); len(dscps) > 0 {
+		for _, cidr := range dscpNonRoutableCIDRs(ipt.Proto()) {
+			mangleRules = append(mangleRules, []string{"-d", cidr, "-j", "RETURN"})
+		}
+		for _, dscp := range dscps {
+			dscpStr := strconv.Itoa(int(dscp))
+			mangleRules = append(mangleRules,
+				[]string{"-m", "dscp", "--dscp", dscpStr, "-j", "MARK", "--set-mark", markStr},
+				[]string{"-m", "dscp", "--dscp", dscpStr, "-j", "CONNMARK", "--save-mark"},
+			)
+		}
+	}
 	if err := ipt.SetChain("mangle", r.chainName, mangleRules); err != nil {
 		return fmt.Errorf("failed to set mangle chain: %w", err)
 	}
@@ -148,7 +191,7 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 			natRules = append(natRules, slices.Clone(connmarkGuard))
 		}
 		natRules = append(natRules, []string{"-m", "set", "--match-set", ipsetName, "dst", "-j", "MASQUERADE"})
-		if r.nh.FakeIP {
+		if r.nh.FakeIP || r.dscpMask != 0 {
 			natRules = append(natRules, append(slices.Clone(byMark), "-j", "MASQUERADE"))
 		}
 	}
@@ -431,6 +474,9 @@ func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
 func (r *IPSetToLink) enable() error {
 	if !r.enabled.CompareAndSwap(false, true) {
 		return nil
+	}
+	if r.dscpMask != 0 {
+		ensureDSCPModule()
 	}
 
 	var err error

@@ -37,7 +37,7 @@ ssh 'for i in $(seq 30); do ping -c1 -W1 downloads.openwrt.org >/dev/null 2>&1 &
 ssh 'opkg install parted resize2fs && parted -s /dev/vda resizepart 2 100% && resize2fs /dev/vda2' || true
 # tcpdump, bind-dig, curl, socat, conntrack: used by the tests; ip-full and kmod-veth: veth pairs and ip rule options;
 # kmod-dummy: stands in for a VPN interface; the rest is what the magitrickle package depends on, plus NFQUEUE.
-ssh 'opkg install ip-full ipset iptables-nft ip6tables-nft iptables-mod-conntrack-extra iptables-mod-nfqueue \
+ssh 'opkg install ip-full ipset iptables-nft ip6tables-nft iptables-mod-conntrack-extra iptables-mod-ipopt iptables-mod-nfqueue \
 	kmod-ipt-nat kmod-ipt-ipset kmod-nft-queue kmod-veth kmod-dummy conntrack curl ca-bundle tcpdump bind-dig socat \
 	coreutils-base64 && sync'
 # The VM works on a copy in tmpfs: wait for a clean shutdown, then keep the copy as the base image.
