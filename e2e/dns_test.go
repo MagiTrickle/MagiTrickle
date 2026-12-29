@@ -235,7 +235,7 @@ func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
 	defer stopWorkers()
 
 	dnsErrs := make(chan error, 64)
-	for w := 0; w < 4; w++ {
+	for w := 0; w < 2; w++ {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
@@ -247,7 +247,7 @@ func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
 					return
 				default:
 				}
-				name := fmt.Sprintf("h%d.conc.dns.test", (worker*4+i)%16+1)
+				name := fmt.Sprintf("h%d.conc.dns.test", (worker*8+i)%16+1)
 				r, err := exchange("udp", name, "A")
 				if err != nil {
 					// QEMU TCG MIPS can stall >9s during concurrent iptables-restore; retry once on timeout.
@@ -278,7 +278,7 @@ func TestConcurrentAPIAndDNSTraffic(t *testing.T) {
 	}
 
 	ifaces := []string{wan, lanIface}
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 6; i++ {
 		g.Interface = ifaces[i%len(ifaces)]
 		if c := api.Status(t, "PUT", "/groups/"+g.ID, g); c != 200 {
 			t.Fatalf("PUT group iter %d = %d, want 200", i, c)

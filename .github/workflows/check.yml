@@ -179,7 +179,8 @@ jobs:
           make -C src/frontend set-version OUT_DIR="$PWD/.build/frontend-magitrickle"
           cp "${{ matrix.config }}" .config
           export PREBUILT_WEBUI=.build/frontend-magitrickle
-          make build ${{ matrix.make_target }}
+          # Skip UPX for rev 1 (restarted dozens of times under QEMU TCG); rev 2 keeps UPX to verify compressed execution in live-upgrade.
+          make build ${{ matrix.make_target }} NO_UPX=1
           pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.${{ matrix.pkg_type }}" | head -n1)
           test -n "$pkg"
           echo "path=$(realpath "$pkg")" >> "$GITHUB_OUTPUT"
@@ -311,7 +312,8 @@ jobs:
           make -C src/frontend set-version OUT_DIR="$PWD/.build/frontend-magitrickle-keenetic"
           cp "${{ matrix.config }}" .config
           export PREBUILT_WEBUI=.build/frontend-magitrickle-keenetic
-          make build package_ipk
+          # Skip UPX for rev 1 (restarted dozens of times under QEMU TCG); rev 2 keeps UPX to verify compressed execution in live-upgrade.
+          make build package_ipk NO_UPX=1
           pkg=$(find .build -maxdepth 1 -type f -name "magitrickle_*.ipk" | head -n1)
           test -n "$pkg"
           echo "path=$(realpath "$pkg")" >> "$GITHUB_OUTPUT"

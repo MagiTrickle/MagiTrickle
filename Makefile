@@ -122,7 +122,7 @@ endif
 BACKEND_DEPENDENCIES := ./src/backend/go.mod ./src/backend/go.sum
 BACKEND_SOURCES := $(shell find ./src/backend -type f -name '*.go' 2>/dev/null)
 BACKEND_SOURCES += $(BACKEND_DEPENDENCIES)
-BACKEND_BUILD_PROPERTIES := CGO_ENABLED=0 PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" GOOS=\"$(GOOS)\" GOARCH=\"$(GOARCH)\" GOMIPS=\"$(GOMIPS)\" GOARM=\"$(GOARM)\" GO386=\"$(GO386)\" GO_TAGS=\"$(GO_TAGS)\" PKG_VERSION=\"$(PKG_VERSION)\" PKG_REVISION=\"$(PKG_REVISION)\"
+BACKEND_BUILD_PROPERTIES := CGO_ENABLED=0 PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" GOOS=\"$(GOOS)\" GOARCH=\"$(GOARCH)\" GOMIPS=\"$(GOMIPS)\" GOARM=\"$(GOARM)\" GO386=\"$(GO386)\" GO_TAGS=\"$(GO_TAGS)\" PKG_VERSION=\"$(PKG_VERSION)\" PKG_REVISION=\"$(PKG_REVISION)\" NO_UPX=\"$(NO_UPX)\"
 
 FRONTEND_DIR := $(or $(PREBUILT_WEBUI),$(BUILDS_DIR)/frontend-$(WEBUI_TARGET))
 
@@ -185,8 +185,10 @@ $(STAMPS_DIR)/build-properties-backend-$(UNIQUE_NAME): FORCE
 $(STAMPS_DIR)/build-backend-$(UNIQUE_NAME): $(STAMPS_DIR)/download-backend $(BACKEND_SOURCES) $(STAMPS_DIR)/build-properties-backend-$(UNIQUE_NAME)
 	mkdir -p "$(COMPILE_DIR)"
 	cd ./src/backend && $(GO_FLAGS) go build $(GO_PARAMS) -o "../../$(COMPILE_DIR)/magitrickled" ./cmd/magitrickled
+ifeq ($(NO_UPX),)
 ifneq ($(filter $(GOARCH),riscv64 mips64 mips64le loong64),$(GOARCH))
 	upx -9 --lzma "$(COMPILE_DIR)/magitrickled"
+endif
 endif
 
 	@mkdir -p $(STAMPS_DIR)

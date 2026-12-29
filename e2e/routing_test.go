@@ -37,7 +37,7 @@ func TestRoutingTableForTunnel(t *testing.T) {
 
 // Traffic must never leak to the main table when the tunnel is gone: the blackhole route has the higher metric.
 func TestBlackholeGroup(t *testing.T) {
-	StartDaemon(t, DaemonConfig{})
+	UseDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "bh", Interface: "blackhole", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "chains", func() bool { return count(mtRules(t, "filter", false), g.ID) > 0 })
 
@@ -178,7 +178,7 @@ func TestInterfaceListShowsTunnels(t *testing.T) {
 }
 
 func TestInterfaceListShowAll(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	var res struct {
 		Interfaces []struct{ ID, Name string }
 	}
@@ -308,11 +308,13 @@ func TestMissingIPRuleRestored(t *testing.T) {
 	rt.MustRun(t, "ip rule add pref 500 from 198.51.100.77 lookup 200")
 	t.Cleanup(func() { rt.Run("ip rule del pref 500 from 198.51.100.77 lookup 200") })
 
-	StartDaemon(t, DaemonConfig{ShowAll: true})
+	UseDaemon(t, DaemonConfig{ShowAll: true})
 	api.CreateGroup(t, Group{Name: "rule-heal", Interface: wan, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "fwmark ip rule", func() bool {
 		return strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark))
 	})
+	// Let the 2s startup netlink debounce flush before deleting the rule, otherwise Refresh() races with ip rule del.
+	time.Sleep(2500 * time.Millisecond)
 
 	rt.MustRun(t, fmt.Sprintf(`prio=$(ip rule | awk '/0x%x/ {gsub(":", "", $1); print $1; exit}'); ip rule del pref "$prio" 2>/dev/null || ip rule del priority "$prio"`, firstMark))
 	if strings.Contains(mtIPRules(t, false), fmt.Sprintf("0x%x", firstMark)) {

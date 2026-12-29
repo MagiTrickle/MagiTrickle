@@ -21,6 +21,7 @@ func restoreServiceState(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		rt.Run("uci set magitrickle.main.enabled=1; uci commit magitrickle")
+		rt.Run(initd + " stop >/dev/null 2>&1")
 		StopAll(t)
 		rt.Run(initd + " disable")
 	})

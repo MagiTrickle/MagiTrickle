@@ -181,7 +181,7 @@ func jumps(lines []string, parent, chain string) int {
 
 func TestNetfilterLayout(t *testing.T) {
 	newVPN(t, "nwg5")
-	StartDaemon(t, DaemonConfig{})
+	UseDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "layout", Interface: "nwg5", Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "chains", func() bool { return count(mtRules(t, "mangle", false), g.ID) > 0 })
 	s := snapshot(t)
@@ -280,7 +280,7 @@ func TestNetfilterLayout(t *testing.T) {
 }
 
 func TestDNSRemapRules(t *testing.T) {
-	StartDaemon(t, DaemonConfig{})
+	UseDaemon(t, DaemonConfig{})
 	var s mtState
 	WaitFor(t, 5*time.Second, "DNSOR", func() bool { s = snapshot(t); return count(s.nat4, "MT_DNSOR") > 0 })
 
@@ -356,7 +356,7 @@ func TestDisableIPv4(t *testing.T) {
 }
 
 func TestGroupDisableEnableDelete(t *testing.T) {
-	StartDaemon(t, DaemonConfig{})
+	UseDaemon(t, DaemonConfig{})
 	g := api.CreateGroup(t, Group{Name: "toggle", Interface: wan, Enable: ptr(true),
 		Rules: &[]Rule{{Type: "subnet", Rule: "192.0.2.10", Enable: true}}})
 	waitMembers(t, ipsetName(g.ID, false), "192.0.2.10")
@@ -399,7 +399,7 @@ func TestGroupDisableEnableDelete(t *testing.T) {
 }
 
 func TestMultipleGroupsGetDistinctMarks(t *testing.T) {
-	StartDaemon(t, DaemonConfig{})
+	UseDaemon(t, DaemonConfig{})
 	g1 := api.CreateGroup(t, Group{Name: "one", Interface: wan, Enable: ptr(true)})
 	g2 := api.CreateGroup(t, Group{Name: "two", Interface: lanIface, Enable: ptr(true)})
 	WaitFor(t, 5*time.Second, "both groups", func() bool {
