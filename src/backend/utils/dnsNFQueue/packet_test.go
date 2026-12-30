@@ -243,4 +243,23 @@ func TestProcessTCPObservesOnly(t *testing.T) {
 	if called {
 		t.Error("hook called for a segment without a message boundary")
 	}
+
+	// Valid 2-byte length framing containing malformed DNS payload stops cleanly.
+	badDNS := append(tcp[:20:20], 0, 3, 0xff, 0xff, 0xff)
+	processPacket(ipPacketBytes(server4, client4, protoTCP, badDNS), func(net.Addr, *dns.Msg, string, bool) *dns.Msg {
+		called = true
+		return nil
+	})
+	if called {
+		t.Error("hook called for malformed TCP DNS payload")
+	}
+
+	// UDP hook returning an unpackable reply passes original packet through (returns nil).
+	badLabel := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa."
+	out := processPacket(udpPacket(server4, client4, one, false), func(net.Addr, *dns.Msg, string, bool) *dns.Msg {
+		return &dns.Msg{Question: []dns.Question{{Name: badLabel, Qtype: dns.TypeA, Qclass: dns.ClassINET}}}
+	})
+	if out != nil {
+		t.Error("expected nil when modified UDP DNS reply fails to pack")
+	}
 }

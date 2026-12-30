@@ -331,3 +331,94 @@ func TestSubscriptionDeleteAndDisable(t *testing.T) {
 		t.Errorf("second delete = %d", c)
 	}
 }
+
+func TestSubscriptionSyncSaveFalseAndConflict(t *testing.T) {
+	StartDaemon(t, DaemonConfig{ShowAll: true})
+	url := publishList(t, "nosave.txt", "198.51.100.41\n")
+	sub := createSub(t, Subscription{Name: "nosave", Interface: wan, Enable: ptr(true), URL: url})
+	api.Save(t)
+	beforeCfg := rt.MustRun(t, "cat "+configPath)
+
+	// save=false must apply rules to ipset without rewriting config.yaml.
+	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync?save=false", nil, nil)
+	waitMembers(t, subSet(sub.ID, false), "198.51.100.41")
+	if afterCfg := rt.MustRun(t, "cat "+configPath); afterCfg != beforeCfg {
+		t.Errorf("sync?save=false modified config.yaml")
+	}
+
+	// Changing a subscription's URL while sync is in flight returns 409 Conflict.
+	publishList(t, "slow.txt", "slow.example.org\n")
+	slowSrv, err := rt.Spawn("helper-slowhttp", "/opt/tmp/helper slowhttp 127.0.0.1:8097 /opt/tmp/www 2000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = slowSrv.Stop(5 * time.Second) })
+	WaitFor(t, 10*time.Second, "helper slowhttp ready", func() bool {
+		if slowSrv.Exited() {
+			t.Fatalf("helper slowhttp exited: %s", slowSrv.Log.String())
+		}
+		return strings.Contains(slowSrv.Log.String(), "READY")
+	})
+
+	sub2 := createSub(t, Subscription{Name: "race", Interface: wan, Enable: ptr(true), URL: "http://127.0.0.1:8097/slow.txt"})
+	codeCh := make(chan int, 1)
+	go func() {
+		c, _, _ := api.Do("POST", "/subscriptions/"+sub2.ID+"/sync?save=false", nil)
+		codeCh <- c
+	}()
+	WaitFor(t, 10*time.Second, "sync request reached slowhttp", func() bool {
+		return strings.Contains(slowSrv.Log.String(), "HIT")
+	})
+
+	subs := api.Subscriptions(t)
+	for i := range subs {
+		if subs[i].ID == sub2.ID {
+			subs[i].URL = listURL + "nosave.txt"
+		}
+	}
+	api.OK(t, "PUT", "/subscriptions?save=false", map[string]any{"subscriptions": subs}, nil)
+
+	if code := <-codeCh; code != 409 {
+		t.Errorf("sync raced with URL change = %d, want 409", code)
+	}
+}
+
+// Verifies HTTPS subscription fetching using the platform CA bundle (including Entware's certs_entware.go).
+func TestSubscriptionHTTPSFetch(t *testing.T) {
+	caBundle := "/etc/ssl/certs/ca-certificates.crt"
+	if isEntware {
+		caBundle = "/opt/etc/ssl/certs/ca-certificates.crt"
+	}
+	if _, err := rt.Run("test -s " + caBundle); err != nil {
+		t.Skip("CA bundle " + caBundle + " not present on router")
+	}
+
+	publishList(t, "https.txt", "https.example.org\n198.51.100.99\n")
+	const certPath = "/opt/tmp/e2e-https-ca.pem"
+	srv, err := rt.Spawn("helper-https", "/opt/tmp/helper https 127.0.0.1:8096 /opt/tmp/www "+certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = srv.Stop(5 * time.Second)
+		rt.Run("rm -f " + certPath)
+	})
+	WaitFor(t, 10*time.Second, "helper https ready", func() bool {
+		if srv.Exited() {
+			t.Fatalf("helper https exited: %s", srv.Log.String())
+		}
+		return strings.Contains(srv.Log.String(), "READY")
+	})
+
+	const caBackup = "/opt/tmp/ca-certificates.crt.bak"
+	rt.MustRun(t, "cp "+caBundle+" "+caBackup+" && printf '\\n' >> "+caBundle+" && cat "+certPath+" >> "+caBundle)
+	t.Cleanup(func() {
+		rt.Run("cp " + caBackup + " " + caBundle + " && rm -f " + caBackup)
+	})
+
+	// Start fresh daemon with no SSL_CERT_FILE override so it loads the platform CA bundle itself.
+	StartDaemon(t, DaemonConfig{ShowAll: true})
+	sub := createSub(t, Subscription{Name: "https", Interface: wan, Enable: ptr(true), URL: "https://127.0.0.1:8096/https.txt"})
+	api.OK(t, "POST", "/subscriptions/"+sub.ID+"/sync?save=false", nil, nil)
+	waitMembers(t, subSet(sub.ID, false), "198.51.100.99")
+}

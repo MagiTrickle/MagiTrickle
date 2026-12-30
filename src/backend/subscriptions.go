@@ -16,7 +16,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-const subscriptionAutoUpdateTick = time.Minute
+var subscriptionAutoUpdateTick = time.Minute
 
 // subscriptionRetryDelay — через сколько повторить обновление подписки, если
 // новые правила не удалось применить (но не позже её обычного интервала).

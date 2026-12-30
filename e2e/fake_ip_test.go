@@ -328,10 +328,12 @@ func TestFakeIPNFQueue(t *testing.T) {
 	SetZone(t,
 		ZoneRecord{Name: "nfq-fake.test", Type: "A", Value: cdnAddr4},
 		ZoneRecord{Name: "nfq-plain.test", Type: "A", Value: cdnAddr4},
+		ZoneRecord{Name: "nfq-fake.test", Type: "AAAA", Value: cdnAddr6},
+		ZoneRecord{Name: "nfq-plain.test", Type: "AAAA", Value: cdnAddr6},
 		ZoneRecord{Name: "nfq-fake.test", Type: "HTTPS", Value: "1 . alpn=h2 ipv4hint=" + cdnAddr4},
 		ZoneRecord{Name: "nfq-plain.test", Type: "HTTPS", Value: "1 . alpn=h2 ipv4hint=" + cdnAddr4},
 	)
-	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
+	StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true, DisableAAAA: true, FakeIP: "{enabled: true, mode: routed}"})
 	vpnGroup(t, "nfq", "domain", "nfq-fake.test")
 	fake := one(t, "nfq-fake.test", "A")
 	if !isFake(fake) {
@@ -339,6 +341,14 @@ func TestFakeIPNFQueue(t *testing.T) {
 	}
 	expectPath(t, "nfq-fake.test", fake, "mtvpn1")
 	expectPath(t, "nfq-plain.test", one(t, "nfq-plain.test", "A"), "mtdir1")
+	if ipv6Supported {
+		fake6 := one(t, "nfq-fake.test", "AAAA")
+		if !isFake(fake6) {
+			t.Fatalf("AAAA answer: %s", fake6)
+		}
+		expectPath(t, "nfq-fake.test AAAA", fake6, "mtvpn1")
+		expectPath(t, "nfq-plain.test AAAA", one(t, "nfq-plain.test", "AAAA"), "mtdir1")
+	}
 	assertHTTPSHints(t, "nfq-fake.test", false)
 	assertHTTPSHints(t, "nfq-plain.test", true)
 }
@@ -359,4 +369,55 @@ func TestFakeIPWorksForRouterItself(t *testing.T) {
 	if out, err := rt.Run("ping -c 1 -W 3 " + addr); err != nil {
 		t.Errorf("%s is not translated for the router: %v\n%s", addr, err, out)
 	}
+}
+
+// Exhausting a tiny FakeIP pool falls back cleanly to real addresses without crashing, and FakeIP coexists with DSCP routing.
+func TestFakeIPPoolExhaustionAndDSCPCoexistence(t *testing.T) {
+	t.Run("tiny pool exhaustion falls back to real IP", func(t *testing.T) {
+		SetZone(t,
+			ZoneRecord{Name: "p1.pool.test", Type: "A", Value: "203.0.113.231"},
+			ZoneRecord{Name: "p2.pool.test", Type: "A", Value: "203.0.113.232"},
+			ZoneRecord{Name: "p3.pool.test", Type: "A", Value: "203.0.113.233"},
+		)
+		// /31 holds 2 addresses (.0 and .1); the 3rd domain exhausts the pool and must fall back to its real IP.
+		d := StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: all, pool: [10.201.0.0/31]}"})
+		a1 := one(t, "p1.pool.test", "A")
+		a2 := one(t, "p2.pool.test", "A")
+		if !strings.HasPrefix(a1, "10.201.0.") || !strings.HasPrefix(a2, "10.201.0.") || a1 == a2 {
+			t.Fatalf("first two fake IPs = (%s, %s), want distinct addresses in 10.201.0.0/31", a1, a2)
+		}
+		if a3 := one(t, "p3.pool.test", "A"); a3 != "203.0.113.233" {
+			t.Errorf("exhausted pool answer = %s, want real fallback 203.0.113.233", a3)
+		}
+		d.WaitLog(`fake IP pool is exhausted`, 5*time.Second)
+		if d.Exited() {
+			t.Fatal("daemon died on pool exhaustion")
+		}
+		rules := mtRules(t, "nat", false)
+		if n := count(rules, "-j DNAT --to-destination 203.0.113."); n != 2 {
+			t.Errorf("DNAT count = %d, want 2:\n%s", n, strings.Join(rules, "\n"))
+		}
+	})
+
+	t.Run("coexists with DSCP", func(t *testing.T) {
+		fakeIPNetwork(t)
+		SetZone(t, ZoneRecord{Name: "combo.fake.test", Type: "A", Value: cdnAddr4})
+		StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
+		vpnGroup(t, "combo-fake", "domain", "combo.fake.test")
+		api.CreateGroup(t, Group{
+			Name: "combo-dscp", Interface: "mtvpn0", Enable: ptr(true),
+			Rules: &[]Rule{{Type: "dscp", Rule: "26", Enable: true}},
+		})
+		WaitFor(t, 5*time.Second, "DSCP rule", func() bool {
+			return containsLine(mtRules(t, "mangle", false), "--dscp")
+		})
+
+		fake := one(t, "combo.fake.test", "A")
+		if !isFake(fake) {
+			t.Fatalf("expected fake IP, got %s", fake)
+		}
+		expectPath(t, "FakeIP domain", fake, "mtvpn1")
+		expectDSCPPath(t, "DSCP 26 direct target", cdnAddr4, 26, "mtvpn1")
+		expectDSCPPath(t, "unmarked direct target", cdnAddr4, 0, "mtdir1")
+	})
 }

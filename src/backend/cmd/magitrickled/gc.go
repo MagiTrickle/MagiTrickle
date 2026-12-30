@@ -29,8 +29,12 @@ func gcPolicy(totalRAM uint64) (gcPercent int, memLimit int64) {
 }
 
 func configureGC() {
+	configureGCWith(unix.Sysinfo, debug.SetGCPercent, debug.SetMemoryLimit)
+}
+
+func configureGCWith(sysinfo func(*unix.Sysinfo_t) error, setGC func(int) int, setLimit func(int64) int64) {
 	var info unix.Sysinfo_t
-	if err := unix.Sysinfo(&info); err != nil {
+	if err := sysinfo(&info); err != nil {
 		return
 	}
 	totalRAM := uint64(info.Totalram) * uint64(info.Unit)
@@ -41,12 +45,12 @@ func configureGC() {
 
 	appliedGC := 0
 	if gcPercent > 0 && os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(gcPercent)
+		setGC(gcPercent)
 		appliedGC = gcPercent
 	}
 	var appliedLimit int64
 	if memLimit > 0 && os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(memLimit)
+		setLimit(memLimit)
 		appliedLimit = memLimit
 	}
 	if appliedGC > 0 || appliedLimit > 0 {

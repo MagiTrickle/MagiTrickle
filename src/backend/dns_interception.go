@@ -37,10 +37,19 @@ func (a *App) startDNSInterception(ctx context.Context, errChan chan error, inte
 	return a.startDNSProxy(ctx, errChan, interfaceAddrs)
 }
 
+type dnsQueueInterceptor interface {
+	Err() <-chan error
+	Close() error
+}
+
+var openDNSQueue = func(queueNum uint16, maxConcurrent int, handler dnsNFQueue.Hook) (dnsQueueInterceptor, error) {
+	return dnsNFQueue.Open(queueNum, maxConcurrent, handler)
+}
+
 // startDNSQueue слушает очередь NFQUEUE и направляет в неё DNS-ответы клиентам на всех интерфейсах.
 func (a *App) startDNSQueue(ctx context.Context, errChan chan error) (stop func(), err error) {
 	cfg := a.cfg()
-	interceptor, err := dnsNFQueue.Open(cfg.DNSProxy.NFQueue.QueueNum, int(cfg.DNSProxy.MaxConcurrent), a.dnsQueueHook)
+	interceptor, err := openDNSQueue(cfg.DNSProxy.NFQueue.QueueNum, int(cfg.DNSProxy.MaxConcurrent), a.dnsQueueHook)
 	if err != nil {
 		return nil, err
 	}

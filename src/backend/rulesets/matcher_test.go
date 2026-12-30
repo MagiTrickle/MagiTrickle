@@ -93,4 +93,19 @@ func TestMatcherEqualIgnoresRuleIDs(t *testing.T) {
 	if !a.Equal(&b) {
 		t.Fatal("rule IDs and domain case must not make matchers different")
 	}
+
+	var nilMatcher *Matcher
+	var empty Matcher
+	if _, ok := nilMatcher.Find("example.com"); ok {
+		t.Error("nil Matcher matched")
+	}
+	if !nilMatcher.Equal(nil) || !nilMatcher.Equal(&empty) || !empty.Equal(nil) || nilMatcher.Equal(&a) {
+		t.Error("nil/empty Matcher.Equal mismatch")
+	}
+	if _, ok := FromGroup(&models.Group{Enable: false, Interface: "wg0"}); ok {
+		t.Error("FromGroup returned ok for disabled group")
+	}
+	if _, ok := FromSubscription(&models.Subscription{Enable: false, Interface: "wg0"}); ok {
+		t.Error("FromSubscription returned ok for disabled subscription")
+	}
 }

@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,4 +65,53 @@ func TestLANClientDNSWorksAfterDaemonStops(t *testing.T) {
 	if len(r.Answer) != 1 {
 		t.Errorf("dnsmasq did not answer after the daemon stopped: %v", r.Answer)
 	}
+}
+
+// An IPv6 LAN client querying port 53 must be redirected through ip6tables nat MT_DNSOR to MagiTrickle's proxy
+// and populate the group's IPv6 ipset.
+func TestIPv6LANDNSRedirectedToProxy(t *testing.T) {
+	requireIPv6(t)
+	if !vethSupported || !netnsSupported {
+		t.Skip("veth / ip netns is not supported by the emulated router kernel")
+	}
+	settleAfter(t)
+
+	const (
+		ns     = "mtv6lan"
+		dev0   = "mtv6lan0"
+		dev1   = "mtv6lan1"
+		rtrIP  = "2001:db8:99::1"
+		cliIP  = "2001:db8:99::2"
+		domain = "v6lan.dns.test"
+		addr6  = "2001:db8:99::77"
+	)
+	rt.Run("ip netns del " + ns + "; ip link del " + dev0)
+	rt.MustRun(t, "ip netns add "+ns+
+		" && ip link add "+dev0+" type veth peer name "+dev1+" netns "+ns+
+		" && echo 0 > /proc/sys/net/ipv6/conf/"+dev0+"/accept_dad"+
+		" && echo 0 > /proc/sys/net/ipv6/conf/"+dev0+"/disable_ipv6"+
+		" && ip -6 addr add "+rtrIP+"/64 dev "+dev0+" && ip link set "+dev0+" up"+
+		" && ip -n "+ns+" link set lo up"+
+		" && ip netns exec "+ns+" sh -c 'echo 0 > /proc/sys/net/ipv6/conf/"+dev1+"/accept_dad; echo 0 > /proc/sys/net/ipv6/conf/"+dev1+"/disable_ipv6'"+
+		" && ip -n "+ns+" -6 addr add "+cliIP+"/64 dev "+dev1+" && ip -n "+ns+" link set "+dev1+" up"+
+		" && ip -n "+ns+" -6 route replace default via "+rtrIP+" dev "+dev1)
+	t.Cleanup(func() { rt.Run("ip link del " + dev0 + "; ip netns del " + ns) })
+
+	d := StartDaemon(t, DaemonConfig{ShowAll: true, DisableAAAA: true, Links: []string{lanIface, dev0}})
+	g := api.CreateGroup(t, Group{
+		Name: "v6lan", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Type: "domain", Rule: domain, Enable: true}},
+	})
+	SetZone(t, ZoneRecord{Name: domain, Type: "AAAA", Value: addr6})
+
+	WaitFor(t, 10*time.Second, "ip6tables MT_DNSOR redirect for "+rtrIP, func() bool {
+		return containsLine(mtRules(t, "nat", true), rtrIP)
+	})
+
+	out := strings.TrimSpace(rt.MustRun(t, "ip netns exec "+ns+" dig +short +time=3 +tries=2 @"+rtrIP+" "+domain+" AAAA"))
+	if out != addr6 {
+		t.Fatalf("IPv6 LAN dig @%s = %q, want %s", rtrIP, out, addr6)
+	}
+	waitMembers(t, ipsetName(g.ID, true), addr6)
+	d.WaitLog(`requested record.*clientAddr=\[`+regexp.QuoteMeta(cliIP)+`\]:\d+.*name=`+regexp.QuoteMeta(domain), 5*time.Second)
 }

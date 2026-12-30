@@ -51,6 +51,19 @@ func TestReleaseHelpersAndEdgeCases(t *testing.T) {
 	if _, ok := ParseVersion(strings.Repeat("1", 128), 1); ok {
 		t.Error("ParseVersion accepted >=128 char version")
 	}
+	if _, ok := ParseVersion("999999999999.0.0", 1); ok {
+		t.Error("ParseVersion accepted uint32 overflow part")
+	}
+
+	// CompareVersions development vs stable and compareNatural non-digit diff.
+	devV, ok1 := ParseVersion("0.9.4-dev1", 1)
+	stableV, ok2 := ParseVersion("0.9.4", 1)
+	if !ok1 || !ok2 || CompareVersions(devV, stableV) != -1 {
+		t.Fatalf("CompareVersions(dev, stable) = %d, want -1", CompareVersions(devV, stableV))
+	}
+	if compareNatural("alpha", "beta") != -1 {
+		t.Error("compareNatural alpha vs beta failed")
+	}
 
 	// parseAssetVersion edge cases
 	for _, bad := range []string{
@@ -151,7 +164,7 @@ func TestResolveErrorBranches(t *testing.T) {
 		t.Fatalf("non-prerelease non-version = %q", errKey)
 	}
 
-	// Ambiguous assets on prerelease non-version tag
+	// Ambiguous assets on prerelease non-version tag (with a non-matching asset skipped first)
 	ambigPrePayload := makeReleaseJSON(t, []map[string]any{{
 		"id":           3,
 		"tag_name":     "Prerelease",
@@ -159,6 +172,7 @@ func TestResolveErrorBranches(t *testing.T) {
 		"draft":        false,
 		"prerelease":   true,
 		"assets": []any{
+			makeAsset("Prerelease", "magitrickle_0.9.4-1_other.ipk"),
 			makeAsset("Prerelease", "magitrickle_0.9.4-1_"+suffix),
 			makeAsset("Prerelease", "magitrickle_0.9.5-1_"+suffix),
 		},

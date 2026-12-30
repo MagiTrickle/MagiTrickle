@@ -561,10 +561,10 @@ func TestRestartRemovesStaleIPTablesEntries(t *testing.T) {
 			rt.MustRun(t, fmt.Sprintf("%[1]s -t %[2]s -N MT_deadbeef && %[1]s -t %[2]s -A MT_deadbeef -j RETURN && %[1]s -t %[2]s -A %[3]s -j MT_deadbeef", tool, table, parent))
 		}
 	}
-	// ...and an orphaned set from a group that no longer exists.
-	setSetup := "ipset create mt_deadbeef_4 hash:net && ipset create other_keep hash:ip"
+	// ...and orphaned sets from deleted groups and legacy subscription naming ("mt_sub-...").
+	setSetup := "ipset create mt_deadbeef_4 hash:net && ipset create mt_sub-deadbeef_4 hash:net && ipset create other_keep hash:ip"
 	if ipv6Supported {
-		setSetup = "ipset create mt_deadbeef_4 hash:net && ipset create mt_deadbeef_6 hash:net family inet6 && ipset create other_keep hash:ip"
+		setSetup = "ipset create mt_deadbeef_4 hash:net && ipset create mt_deadbeef_6 hash:net family inet6 && ipset create mt_sub-deadbeef_4 hash:net && ipset create mt_sub-deadbeef_6 hash:net family inet6 && ipset create other_keep hash:ip"
 	}
 	rt.MustRun(t, setSetup)
 	t.Cleanup(func() { rt.Run("ipset destroy other_keep") })
@@ -586,7 +586,9 @@ func TestRestartRemovesStaleIPTablesEntries(t *testing.T) {
 		return true
 	})
 	WaitFor(t, 10*time.Second, "orphan ipsets destroyed", func() bool {
-		return !ipsetExists(t, "mt_deadbeef_4") && !ipsetExists(t, "mt_deadbeef_6") && !ipsetExists(t, ipsetName(g.ID, false))
+		return !ipsetExists(t, "mt_deadbeef_4") && !ipsetExists(t, "mt_deadbeef_6") &&
+			!ipsetExists(t, "mt_sub-deadbeef_4") && !ipsetExists(t, "mt_sub-deadbeef_6") &&
+			!ipsetExists(t, ipsetName(g.ID, false))
 	})
 	if !ipsetExists(t, "other_keep") {
 		t.Error("the sweep destroyed a set that is not ours")

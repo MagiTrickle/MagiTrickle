@@ -104,4 +104,29 @@ EOF
 			expectPath(t, "after fw4 reload", cdnAddr4, "mtvpn1")
 		})
 	}
+
+	t.Run("fakeip+dscp", func(t *testing.T) {
+		StartDaemon(t, DaemonConfig{Mode: "proxy", ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
+		vpnGroup(t, "fw4-fake", "domain", "fw4-fake.test")
+		api.CreateGroup(t, Group{
+			Name: "fw4-dscp", Interface: "mtvpn0", Enable: ptr(true),
+			Rules: &[]Rule{{Type: "dscp", Rule: "26", Enable: true}},
+		})
+		SetZone(t, ZoneRecord{Name: "fw4-fake.test", Type: "A", Value: cdnAddr4})
+		fake := one(t, "fw4-fake.test", "A")
+		if !isFake(fake) {
+			t.Fatalf("expected fake IP, got %s", fake)
+		}
+		expectPath(t, "FakeIP before fw4 reload", fake, "mtvpn1")
+		expectDSCPPath(t, "DSCP before fw4 reload", cdnAddr4, 26, "mtvpn1")
+
+		rt.MustRun(t, "/etc/init.d/firewall reload")
+		rt.MustRun(t, "nft list table inet fw4 >/dev/null")
+
+		if n := fakeJumps(t); n != 2 {
+			t.Errorf("MT_FAKEIP jumps after fw4 reload = %d, want 2", n)
+		}
+		expectPath(t, "FakeIP after fw4 reload", fake, "mtvpn1")
+		expectDSCPPath(t, "DSCP after fw4 reload", cdnAddr4, 26, "mtvpn1")
+	})
 }

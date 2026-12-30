@@ -70,4 +70,49 @@ func TestLogWriterAndPIDErrorEdgeCases(t *testing.T) {
 	if _, err := acquirePIDFile(filepath.Join(t.TempDir(), "no-dir", "mt.pid")); err == nil {
 		t.Error("acquirePIDFile in missing dir succeeded")
 	}
+
+	// Trailing space before '}', bad escape sequence, escaped string with space, empty unquoted value,
+	// scanJSONString non-quote, and underlying writer error.
+	out.Reset()
+	if _, err := w.Write([]byte(`{"level":"info","bad":"\x","sp":"a\nb" }` + "\n")); err != nil {
+		t.Fatalf("Write escaped/trailing: %v", err)
+	}
+	if !strings.Contains(out.String(), `sp="a\nb"`) {
+		t.Errorf("escaped space field not quoted: %q", out.String())
+	}
+	out.Reset()
+	if _, err := w.Write([]byte(`{"k":,}` + "\n")); err != nil {
+		t.Fatalf("Write empty unquoted value: %v", err)
+	}
+	if _, _, ok := scanJSONString([]byte("abc"), 0, 3); ok {
+		t.Error("scanJSONString accepted non-quote")
+	}
+	errW := &plainLogWriter{out: errLogOut{}}
+	if _, err := errW.Write([]byte(`{"level":"info","message":"hi"}` + "\n")); err == nil {
+		t.Error("expected underlying writer error")
+	}
+
+	// pidfile error paths: lockPIDFile on closed fd, Stat error on path with NUL, writePID Truncate error on read-only file.
+	roPath := filepath.Join(t.TempDir(), "ro.pid")
+	if err := os.WriteFile(roPath, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roFile, err := os.Open(roPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePID(roFile); err == nil {
+		t.Error("writePID on read-only file succeeded")
+	}
+	if _, err := lockPIDFile(roFile, "bad\x00path"); err == nil {
+		t.Error("lockPIDFile with invalid path succeeded")
+	}
+	_ = roFile.Close()
+	if _, err := lockPIDFile(roFile, roPath); err == nil {
+		t.Error("lockPIDFile on closed fd succeeded")
+	}
 }
+
+type errLogOut struct{}
+
+func (errLogOut) Write([]byte) (int, error) { return 0, os.ErrClosed }

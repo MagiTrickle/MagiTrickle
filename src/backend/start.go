@@ -25,6 +25,16 @@ import (
 	"github.com/vishvananda/netlink/nl"
 )
 
+var (
+	newNetfilterHelper     = netfilterTools.New
+	subscribeLinkUpdatesFn = subscribeLinkUpdates
+	subscribeAddrUpdatesFn = subscribeAddrUpdates
+	setupHTTPFn            = api.SetupHTTP
+	setupUnixSocketFn      = api.SetupUnixSocket
+	linkAddrsFn            = linkAddrs
+	dnsCachePath           = filepath.Join(os.TempDir(), "magitrickle-dns-cache.gob")
+)
+
 // Start запускает приложение (ядро)
 func (a *App) Start(ctx context.Context) (err error) {
 	if !a.enabled.CompareAndSwap(false, true) {
@@ -59,7 +69,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 
 	a.recordsCache = recordsCache.New()
-	cachePath := filepath.Join(os.TempDir(), "magitrickle-dns-cache.gob")
+	cachePath := dnsCachePath
 	if n, err := a.recordsCache.LoadFile(cachePath); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Warn().Err(err).Str("path", cachePath).Msg("failed to load cached DNS records")
@@ -74,7 +84,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 	a.recordsCache.StartCleanup(ctx, 30*time.Second)
 
-	nfh, err := netfilterTools.New(a.cfg().Netfilter.IPTables.ChainPrefix, a.cfg().Netfilter.IPSet.TablePrefix, a.cfg().Netfilter.DisableIPv4, a.cfg().Netfilter.DisableIPv6, a.cfg().Netfilter.StartMarkTableIndex)
+	nfh, err := newNetfilterHelper(a.cfg().Netfilter.IPTables.ChainPrefix, a.cfg().Netfilter.IPSet.TablePrefix, a.cfg().Netfilter.DisableIPv4, a.cfg().Netfilter.DisableIPv6, a.cfg().Netfilter.StartMarkTableIndex)
 	if err != nil {
 		return fmt.Errorf("netfilter helper init fail: %w", err)
 	}
@@ -125,24 +135,24 @@ func (a *App) Start(ctx context.Context) (err error) {
 		default:
 		}
 	}
-	linkUpdates, linkDone, err := subscribeLinkUpdates()
+	linkUpdates, linkDone, err := subscribeLinkUpdatesFn()
 	if err != nil {
 		return err
 	}
 	watchers.Add(1)
 	go func() {
 		defer watchers.Done()
-		watchUpdates(newCtx, linkUpdates, linkDone, subscribeLinkUpdates,
+		watchUpdates(newCtx, linkUpdates, linkDone, subscribeLinkUpdatesFn,
 			func(event netlink.LinkUpdate) { a.handleLink(events, event) }, requestRetry)
 	}()
-	addrUpdates, addrDone, err := subscribeAddrUpdates()
+	addrUpdates, addrDone, err := subscribeAddrUpdatesFn()
 	if err != nil {
 		return err
 	}
 	watchers.Add(1)
 	go func() {
 		defer watchers.Done()
-		watchUpdates(newCtx, addrUpdates, addrDone, subscribeAddrUpdates,
+		watchUpdates(newCtx, addrUpdates, addrDone, subscribeAddrUpdatesFn,
 			func(event netlink.AddrUpdate) { a.handleAddr(events, event, requestRetry) }, requestRetry)
 	}()
 
@@ -154,13 +164,13 @@ func (a *App) Start(ctx context.Context) (err error) {
 	errChan := make(chan error, 8)
 
 	apiCtx, stopAPI := context.WithCancel(newCtx)
-	httpServer, err := api.SetupHTTP(apiCtx, a, errChan)
+	httpServer, err := setupHTTPFn(apiCtx, a, errChan)
 	if err != nil {
 		stopAPI()
 		return fmt.Errorf("setup http fail: %w", err)
 	}
 
-	unixServer, err := api.SetupUnixSocket(apiCtx, a, errChan)
+	unixServer, err := setupUnixSocketFn(apiCtx, a, errChan)
 	if err != nil {
 		stopAPI()
 		if httpServer != nil {
@@ -190,7 +200,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	defer stopAPIServers()
 
 	// Отсутствующий интерфейс из Link — ошибка запуска при любом режиме.
-	interfaceAddrs, err := linkAddrs(a.cfg().Link)
+	interfaceAddrs, err := linkAddrsFn(a.cfg().Link)
 	if err != nil {
 		return err
 	}
@@ -293,7 +303,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 
 // retryRoutingDebounce — сколько ждать после события netlink перед
 // повтором: при переподключении интерфейса события идут пачкой.
-const retryRoutingDebounce = 2 * time.Second
+var retryRoutingDebounce = 2 * time.Second
 
 // retryLoop вызывает retry раз в interval и по запросам из requests, пока
 // не отменён ctx. После запроса ждёт debounce; запросы, пришедшие за это

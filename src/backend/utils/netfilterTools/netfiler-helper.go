@@ -22,7 +22,30 @@ const (
 // with the prefix, so an empty or very short one would take foreign chains and sets with it.
 const minPrefixLen = 3
 
-var defaultNetlinkHandle = &netlink.Handle{}
+type nlHandle interface {
+	RuleList(family int) ([]netlink.Rule, error)
+	RuleAdd(rule *netlink.Rule) error
+	RuleDel(rule *netlink.Rule) error
+	RouteListFiltered(family int, filter *netlink.Route, filterMask uint64) ([]netlink.Route, error)
+	RouteAdd(route *netlink.Route) error
+	RouteDel(route *netlink.Route) error
+	LinkByName(name string) (netlink.Link, error)
+	IpsetCreate(name, typename string, options netlink.IpsetCreateOptions) error
+	IpsetDestroy(name string) error
+	IpsetDel(name string, entry *netlink.IPSetEntry) error
+	IpsetList(name string) (*netlink.IPSetResult, error)
+	IpsetListAll() ([]netlink.IPSetResult, error)
+	IpsetSwap(from, to string) error
+	Close()
+}
+
+type ipsetAdder interface {
+	addSingle(setName string, ipAttrType uint16, ip []byte, cidr uint8, timeout uint32) error
+	addBatch(setName string, ipAttrType uint16, entries []ipsetBatchEntry) error
+	Close()
+}
+
+var defaultNetlinkHandle nlHandle = &netlink.Handle{}
 
 type Helper struct {
 	ChainPrefix string
@@ -40,8 +63,8 @@ type Helper struct {
 
 	rawOut   [2]bool
 	nlMu     sync.RWMutex
-	nlHandle *netlink.Handle
-	ipsetNL  *ipsetNetlink
+	nlHandle nlHandle
+	ipsetNL  ipsetAdder
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
@@ -109,7 +132,7 @@ func (nh *Helper) Close() {
 
 // nl returns the netlink handle and a release func; Close waits until release is called. Do not call nl or ipsetSender
 // again before release: a nested RLock deadlocks once Close is waiting for the lock.
-func (nh *Helper) nl() (*netlink.Handle, func()) {
+func (nh *Helper) nl() (nlHandle, func()) {
 	if nh == nil {
 		return defaultNetlinkHandle, func() {}
 	}
@@ -121,7 +144,7 @@ func (nh *Helper) nl() (*netlink.Handle, func()) {
 }
 
 // ipsetSender returns the persistent IPSET_CMD_ADD netlink sender; nil means a per-call socket.
-func (nh *Helper) ipsetSender() (*ipsetNetlink, func()) {
+func (nh *Helper) ipsetSender() (ipsetAdder, func()) {
 	if nh == nil {
 		return nil, func() {}
 	}

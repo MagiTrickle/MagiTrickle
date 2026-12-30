@@ -14,34 +14,50 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+type daemonApp interface {
+	Start(context.Context) error
+	LoadConfig() error
+}
+
 func main() {
 	// Настройка zerolog: ConsoleWriter только для интерактивного TTY.
 	log.Logger = log.Output(newLogWriter(os.Stdout))
-	log.Info().
-		Str("version", constant.Version).
-		Msg("starting MagiTrickle daemon")
 
 	// Register signal handling before acquiring PID/resources so a SIGTERM during startup shuts down cleanly.
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 
+	code := run(sigChan, constant.PIDPath, func() (daemonApp, error) {
+		return magitrickle.New()
+	})
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+func run(sigChan <-chan os.Signal, pidPath string, newApp func() (daemonApp, error)) int {
+	log.Info().
+		Str("version", constant.Version).
+		Msg("starting MagiTrickle daemon")
+
 	configureGC()
 
-	pidFile, err := acquirePIDFile(constant.PIDPath)
+	pidFile, err := acquirePIDFile(pidPath)
 	if err != nil {
 		var running *alreadyRunningError
 		if errors.As(err, &running) {
-			log.Fatal().Msg(running.Error())
+			log.Error().Msg(running.Error())
+		} else {
+			log.Error().Err(err).Msg("failed to create PID file")
 		}
-		log.Fatal().Err(err).Msg("failed to create PID file")
+		return 1
 	}
 	defer pidFile.release()
 
-	app, err := magitrickle.New()
+	app, err := newApp()
 	if err != nil {
 		log.Error().Err(err).Msg("refusing to start")
-		pidFile.release()
-		os.Exit(1)
+		return 1
 	}
 
 	log.Info().Msg("starting service")
@@ -70,11 +86,9 @@ func main() {
 			once.Do(shutdown)
 			log.Info().Msg("service stopped")
 			if err != nil {
-				// os.Exit skips the deferred cleanup. Init scripts and monitoring must see the failure.
-				pidFile.release()
-				os.Exit(1)
+				return 1
 			}
-			return
+			return 0
 		case sig := <-sigChan:
 			log.Info().Msgf("received signal: %v", sig)
 			switch sig {

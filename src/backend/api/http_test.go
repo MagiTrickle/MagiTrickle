@@ -125,4 +125,13 @@ func TestServeSkin(t *testing.T) {
 			t.Errorf("traversal skin=%q target=%q = %d %q, want 404", tc.skin, tc.target, w.Code, w.Body.String())
 		}
 	}
+
+	// Symlink loop triggers non-ENOENT open error -> 500 Internal Server Error.
+	loopPath := filepath.Join(defaultDir, "loop.html")
+	if err := os.Symlink(loopPath, loopPath); err == nil {
+		w = req(http.MethodGet, "/loop.html", "default", nil)
+		if w.Code != http.StatusInternalServerError {
+			t.Errorf("GET /loop.html = %d, want 500", w.Code)
+		}
+	}
 }
