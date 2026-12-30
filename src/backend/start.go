@@ -150,7 +150,8 @@ func (a *App) Start(ctx context.Context) (err error) {
 	defer a.requestRetry.Store(nil)
 	a.initKeeneticPolicyForStart(requestRetry)
 
-	errChan := make(chan error)
+	// Buffer so background listeners (HTTP, Unix socket, UDP/TCP DNS, NFQUEUE) never block on send if Start exits early or multiple fail at once.
+	errChan := make(chan error, 8)
 
 	apiCtx, stopAPI := context.WithCancel(newCtx)
 	httpServer, err := api.SetupHTTP(apiCtx, a, errChan)
@@ -179,8 +180,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 					_ = httpServer.Close()
 				}
 			}
-			if err := unixServer.Shutdown(shutdownCtx); err != nil {
-				_ = unixServer.Close()
+			if unixServer != nil {
+				if err := unixServer.Shutdown(shutdownCtx); err != nil {
+					_ = unixServer.Close()
+				}
 			}
 		})
 	}
@@ -270,7 +273,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	// cancel() здесь нужен для выхода по ошибке из errChan: при отмене родительского ctx newCtx уже отменён.
 	defer func() {
 		stopAPIServers()
-		a.updater.Shutdown()
+		if a.updater != nil {
+			a.updater.Shutdown()
+		}
 		stopWorkers()
 		workers.Wait()
 		cancel()
