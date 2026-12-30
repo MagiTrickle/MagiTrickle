@@ -32,8 +32,6 @@ type nlHandle interface {
 	LinkByName(name string) (netlink.Link, error)
 	IpsetCreate(name, typename string, options netlink.IpsetCreateOptions) error
 	IpsetDestroy(name string) error
-	IpsetDel(name string, entry *netlink.IPSetEntry) error
-	IpsetList(name string) (*netlink.IPSetResult, error)
 	IpsetListAll() ([]netlink.IPSetResult, error)
 	IpsetSwap(from, to string) error
 	Close()

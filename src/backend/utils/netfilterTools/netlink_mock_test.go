@@ -39,8 +39,6 @@ type fakeNLHandle struct {
 
 	ipsetCreateErr  func(name string) error
 	ipsetDestroyErr func(name string) error
-	ipsetDelErr     func(name string) error
-	ipsetListErr    func(name string) error
 	ipsetListAllErr error
 	ipsetSwapErr    func(from, to string) error
 
@@ -222,39 +220,6 @@ func (f *fakeNLHandle) IpsetDestroy(name string) error {
 	}
 	delete(f.sets, name)
 	return nil
-}
-
-func (f *fakeNLHandle) IpsetDel(name string, entry *netlink.IPSetEntry) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.ipsetDelErr != nil {
-		if err := f.ipsetDelErr(name); err != nil {
-			return err
-		}
-	}
-	entries := f.sets[name]
-	for i := range entries {
-		if entries[i].IP.Equal(entry.IP) && entries[i].CIDR == entry.CIDR {
-			f.sets[name] = slices.Delete(entries, i, i+1)
-			return nil
-		}
-	}
-	return nl.IPSetError(nl.IPSET_ERR_EXIST)
-}
-
-func (f *fakeNLHandle) IpsetList(name string) (*netlink.IPSetResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.ipsetListErr != nil {
-		if err := f.ipsetListErr(name); err != nil {
-			return nil, err
-		}
-	}
-	entries, exists := f.sets[name]
-	if !exists {
-		return nil, os.ErrNotExist
-	}
-	return &netlink.IPSetResult{SetName: name, Entries: slices.Clone(entries)}, nil
 }
 
 func (f *fakeNLHandle) IpsetListAll() ([]netlink.IPSetResult, error) {
@@ -801,53 +766,6 @@ func TestIPSetFullLifecycleMockNetlink(t *testing.T) {
 		t.Fatalf("AddIPv6Subnets: %v", err)
 	}
 
-	// ListIPv4Subnets / ListIPv6Subnets normalize host CIDRs (32/128 -> 0) and zero timeout -> nil.
-	zero := uint32(0)
-	nlh.sets["mt_aabbccdd-0_4"] = []netlink.IPSetEntry{
-		{IP: net.IPv4(192, 0, 2, 1).To4(), CIDR: 32, Timeout: &zero},
-		{IP: net.IPv4(192, 0, 2, 0).To4(), CIDR: 24, Timeout: &ttl},
-		{IP: []byte{1, 2}, CIDR: 0}, // invalid len ignored
-	}
-	nlh.sets["mt_aabbccdd-0_6"] = []netlink.IPSetEntry{
-		{IP: net.ParseIP("2001:db8::1").To16(), CIDR: 128, Timeout: &zero},
-		{IP: net.ParseIP("2001:db8::").To16(), CIDR: 64, Timeout: &ttl},
-		{IP: []byte{1, 2}, CIDR: 0}, // invalid len ignored
-	}
-	list4, err := set.ListIPv4Subnets()
-	if err != nil || len(list4) != 2 || list4[IPv4Subnet{Address: [4]byte{192, 0, 2, 1}}] != nil {
-		t.Fatalf("ListIPv4Subnets = (%v, %v)", list4, err)
-	}
-	list6, err := set.ListIPv6Subnets()
-	if err != nil || len(list6) != 2 {
-		t.Fatalf("ListIPv6Subnets = (%v, %v)", list6, err)
-	}
-
-	// List errors propagate.
-	nlh.ipsetListErr = func(string) error { return errors.New("list fail") }
-	if _, err := set.ListIPv4Subnets(); err == nil {
-		t.Fatal("expected ListIPv4Subnets error")
-	}
-	if _, err := set.ListIPv6Subnets(); err == nil {
-		t.Fatal("expected ListIPv6Subnets error")
-	}
-	nlh.ipsetListErr = nil
-
-	// DelIPv4Subnet / DelIPv6Subnet: existing, missing (IPSET_ERR_EXIST ignored), error.
-	if err := set.DelIPv4Subnet(IPv4Subnet{Address: [4]byte{192, 0, 2, 1}}); err != nil {
-		t.Fatalf("DelIPv4Subnet: %v", err)
-	}
-	if err := set.DelIPv6Subnet(IPv6Subnet{Address: [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1}}); err != nil {
-		t.Fatalf("DelIPv6Subnet: %v", err)
-	}
-	nlh.ipsetDelErr = func(string) error { return errors.New("del fail") }
-	if err := set.DelIPv4Subnet(v4); err == nil {
-		t.Fatal("expected DelIPv4Subnet error")
-	}
-	if err := set.DelIPv6Subnet(v6); err == nil {
-		t.Fatal("expected DelIPv6Subnet error")
-	}
-	nlh.ipsetDelErr = nil
-
 	// Swap: success, v4 fail, v6 fail with rollback, v6 fail + rollback fail.
 	other := nh.IPSet("aabbccdd-1")
 	if err := other.Enable(); err != nil {
@@ -856,8 +774,8 @@ func TestIPSetFullLifecycleMockNetlink(t *testing.T) {
 	if err := set.Swap(other); err != nil {
 		t.Fatalf("Swap: %v", err)
 	}
-	if set.Name() != "mt_aabbccdd-1" || other.Name() != "mt_aabbccdd-0" {
-		t.Fatalf("names after Swap = (%q, %q)", set.Name(), other.Name())
+	if set.ipsetName != "mt_aabbccdd-1" || other.ipsetName != "mt_aabbccdd-0" {
+		t.Fatalf("names after Swap = (%q, %q)", set.ipsetName, other.ipsetName)
 	}
 	nlh.ipsetSwapErr = func(from, _ string) error {
 		if strings.HasSuffix(from, "_4") {
@@ -906,19 +824,6 @@ func TestIPSetFullLifecycleMockNetlink(t *testing.T) {
 	}
 	if err := set.Disable(); err != nil {
 		t.Fatalf("second Disable: %v", err)
-	}
-	// Operations when disabled are no-ops.
-	if _, err := set.ListIPv4Subnets(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := set.ListIPv6Subnets(); err != nil {
-		t.Fatal(err)
-	}
-	if err := set.DelIPv4Subnet(v4); err != nil {
-		t.Fatal(err)
-	}
-	if err := set.DelIPv6Subnet(v6); err != nil {
-		t.Fatal(err)
 	}
 
 	nlh.ipsetCreateErr = func(name string) error {

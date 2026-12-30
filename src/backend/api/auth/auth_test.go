@@ -449,7 +449,7 @@ func TestHandlersAndMiddleware(t *testing.T) {
 	}
 
 	// Middleware tests.
-	protected := Middleware(authTestApp{enabled: true})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	protected := Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 

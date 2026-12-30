@@ -129,29 +129,25 @@ FRONTEND_DIR := $(or $(PREBUILT_WEBUI),$(BUILDS_DIR)/frontend-$(WEBUI_TARGET))
 # Packaging data
 
 BUILD_KEY_APK_SEC ?= private-key.pem
-BUILD_KEY_APK_PUB ?= public-key.pem
 
 #
 # Targets
 #
 
-.PHONY: _return_export_dynamic_env all clear clean download download_backend download_frontend redownload redownload_backend redownload_frontend build build_backend build_frontend rebuild rebuild_backend rebuild_frontend prepare_files package package_ipk FORCE
+.PHONY: _return_export_dynamic_env all clear clean download download_backend download_frontend redownload redownload_backend redownload_frontend build build_backend build_frontend rebuild rebuild_backend rebuild_frontend prepare_files package package_ipk package_apk FORCE
 
 all: download build package
 
 _return_export_dynamic_env:
-	@bash -c 'printf "COMMIT=%q\n" "$(COMMIT)"'
-	@bash -c 'printf "COMMITS_SINCE_TAG=%q\n" "$(COMMITS_SINCE_TAG)"'
 	@bash -c 'printf "PKG_REVISION=%q\n" "$(PKG_REVISION)"'
 	@bash -c 'printf "PKG_VERSION=%q\n" "$(PKG_VERSION)"'
 	@bash -c 'printf "PKG_VERSION_DISPLAY=%q\n" "$(PKG_VERSION_DISPLAY)"'
 	@bash -c 'printf "PKG_VERSION_PRERELEASE=%q\n" "$(PKG_VERSION_PRERELEASE)"'
-	@bash -c 'printf "PRERELEASE_DATE=%q\n" "$(PRERELEASE_DATE)"'
-	@bash -c 'printf "TAG=%q\n" "$(TAG)"'
 
 clear:
-	rm -rf "$(BUILDS_DIR)/frontend" "$(BUILDS_DIR)/frontend-$(WEBUI_TARGET)"
+	rm -rf "$(BUILDS_DIR)/frontend-$(WEBUI_TARGET)"
 	rm -rf "$(BUILD_DIR)"
+	rm -f "$(STAMPS_DIR)/build-backend-$(UNIQUE_NAME)"
 
 clean:
 	rm -rf "$(BUILDS_DIR)"
@@ -197,7 +193,7 @@ endif
 build_backend: $(STAMPS_DIR)/build-backend-$(UNIQUE_NAME)
 
 rebuild_backend:
-	@rm -f "$(STAMPS_DIR)/build-backend"
+	@rm -f "$(STAMPS_DIR)/build-backend-$(UNIQUE_NAME)"
 	$(MAKE) build_backend
 
 # Frontend
@@ -244,10 +240,8 @@ endif
 define _copy_files
 	if [ -d $(1)/_ipk/control ]; then mkdir -p $(IPK_CONTROL_DIR); cp -r $(1)/_ipk/control/* $(IPK_CONTROL_DIR); fi
 	if [ -d $(1)/_apk ]; then mkdir -p $(APK_DIR); cp -r $(1)/_apk/* $(APK_DIR); fi
-	if [ -d $(1)/bin ]; then mkdir -p $(BIN_DIR); cp -r $(1)/bin/* $(BIN_DIR); fi
 	if [ -d $(1)/etc ]; then mkdir -p $(ETC_DIR); cp -r $(1)/etc/* $(ETC_DIR); fi
 	if [ -d $(1)/lib ]; then mkdir -p $(LIB_DIR); cp -r $(1)/lib/* $(LIB_DIR); fi
-	if [ -d $(1)/usr/share ]; then mkdir -p $(USRSHARE_DIR); cp -r $(1)/usr/share/* $(USRSHARE_DIR); fi
 	if [ -d $(1)/var/lib/magitrickle ]; then mkdir -p $(STATE_DIR); cp -r $(1)/var/lib/magitrickle/* $(STATE_DIR); fi
 endef
 
@@ -264,9 +258,6 @@ prepare_files: build
 
 $(BUILD_KEY_APK_SEC):
 	openssl ecparam -name prime256v1 -genkey -noout -out $(BUILD_KEY_APK_SEC)
-
-$(BUILD_KEY_APK_PUB): $(BUILD_KEY_APK_SEC)
-	openssl ec -in $(BUILD_KEY_APK_SEC) -pubout > $(BUILD_KEY_APK_PUB)
 
 package:
 ifeq ($(PLATFORM),openwrt)

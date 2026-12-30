@@ -22,14 +22,15 @@ func TestPackageFiles(t *testing.T) {
 			t.Errorf("%s: unexpected mode: %s", path, out)
 		}
 	}
-	for _, path := range []string{
+	paths := []string{
 		configPath,
-		pkgConf,
 		shareDir + "/skins/default/index.html",
-	} {
-		if path != "" {
-			rt.MustRun(t, "test -f "+path)
-		}
+	}
+	if !isEntware {
+		paths = append(paths, uciConf)
+	}
+	for _, path := range paths {
+		rt.MustRun(t, "test -f "+path)
 	}
 	pkgCheckInstalled(t)
 	if out := pkgFiles(t); !strings.Contains(out, strings.TrimPrefix(initd, "/")) {

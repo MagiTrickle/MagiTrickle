@@ -12,7 +12,6 @@ type connPool struct {
 	network string
 	addr    string
 	pool    chan net.Conn
-	maxIdle uint
 	mu      sync.Mutex
 	closed  bool
 }
@@ -22,7 +21,6 @@ func newConnPool(network, addr string, maxIdle uint) *connPool {
 		network: network,
 		addr:    addr,
 		pool:    make(chan net.Conn, maxIdle),
-		maxIdle: maxIdle,
 	}
 }
 

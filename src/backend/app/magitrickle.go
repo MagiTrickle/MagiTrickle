@@ -87,7 +87,6 @@ type Main interface {
 	AddSubscription(subscription *models.Subscription) error
 	RemoveSubscriptionByID(id intID.ID) (bool, error)
 	SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Time, urlOverride string, fetchInterfaceOverride *string) (result SubscriptionSyncResult, changed bool, err error)
-	SyncDueSubscriptions(now time.Time) (bool, error)
 	ListInterfaces() ([]models.InterfaceInfo, error)
 	LoadConfig() error
 	SaveConfig() error

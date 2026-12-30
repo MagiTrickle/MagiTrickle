@@ -23,8 +23,8 @@ func TestIPSetPureHelpersAndNetlinkAckEdgeCases(t *testing.T) {
 
 	// Disabled / empty AddIPv4Batch & AddIPv6Batch are safe no-ops
 	s := &IPSet{ipsetName: "mt_x", ipv4: true, ipv6: true}
-	if s.Name() != "mt_x" || s.maxElem() != defaultIPSetMaxElem {
-		t.Fatalf("Name=%q maxElem=%d", s.Name(), s.maxElem())
+	if s.ipsetName != "mt_x" || s.maxElem() != defaultIPSetMaxElem {
+		t.Fatalf("ipsetName=%q maxElem=%d", s.ipsetName, s.maxElem())
 	}
 	if err := s.AddIPv4Batch(nil); err != nil {
 		t.Fatal(err)

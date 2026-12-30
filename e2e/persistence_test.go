@@ -23,8 +23,7 @@ func TestConfigSaveAndReload(t *testing.T) {
 		}
 	}
 
-	d := Restart(t)
-	_ = d
+	Restart(t)
 	got := api.Groups(t, true)
 	if len(got) != 2 {
 		t.Fatalf("after restart: %+v", got)

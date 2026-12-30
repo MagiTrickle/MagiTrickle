@@ -105,8 +105,8 @@ func TestSyncDueSubscriptionsRetriesFailedApplyAfterDelay(t *testing.T) {
 
 	router.broken["wg0"] = true
 	start := time.Unix(1800000000, 0)
-	if _, err := a.SyncDueSubscriptions(start); err == nil {
-		t.Fatal("SyncDueSubscriptions error = nil, want apply failure")
+	if _, err := a.syncDueSubscriptions(context.Background(), start); err == nil {
+		t.Fatal("syncDueSubscriptions error = nil, want apply failure")
 	}
 	stored := a.Subscriptions()[0]
 	if stored.Rules[0].Rule != "old.example.com" || stored.LastCheck != 0 {
@@ -114,7 +114,7 @@ func TestSyncDueSubscriptionsRetriesFailedApplyAfterDelay(t *testing.T) {
 	}
 
 	// Через минуту — рано: не скачиваем заново.
-	if _, err := a.SyncDueSubscriptions(start.Add(time.Minute)); err != nil {
+	if _, err := a.syncDueSubscriptions(context.Background(), start.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if fetches != 1 {
@@ -123,7 +123,7 @@ func TestSyncDueSubscriptionsRetriesFailedApplyAfterDelay(t *testing.T) {
 
 	// Через задержку повтора (а не через сутки интервала) — пробуем снова.
 	router.broken["wg0"] = false
-	changed, err := a.SyncDueSubscriptions(start.Add(subscriptionRetryDelay))
+	changed, err := a.syncDueSubscriptions(context.Background(), start.Add(subscriptionRetryDelay))
 	if err != nil || !changed {
 		t.Fatalf("retry after the delay: changed %v, err %v", changed, err)
 	}
@@ -162,7 +162,7 @@ func TestSyncDueSubscriptionsAppliesSubscriptionsIndependently(t *testing.T) {
 	}
 
 	router.broken["wg-broken"] = true
-	changed, err := a.SyncDueSubscriptions(time.Unix(1800000000, 0))
+	changed, err := a.syncDueSubscriptions(context.Background(), time.Unix(1800000000, 0))
 	if err == nil {
 		t.Fatal("error = nil, want failure of the broken subscription")
 	}
@@ -189,7 +189,7 @@ func TestReplacingSubscriptionDropsPendingRetry(t *testing.T) {
 
 	router.broken["wg0"] = true
 	start := time.Unix(1800000000, 0)
-	_, _ = a.SyncDueSubscriptions(start)
+	_, _ = a.syncDueSubscriptions(context.Background(), start)
 
 	// Пользователь заменил подписку (например, починил интерфейс).
 	router.broken["wg0"] = false
@@ -197,7 +197,7 @@ func TestReplacingSubscriptionDropsPendingRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := fetches
-	if _, err := a.SyncDueSubscriptions(start.Add(time.Minute)); err != nil {
+	if _, err := a.syncDueSubscriptions(context.Background(), start.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if fetches == before {
@@ -405,12 +405,12 @@ func TestSyncUnchangedListReportsLastCheckWithoutUpdatingLastUpdate(t *testing.T
 
 	// Автообновление без изменений правил тоже обновляет LastCheck, не трогая LastUpdate.
 	failFetch = false
-	dueChanged, err := a.SyncDueSubscriptions(time.Unix(1700005000, 0))
+	dueChanged, err := a.syncDueSubscriptions(context.Background(), time.Unix(1700005000, 0))
 	if err != nil {
-		t.Fatalf("SyncDueSubscriptions: %v", err)
+		t.Fatalf("syncDueSubscriptions: %v", err)
 	}
 	if dueChanged {
-		t.Fatal("SyncDueSubscriptions changed = true for unchanged content, want false")
+		t.Fatal("syncDueSubscriptions changed = true for unchanged content, want false")
 	}
 	stored = a.Subscriptions()[0]
 	if stored.LastCheck != 1700005000 || stored.LastUpdate != 1700000000 || stored.CheckedAt() != 1700005000 {

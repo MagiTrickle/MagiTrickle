@@ -247,12 +247,11 @@ func TestSubscriptionAutoUpdateOnStartup(t *testing.T) {
     last_update: 0
     rules: []
 `, url)}
-	d := StartDaemon(t, cfg)
+	StartDaemon(t, cfg)
 	WaitFor(t, 15*time.Second, "automatic fetch", func() bool {
 		s := api.Subscriptions(t)
 		return len(s) == 1 && s[0].Rules != nil && len(*s[0].Rules) == 1
 	})
-	_ = d
 
 	// Not due again: the interval has not elapsed, so a changed list is not picked up on the next start.
 	api.Save(t)
