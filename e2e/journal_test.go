@@ -835,3 +835,33 @@ func TestJournalShowsSubnetMatches(t *testing.T) {
 		t.Fatalf("after deleting subnet rule: matches = %+v, want only %+v", after.Matches, wantV4[0])
 	}
 }
+
+// With FakeIP enabled the journal records the fake address returned to the client along with its group match,
+// and malformed Last-Event-ID headers fall back cleanly to a fresh replay (resumed=false).
+func TestJournalWithFakeIPAndInvalidCursor(t *testing.T) {
+	StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
+	setJournalCapture(t, true)
+
+	g := api.CreateGroup(t, Group{
+		Name: "j-fake", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Type: "domain", Rule: "fake.journal.test", Enable: true}},
+	})
+	SetZone(t, ZoneRecord{Name: "fake.journal.test", Type: "A", Value: "203.0.113.222"})
+
+	stream := openJournal(t, "", "not-a-valid-cursor")
+	if stream.Hello.Resumed {
+		t.Errorf("malformed Last-Event-ID must not resume: %+v", stream.Hello)
+	}
+
+	got := one(t, "fake.journal.test", "A")
+	if !isFake(got) {
+		t.Fatalf("expected fake IP, got %s", got)
+	}
+	entry := stream.Wait(t, "fake.journal.test", "A", 10*time.Second)
+	if len(entry.Answers) != 1 || entry.Answers[0].Value != got {
+		t.Errorf("journal FakeIP answers = %+v, want [%s]", entry.Answers, got)
+	}
+	if len(entry.Matches) != 1 || entry.Matches[0].ID != g.ID {
+		t.Errorf("journal FakeIP matches = %+v, want group %s", entry.Matches, g.ID)
+	}
+}

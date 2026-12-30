@@ -176,3 +176,58 @@ func TestUnusableConfigStopsTheDaemon(t *testing.T) {
 		})
 	}
 }
+
+// SIGHUP reloads config.yaml in place without restarting the daemon; a broken file leaves the running state intact.
+func TestSIGHUPReloadsConfigAndKeepsStateOnError(t *testing.T) {
+	d := StartDaemon(t, DaemonConfig{ShowAll: true})
+	pid1 := pidOf(t)
+	if pid1 == "" {
+		t.Fatal("daemon pid not found")
+	}
+
+	g1 := api.CreateGroup(t, Group{Name: "before-hup", Interface: wan, Enable: ptr(true),
+		Rules: &[]Rule{{Type: "subnet", Rule: "198.51.100.76", Enable: true}}})
+	api.Save(t)
+	waitMembers(t, ipsetName(g1.ID, false), "198.51.100.76")
+
+	reloadedCfg := DaemonConfig{ShowAll: true, Groups: `  - id: aabbcc01
+    name: after-hup
+    interface: ` + wan + `
+    enable: true
+    rules:
+      - id: 11223301
+        type: subnet
+        rule: 198.51.100.77
+        enable: true
+`}.YAML()
+	rt.MustPut(t, configPath, []byte(reloadedCfg), 0o644)
+	d.Signal("HUP")
+
+	WaitFor(t, 10*time.Second, "groups reloaded on SIGHUP", func() bool {
+		gs := api.Groups(t, false)
+		return len(gs) == 1 && gs[0].ID == "aabbcc01" && gs[0].Name == "after-hup"
+	})
+	if pid2 := pidOf(t); pid2 != pid1 {
+		t.Errorf("PID changed across SIGHUP: %s -> %s", pid1, pid2)
+	}
+	waitMembers(t, ipsetName("aabbcc01", false), "198.51.100.77")
+	if ipsetExists(t, ipsetName(g1.ID, false)) {
+		t.Errorf("old group ipset %s left after SIGHUP reload", g1.ID)
+	}
+
+	// Broken YAML on SIGHUP must be rejected while keeping the live state and ability to save.
+	rt.MustPut(t, configPath, []byte("app: [broken yaml\n"), 0o644)
+	d.Signal("HUP")
+	d.WaitLog(`failed to reload config`, 10*time.Second)
+	if d.Exited() || pidOf(t) != pid1 {
+		t.Fatalf("daemon died or restarted on bad SIGHUP (exited=%v pid=%s)", d.Exited(), pidOf(t))
+	}
+	if gs := api.Groups(t, false); len(gs) != 1 || gs[0].ID != "aabbcc01" {
+		t.Fatalf("groups altered by failed SIGHUP: %+v", gs)
+	}
+	waitMembers(t, ipsetName("aabbcc01", false), "198.51.100.77")
+	api.Save(t)
+	if saved := rt.MustRun(t, "cat "+configPath); !strings.Contains(saved, "name: after-hup") {
+		t.Errorf("Save after failed SIGHUP did not restore config.yaml:\n%s", saved)
+	}
+}

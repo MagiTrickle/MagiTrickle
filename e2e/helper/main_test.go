@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/x509"
 	"encoding/binary"
+	"encoding/pem"
 	"net"
 	"net/netip"
 	"testing"
@@ -85,5 +87,25 @@ func TestUDPFrameSetsDSCP(t *testing.T) {
 	tc := ((v6[14] & 0x0f) << 4) | (v6[14+1] >> 4)
 	if v6[14]>>4 != 6 || tc != 46<<2 {
 		t.Fatalf("IPv6 version=%d tc=0x%02x, want version=6 tc=0x%02x", v6[14]>>4, tc, 46<<2)
+	}
+}
+
+func TestGenerateSelfSignedCert(t *testing.T) {
+	tlsCert, certPEM, err := generateSelfSignedCert()
+	if err != nil || len(tlsCert.Certificate) == 0 {
+		t.Fatalf("generateSelfSignedCert: %v", err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("certPEM is not valid PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	if _, err := cert.Verify(x509.VerifyOptions{DNSName: "127.0.0.1", Roots: pool}); err != nil {
+		t.Fatalf("cert failed verification for 127.0.0.1: %v", err)
 	}
 }

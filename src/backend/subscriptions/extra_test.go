@@ -1,12 +1,20 @@
 package subscriptions
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"magitrickle/models"
 	"magitrickle/utils/intID"
 )
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 
 func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 	now := time.Unix(1000, 0)
@@ -37,17 +45,23 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 		t.Error("sub with recent LastCheck should not be due")
 	}
 
-	// sameRules with nils, mismatched counts, and duplicate keys with different states
+	// sameRules with nils, mismatched counts, duplicate identical keys, and conflicting states
 	id1 := intID.ID{1}
 	id2 := intID.ID{2}
 	r1 := &models.SubscriptionRule{ID: id1, Rule: "a.com", Type: models.RuleTypeNamespace, Enable: true}
 	r1Off := &models.SubscriptionRule{ID: id1, Rule: "a.com", Type: models.RuleTypeNamespace, Enable: false}
 	r1NoType := &models.SubscriptionRule{ID: id1, Rule: "a.com", Enable: true}
+	if sameRulesKey(nil) != (ruleKey{}) {
+		t.Error("sameRulesKey(nil) != zero")
+	}
 	if !sameRules(nil, nil) {
 		t.Error("sameRules(nil, nil) = false")
 	}
 	if !sameRules([]*models.SubscriptionRule{nil, r1}, []*models.SubscriptionRule{r1NoType, nil}) {
 		t.Error("sameRules with nil and inferred type = false")
+	}
+	if !sameRules([]*models.SubscriptionRule{r1, r1}, []*models.SubscriptionRule{r1, r1}) {
+		t.Error("sameRules with duplicate identical keys = false")
 	}
 	if sameRules([]*models.SubscriptionRule{r1, r1Off}, []*models.SubscriptionRule{r1, r1Off}) {
 		t.Error("sameRules with conflicting duplicate keys returned true")
@@ -59,22 +73,76 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 		t.Error("sameRules matched rule with nil")
 	}
 
+	// parseAndRefresh edge cases: nil/empty existing rules, zero ID with custom Type, empty Type with valid ID,
+	// duplicate ID across two existing rules, and scanner error.
+	existing := []*models.SubscriptionRule{
+		nil,
+		{Rule: ""},
+		{ID: intID.ID{}, Rule: "zero-id.com", Type: models.RuleTypeDomain, Enable: false},
+		{ID: id1, Rule: "no-type.com", Type: "", Enable: false},
+		{ID: id2, Rule: "dup1.com", Type: models.RuleTypeNamespace, Enable: true},
+		{ID: id2, Rule: "dup2.com", Type: models.RuleTypeNamespace, Enable: false},
+	}
+	got := RefreshRules("zero-id.com\nno-type.com\ndup1.com\ndup2.com\n", existing)
+	if len(got) != 4 || got[0].Type != models.RuleTypeDomain || got[0].Enable || got[0].ID.IsZero() {
+		t.Fatalf("zero-id rule = %+v", got[0])
+	}
+	if got[1].ID != id1 || got[1].Type != models.RuleTypeNamespace || got[1].Enable {
+		t.Fatalf("no-type rule = %+v", got[1])
+	}
+	if got[2].ID != id2 || got[3].ID == id2 || got[3].ID.IsZero() || got[3].Enable {
+		t.Fatalf("dup rules = %+v, %+v", got[2], got[3])
+	}
+	if _, _, err := parseAndRefresh(errReader{}, nil); err == nil {
+		t.Fatal("parseAndRefresh with failing reader succeeded")
+	}
+
 	// validate.go edge cases
 	if isValidSubnet6("2001:db8::/129") || isValidSubnet6("2001:db8::/abc") || isValidSubnet6("2001:db8::/12345") || isValidSubnet6("2001:db8::/") {
 		t.Error("invalid IPv6 CIDR accepted")
 	}
-	if isValidIPv6("2001:db8::zzzz") {
-		t.Error("non-hex IPv6 accepted")
+	if isValidIPv6("2001:db8::zzzz") || isValidIPv6("1.2.3.4") {
+		t.Error("invalid IPv6 accepted")
 	}
 	for _, bad := range []string{"", "a b", "foo/bar", "a#b", "||ads.com^", "!comment", ";comment", "@@allow", "|pipe", "end|"} {
 		if isValidRegex(bad) {
 			t.Errorf("isValidRegex(%q) = true", bad)
 		}
 	}
-	if isValidWildcard("a..b") || isValidWildcard("a**b") || isValidWildcard("a$b") {
+	if isValidWildcard("") || isValidWildcard(".a") || isValidWildcard("a.") || isValidWildcard("a..b") || isValidWildcard("a**b") || isValidWildcard("a$b") {
 		t.Error("invalid wildcard accepted")
 	}
 	if isValidDomain("a..b") || isValidDomain(".a.com") || isValidDomain("a.com.") {
 		t.Error("invalid domain accepted")
 	}
+
+	// fetchStream edge cases: invalid URL, relative redirect, bad redirect location, BindToDevice on lo.
+	if _, err := FetchList("not-a-url", ""); err == nil {
+		t.Fatal("FetchList accepted invalid URL")
+	}
+	if _, err := FetchList("http://example.com/\x7f", ""); err == nil {
+		t.Fatal("FetchList accepted URL with control char")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rel":
+			w.Header().Set("Location", "/final")
+			w.WriteHeader(http.StatusFound)
+		case "/badloc":
+			w.Header().Set("Location", "://bad")
+			w.WriteHeader(http.StatusFound)
+		case "/final":
+			_, _ = w.Write([]byte("ok.example.com\n"))
+		}
+	}))
+	defer srv.Close()
+
+	if data, err := FetchList(srv.URL+"/rel", ""); err != nil || data != "ok.example.com\n" {
+		t.Fatalf("relative redirect FetchList = (%q, %v)", data, err)
+	}
+	if _, err := FetchList(srv.URL+"/badloc", ""); err == nil {
+		t.Fatal("bad redirect location succeeded")
+	}
+	// Dial via lo exercises SO_BINDTODEVICE control callback (succeeds as root or fails cleanly with EPERM).
+	_, _, _ = FetchAndRefresh(context.Background(), srv.URL+"/final", "lo", nil)
 }

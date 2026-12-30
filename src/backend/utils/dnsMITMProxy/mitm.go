@@ -17,8 +17,6 @@ import (
 )
 
 const (
-	maxTCPMsgSize = 65535
-
 	// tcpConnsPerSlot is how many client TCP connections may be open per concurrent request slot. A connection waits
 	// for its next query without holding a slot, but the number of connections still needs a ceiling.
 	tcpConnsPerSlot = 2
@@ -116,10 +114,6 @@ func (p *DNSMITMProxy) requestUpstreamDNS(ctx context.Context, req []byte, netwo
 			return nil, fmt.Errorf("failed to read length: %w", err)
 		}
 		respLen := int(lenBuf[0])<<8 | int(lenBuf[1])
-		if respLen > maxTCPMsgSize {
-			_ = upstreamConn.Close()
-			return nil, fmt.Errorf("response too large: %d", respLen)
-		}
 
 		resp = make([]byte, respLen)
 		_, err = io.ReadFull(upstreamConn, resp)
@@ -269,10 +263,6 @@ func (p *DNSMITMProxy) serveTCPRequest(ctx context.Context, clientConn net.Conn)
 		return false
 	}
 	reqLen := int(lenBuf[0])<<8 | int(lenBuf[1])
-	if reqLen > maxTCPMsgSize {
-		log.Error().Int("length", reqLen).Msg("request too large")
-		return false
-	}
 
 	req := make([]byte, reqLen)
 	_, err = io.ReadFull(clientConn, req)

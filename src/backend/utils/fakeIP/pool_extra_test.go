@@ -57,6 +57,10 @@ func TestPoolRunSupportsContainsAndMultiPrefixWrap(t *testing.T) {
 	if p.next(outside) != outside {
 		t.Error("next(outside) changed address")
 	}
+	// release() with nothing expired is a no-op.
+	if err := p.release(); err != nil {
+		t.Fatalf("release with no expired leases: %v", err)
+	}
 
 	// Advance past ttl + releaseGrace and run Pool.Run to verify background release and ctx cancellation.
 	now = now.Add(time.Second + releaseGrace + time.Second)

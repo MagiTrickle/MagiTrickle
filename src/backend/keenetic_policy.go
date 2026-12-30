@@ -354,7 +354,9 @@ func (a *App) refreshPolicyLocalAddrs() {
 		return
 	}
 	if err := a.router.RefreshPolicy(); err != nil {
-		a.keeneticPolicy.applyErr = err
+		if a.cfg().KeeneticPolicy.Enabled {
+			a.keeneticPolicy.applyErr = err
+		}
 		log.Error().Err(err).Msg("failed to refresh keenetic policy local addresses")
 	}
 }

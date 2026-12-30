@@ -2,6 +2,11 @@
 //
 //	helper dns  <listen> <zone.json>   scripted upstream DNS server (zone is re-read on every query)
 //	helper http <listen> <dir>         static file server for subscription lists
+//	helper slowhttp <listen> <dir> <delay-ms>
+//	                                   static file server that delays each response
+//	helper https <listen> <dir> <cert-out.pem>
+//	                                   self-signed HTTPS file server (writes PEM cert for 127.0.0.1)
+//	helper flock <path>                holds an exclusive flock until killed (prints LOCKED)
 //	helper echo <dev>                  answers every UDP packet arriving on dev with "<dev><-<source address it sees>" (see peer.go)
 //	helper ask  <dev> <routerDev> <src> <dst> <count> [dscp]
 //	                                   sends a UDP packet to the router as host src behind dev and prints the answer
@@ -9,14 +14,26 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -112,7 +129,108 @@ func answer(zone []Record, name string, qtype uint16, m *dns.Msg) {
 	}
 }
 
+func generateSelfSignedCert() (tls.Certificate, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+		DNSNames:              []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	return tlsCert, certPEM, nil
+}
+
+func runFlock(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return err
+	}
+	fmt.Println("LOCKED")
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	<-sig
+	return nil
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "flock" {
+		if err := runFlock(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, "helper flock:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 5 && os.Args[1] == "https" {
+		cert, certPEM, err := generateSelfSignedCert()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "helper https cert:", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(os.Args[4], certPEM, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "helper https write cert:", err)
+			os.Exit(1)
+		}
+		ln, err := tls.Listen("tcp", os.Args[2], &tls.Config{Certificates: []tls.Certificate{cert}})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "helper https listen:", err)
+			os.Exit(1)
+		}
+		fmt.Println("READY")
+		fmt.Fprintln(os.Stderr, "helper https:", http.Serve(ln, http.FileServer(http.Dir(os.Args[3]))))
+		os.Exit(1)
+	}
+	if len(os.Args) == 5 && os.Args[1] == "slowhttp" {
+		ms, err := strconv.Atoi(os.Args[4])
+		if err != nil || ms < 0 {
+			fmt.Fprintln(os.Stderr, "helper slowhttp: invalid delay")
+			os.Exit(2)
+		}
+		fs := http.FileServer(http.Dir(os.Args[3]))
+		ln, err := net.Listen("tcp", os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "helper slowhttp listen:", err)
+			os.Exit(1)
+		}
+		fmt.Println("READY")
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Println("HIT")
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+			fs.ServeHTTP(w, r)
+		})
+		fmt.Fprintln(os.Stderr, "helper slowhttp:", http.Serve(ln, h))
+		os.Exit(1)
+	}
 	if len(os.Args) == 3 && os.Args[1] == "echo" {
 		fmt.Fprintln(os.Stderr, "helper echo:", echo(os.Args[2]))
 		os.Exit(1)

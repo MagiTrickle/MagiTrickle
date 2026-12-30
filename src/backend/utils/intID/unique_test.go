@@ -46,4 +46,8 @@ func TestEnsureUniqueReturnsSameSliceWhenNothingToFix(t *testing.T) {
 	if fixed != 0 || &result[0] != &items[0] {
 		t.Error("slice was copied although all IDs are valid")
 	}
+
+	if _, err := ParseID("zzzzzzzz"); err == nil {
+		t.Error("ParseID accepted non-hex string")
+	}
 }

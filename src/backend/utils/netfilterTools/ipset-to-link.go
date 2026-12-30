@@ -340,7 +340,7 @@ func (r *IPSetToLink) insertIPRoute(logLevel zerolog.Level) error {
 
 // updateIfaceRoute приводит маршрут через интерфейс к его текущему состоянию. current — маршрут, поставленный в прошлый
 // раз; ядро могло его уже удалить (например, когда интерфейс опускался), поэтому он добавляется заново в любом случае.
-func (r *IPSetToLink) updateIfaceRoute(nlh *netlink.Handle, iface netlink.Link, family int, current *netlink.Route, logLevel zerolog.Level) (*netlink.Route, error) {
+func (r *IPSetToLink) updateIfaceRoute(nlh nlHandle, iface netlink.Link, family int, current *netlink.Route, logLevel zerolog.Level) (*netlink.Route, error) {
 	ipLen := net.IPv4len
 	if family == nl.FAMILY_V6 {
 		ipLen = net.IPv6len
@@ -391,7 +391,7 @@ func (r *IPSetToLink) updateIfaceRoute(nlh *netlink.Handle, iface netlink.Link, 
 	return route, nil
 }
 
-func (r *IPSetToLink) getGwFromIface(nlh *netlink.Handle, iface netlink.Link, family int) (net.IP, error) {
+func (r *IPSetToLink) getGwFromIface(nlh nlHandle, iface netlink.Link, family int) (net.IP, error) {
 	routes, err := nlh.RouteListFiltered(family, &netlink.Route{
 		LinkIndex: iface.Attrs().Index,
 	}, netlink.RT_FILTER_OIF)

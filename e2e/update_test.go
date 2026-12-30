@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUpdateEndpoints(t *testing.T) {
@@ -84,4 +85,55 @@ func TestUpdateEndpoints(t *testing.T) {
 	}); code != http.StatusBadRequest {
 		t.Errorf("non-version tag on stable channel = %d, want 400", code)
 	}
+}
+
+// An external process holding the updater lock must be reported as installing (external=true)
+// and cause POST /system/update/install to fail synchronously with 409 Conflict.
+func TestUpdateExternalLockConflictAndStatus(t *testing.T) {
+	UseDaemon(t, DaemonConfig{ShowAll: true})
+
+	const lockPath = "/tmp/magitrickle-update/lock"
+	p, err := rt.Spawn("helper-flock", "/opt/tmp/helper flock "+lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if !p.Exited() {
+			_ = p.Stop(5 * time.Second)
+		}
+		rt.Run("rm -f " + lockPath)
+	})
+	WaitFor(t, 10*time.Second, "helper flock acquired", func() bool {
+		if p.Exited() {
+			t.Fatalf("helper flock exited early: %s", p.Log.String())
+		}
+		return strings.Contains(p.Log.String(), "LOCKED")
+	})
+
+	type updateStatus struct {
+		Stage    string `json:"stage"`
+		External bool   `json:"external"`
+	}
+	var status updateStatus
+	api.OK(t, "GET", "/system/update/status", nil, &status)
+	if status.Stage != "installing" || !status.External {
+		t.Fatalf("locked /system/update/status = %+v, want installing/external=true", status)
+	}
+
+	if code := api.Status(t, http.MethodPost, "/system/update/install", map[string]any{
+		"tag":        "99.0.0",
+		"release_id": 1,
+		"preview":    false,
+	}); code != http.StatusConflict {
+		t.Errorf("install while lock held = %d, want 409", code)
+	}
+
+	if err := p.Stop(5 * time.Second); err != nil {
+		t.Fatalf("stop helper flock: %v", err)
+	}
+	WaitFor(t, 10*time.Second, "update status back to idle", func() bool {
+		var next updateStatus
+		api.OK(t, "GET", "/system/update/status", nil, &next)
+		return next.Stage == "idle" && !next.External
+	})
 }

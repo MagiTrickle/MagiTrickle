@@ -25,8 +25,10 @@ import (
 
 var colorRegExp = regexp2.MustCompile(`^#[0-9a-f]{6}$`, regexp2.IgnoreCase)
 
-const cfgFolderLocation = constant.AppStateDir
-const cfgFileLocation = cfgFolderLocation + "/config.yaml"
+var (
+	cfgFolderLocation = constant.AppStateDir
+	cfgFileLocation   = cfgFolderLocation + "/config.yaml"
+)
 
 // LoadConfig загружает конфиг целиком или не меняет ничего: настройки,
 // группы и подписки собираются и проверяются заранее, а подменяются вместе.

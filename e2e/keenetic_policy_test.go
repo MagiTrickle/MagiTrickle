@@ -183,7 +183,17 @@ func TestKeeneticRCIAuthToken(t *testing.T) {
 		t.Errorf("token file mode = %q, want 0600", ls)
 	}
 
-	// Token persists on disk across restarts.
+	// Clearing token via PUT with empty string removes the file.
+	api.OK(t, "PUT", "/keenetic/token", map[string]string{"token": ""}, &tokRes)
+	if tokRes.Configured {
+		t.Errorf("token still configured after empty PUT")
+	}
+	if _, err := rt.Run("test -e " + tokenPath); err == nil {
+		t.Errorf("token file still exists after empty PUT")
+	}
+
+	// Re-store token and verify it persists on disk across restarts.
+	api.OK(t, "PUT", "/keenetic/token", map[string]string{"token": "e2e-test-token"}, &tokRes)
 	Restart(t)
 	api.OK(t, "GET", "/keenetic/token", nil, &tokRes)
 	if !tokRes.Configured {
@@ -392,4 +402,189 @@ func TestKeeneticRawOutGuard(t *testing.T) {
 	if left := mtRules(t, "raw_out", false); len(left) != 0 {
 		t.Errorf("raw_out leftovers after SIGTERM:\n%s", strings.Join(left, "\n"))
 	}
+}
+
+// Runtime policy deletion degrades safely (fail-closed in include, fail-open in exclude) and recovers when
+// recreated; NFQUEUE include mode installs the MT_DNSQ_Q subchain with active route marks; FakeIP + policy
+// include keeps reply rules and data-plane routing working.
+func TestKeeneticPolicyDegradationNFQueueAndFakeIP(t *testing.T) {
+	requireKeenetic(t)
+
+	const policyID = "Policy0"
+	createPolicy := func() {
+		rt.MustRun(t, "ndmc -c 'ip policy "+policyID+"'")
+		rt.Run("ndmc -c 'ip policy " + policyID + " permit global ISP'")
+	}
+	waitPolicyAvailable := func(want bool) {
+		t.Helper()
+		WaitFor(t, 15*time.Second, "Keenetic RCI policy available", func() bool {
+			c, body, err := api.Do("GET", "/keenetic/policies", nil)
+			if err != nil || c != http.StatusOK {
+				return false
+			}
+			var res struct {
+				Policies []struct {
+					ID        string `json:"id"`
+					Available bool   `json:"available"`
+				} `json:"policies"`
+			}
+			if json.Unmarshal(body, &res) != nil {
+				return false
+			}
+			for _, p := range res.Policies {
+				if p.ID == policyID {
+					return p.Available == want
+				}
+			}
+			return !want
+		})
+	}
+
+	createPolicy()
+	t.Cleanup(func() { rt.Run("ndmc -c 'no ip policy " + policyID + "'") })
+
+	type policyStatus struct {
+		Runtime struct {
+			State  string `json:"state"`
+			Reason string `json:"reason"`
+		} `json:"runtime"`
+	}
+
+	t.Run("runtime deletion fail-closed include and fail-open exclude", func(t *testing.T) {
+		StartDaemon(t, DaemonConfig{ShowAll: true})
+		api.CreateGroup(t, Group{Name: "kn-deg", Interface: wan, Enable: ptr(true)})
+		waitPolicyAvailable(true)
+
+		var st policyStatus
+		api.OK(t, "PUT", "/keenetic/policy", map[string]any{
+			"enabled": true, "policy_id": policyID, "mode": "include",
+		}, &st)
+		if st.Runtime.State != "ready" {
+			t.Fatalf("include status = %+v, want ready", st)
+		}
+
+		// Delete policy in NDM and fire netfilter.d hook -> include must fail-closed.
+		rt.MustRun(t, "ndmc -c 'no ip policy "+policyID+"'")
+		waitPolicyAvailable(false)
+		rt.MustRun(t, "type=iptables table=mangle "+keeneticNetfilterHook)
+		WaitFor(t, 15*time.Second, "policy unavailable after deletion", func() bool {
+			var cur policyStatus
+			api.OK(t, "GET", "/keenetic/policy", nil, &cur)
+			return cur.Runtime.State == "unavailable" && cur.Runtime.Reason == "POLICY_NOT_FOUND"
+		})
+		s := snapshot(t)
+		if !containsLine(s.mangle4, "-A MT_ROUTING -j RETURN") || !containsLine(s.nat4, "-A MT_DNSOR -j RETURN") {
+			t.Errorf("include mode did not fail-closed when policy disappeared:\nmangle4=%v\nnat4=%v", s.mangle4, s.nat4)
+		}
+
+		// Exclude mode with absent policy must stay open (no policy RETURN guard).
+		st = policyStatus{}
+		api.OK(t, "PUT", "/keenetic/policy", map[string]any{
+			"enabled": true, "policy_id": policyID, "mode": "exclude",
+		}, &st)
+		if st.Runtime.State != "unavailable" || st.Runtime.Reason != "POLICY_NOT_FOUND" {
+			t.Fatalf("exclude absent status = %+v", st)
+		}
+		s = snapshot(t)
+		if containsLine(s.mangle4, "-A MT_ROUTING -j RETURN") || containsLine(s.mangle4, "/0xfffffff -j RETURN") {
+			t.Errorf("exclude mode should stay open when policy is absent:\nmangle4=%v", s.mangle4)
+		}
+
+		// Recreate policy -> recovers automatically to ready after netfilter.d sync.
+		createPolicy()
+		waitPolicyAvailable(true)
+		rt.MustRun(t, "type=iptables table=mangle "+keeneticNetfilterHook)
+		WaitFor(t, 15*time.Second, "policy recovered", func() bool {
+			var cur policyStatus
+			api.OK(t, "GET", "/keenetic/policy", nil, &cur)
+			return cur.Runtime.State == "ready" && cur.Runtime.Reason == ""
+		})
+		s = snapshot(t)
+		if !containsLine(s.mangle4, "-A MT_ROUTING -m mark --mark ") {
+			t.Errorf("exclude mark guard not restored after recovery:\n%s", strings.Join(s.mangle4, "\n"))
+		}
+	})
+
+	t.Run("nfqueue include subchain with route marks", func(t *testing.T) {
+		requireNFQueue(t)
+		createPolicy()
+		StartDaemon(t, DaemonConfig{Mode: "nfqueue", ShowAll: true})
+		api.CreateGroup(t, Group{Name: "kn-nfq", Interface: wan, Enable: ptr(true)})
+		waitPolicyAvailable(true)
+
+		api.OK(t, "PUT", "/keenetic/policy", map[string]any{
+			"enabled": true, "policy_id": policyID, "mode": "include",
+		}, nil)
+		WaitFor(t, 10*time.Second, "MT_DNSQ_Q subchain", func() bool {
+			m := mtRules(t, "mangle", false)
+			return containsLine(m, "-A MT_DNSQ -m connmark --mark ") &&
+				containsLine(m, "-g MT_DNSQ_Q") &&
+				containsLine(m, "-A MT_DNSQ_Q ")
+		})
+
+		// Disabling policy collapses MT_DNSQ_Q subchain cleanly.
+		api.OK(t, "PUT", "/keenetic/policy", map[string]any{
+			"enabled": false, "policy_id": policyID, "mode": "include",
+		}, nil)
+		WaitFor(t, 10*time.Second, "MT_DNSQ_Q removed", func() bool {
+			return !containsLine(mtRules(t, "mangle", false), "MT_DNSQ_Q")
+		})
+	})
+
+	t.Run("fakeip with policy include", func(t *testing.T) {
+		requireVeth(t)
+		createPolicy()
+		fakeIPNetwork(t)
+		SetZone(t,
+			ZoneRecord{Name: "fake-kn.test", Type: "A", Value: cdnAddr4},
+			ZoneRecord{Name: "unmarked-kn.test", Type: "A", Value: cdnAddr4},
+		)
+		d := StartDaemon(t, DaemonConfig{ShowAll: true, FakeIP: "{enabled: true, mode: routed}"})
+		vpnGroup(t, "kn-fake", "domain", "fake-kn.test")
+		waitPolicyAvailable(true)
+
+		api.OK(t, "PUT", "/keenetic/policy", map[string]any{
+			"enabled": true, "policy_id": policyID, "mode": "include",
+		}, nil)
+
+		// Verify FakeIP reply rule exists alongside policy mark guards.
+		if s := snapshot(t); !strings.Contains(s.rules4, "iif mtvpn0") {
+			t.Errorf("FakeIP reply ip rule missing under Keenetic policy:\n%s", s.rules4)
+		}
+
+		// Extract policy mark from mangle MT_ROUTING.
+		markRe := regexp.MustCompile(`--mark (0x[0-9a-fA-F]+)/0xfffffff -j RETURN`)
+		var policyMark string
+		for _, l := range mtRules(t, "mangle", false) {
+			if m := markRe.FindStringSubmatch(l); m != nil {
+				policyMark = m[1]
+				break
+			}
+		}
+		if policyMark == "" {
+			t.Fatalf("policy mark not found in mangle MT_ROUTING:\n%s", strings.Join(mtRules(t, "mangle", false), "\n"))
+		}
+
+		// Unmarked LAN DNS query must bypass MT_DNSOR in include mode.
+		_, _ = exchange("udp", "unmarked-kn.test", "A")
+		time.Sleep(500 * time.Millisecond)
+		if d.CountLog(`requested record.*unmarked-kn\.test`) != 0 {
+			t.Errorf("unmarked LAN DNS query was intercepted by MT_DNSOR in include mode")
+		}
+
+		// Mark LAN DNS queries (br0:53) and mtlan0 data packets with policyMark (simulating NDM policy marking).
+		dnsMarkRule := "-i " + lanIface + " -p udp --dport 53 -j MARK --set-mark " + policyMark
+		dataMarkRule := "-i mtlan0 -j MARK --set-mark " + policyMark
+		rt.MustRun(t, "iptables -t mangle -I PREROUTING 1 "+dnsMarkRule+" && iptables -t mangle -I PREROUTING 1 "+dataMarkRule)
+		t.Cleanup(func() {
+			rt.Run("iptables -t mangle -D PREROUTING " + dnsMarkRule + "; iptables -t mangle -D PREROUTING " + dataMarkRule)
+		})
+
+		// Policy-marked DNS query crosses mangle MT_ROUTING (local-addr guard keeps mark) into nat MT_DNSOR -> FakeIP.
+		fakeAddr := one(t, "fake-kn.test", "A")
+		if !isFake(fakeAddr) {
+			t.Fatalf("expected fake IP for policy-marked DNS query, got %s", fakeAddr)
+		}
+		expectPath(t, "FakeIP included client under Keenetic policy", fakeAddr, "mtvpn1")
+	})
 }

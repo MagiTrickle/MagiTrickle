@@ -117,4 +117,47 @@ func TestGetCurrentRulesParseErrors(t *testing.T) {
 	if !r.Contains("-j MT_") || r.Contains("NOPE") {
 		t.Error("Rule.Contains mismatch")
 	}
+
+	// Commit propagates GetCurrentRules error.
+	restore := SetCommitRetryDelay(0)
+	defer restore()
+	iptErr := NewIPTables(&stubSaveExec{saveErr: errors.New("save boom")})
+	if err := iptErr.Commit(); err == nil {
+		t.Fatal("Commit with Save error succeeded")
+	}
+
+	// chainPatch last-write-wins compacts earlier rule (shiftedIdx != idx).
+	fake := NewFakeIPTables(ProtocolIPv4)
+	ipt := NewIPTables(fake)
+	_ = ipt.RegisterChainPatch("filter", "FORWARD")
+	_ = ipt.Append("filter", "FORWARD", "-j", "A")
+	_ = ipt.Append("filter", "FORWARD", "-j", "B")
+	_ = ipt.Append("filter", "FORWARD", "-j", "A")
+	if err := ipt.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.GetRules("filter", "FORWARD"); !reflect.DeepEqual(got, [][]string{{"-j", "B"}, {"-j", "A"}}) {
+		t.Fatalf("compacted chainPatch = %v", got)
+	}
+
+	// FakeIPTables.Restore edge/error cases.
+	f := NewFakeIPTables(ProtocolIPv4)
+	if err := f.Restore([]byte("# comment\n*filter\n:C - [0:0]\n-I C 99 -j ACCEPT\nCOMMIT\n")); err != nil {
+		t.Fatalf("FakeIPTables.Restore valid: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"empty chain":     "*filter\n:\n",
+		"outside table":   "-A INPUT -j ACCEPT\n",
+		"short rule":      "*filter\n-A\n",
+		"short insert":    "*filter\n-I C\n",
+		"bad insert pos":  "*filter\n-I C 0 -j ACCEPT\n",
+		"delete missing":  "*filter\n-D C -j DROP\n",
+		"delete nonempty": "*filter\n-X C\n",
+		"unknown cmd":     "*filter\n-Z C\n",
+		"unknown line":    "GARBAGE\n",
+	} {
+		if err := f.Restore([]byte(bad)); err == nil {
+			t.Errorf("FakeIPTables.Restore(%s) succeeded", name)
+		}
+	}
 }

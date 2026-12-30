@@ -34,7 +34,10 @@ func subscribeAddrUpdates() (chan netlink.AddrUpdate, chan struct{}, error) {
 }
 
 // netlinkResubscribeDelay — пауза перед повторной подпиской, чтобы непрерывный поток событий не превратил её в цикл.
-var netlinkResubscribeDelay = time.Second
+var (
+	netlinkResubscribeDelay = time.Second
+	linkByIndex             = netlink.LinkByIndex
+)
 
 // watchUpdates передаёт события из updates в handle, пока не отменён ctx. Библиотека закрывает канал при ошибке чтения
 // (например, при переполнении сокета); тогда подписка создаётся заново, и вызывается resubscribed: события за это
@@ -157,7 +160,7 @@ func (a *App) handleAddr(events *interfaceEvents, event netlink.AddrUpdate, onRe
 		return
 	}
 
-	iface, err := netlink.LinkByIndex(event.LinkIndex)
+	iface, err := linkByIndex(event.LinkIndex)
 	if err != nil {
 		log.Error().Err(err).Int("linkIndex", event.LinkIndex).Msg("failed to get interface for addr update")
 		return

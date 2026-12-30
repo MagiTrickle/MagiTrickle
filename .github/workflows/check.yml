@@ -64,9 +64,9 @@ jobs:
       - name: Backend tests
         working-directory: ./src/backend
         run: |
-          GOOS=linux go test -tags "testing" ./...
-          GOOS=linux go test -tags "testing entware entware_kn" ./...
-          GOOS=linux go test -tags "testing openwrt" ./...
+          GOOS=linux go test -race -tags "testing" ./...
+          GOOS=linux go test -race -tags "testing entware entware_kn" ./...
+          GOOS=linux go test -race -tags "testing openwrt" ./...
 
   test_frontend:
     name: Frontend testing
@@ -245,6 +245,7 @@ jobs:
         run: |
           export CHROME_PATH="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
           test -n "$CHROME_PATH"
+          go test -race -count=1 ./helper
           go test -count=1 -timeout 50m -v .
 
   e2e_keenetic:
@@ -374,4 +375,5 @@ jobs:
         run: |
           export CHROME_PATH="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
           test -n "$CHROME_PATH"
+          go test -race -count=1 ./helper
           go test -count=1 -timeout 50m -v .

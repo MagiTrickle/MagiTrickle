@@ -16,7 +16,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-const (
+var (
 	// dnsJournalPing держит соединение живым через прокси и вовремя
 	// замечает закрытую вкладку.
 	dnsJournalPing = 20 * time.Second

@@ -172,6 +172,9 @@ func TestCryptMD5AndEdgeCases(t *testing.T) {
 	if _, err := extractSalt(md5Prefix, "$5$abc$", 8); err == nil {
 		t.Error("extractSalt accepted wrong prefix")
 	}
+	if _, err := md5Crypt("pass", "bad"); err == nil {
+		t.Error("md5Crypt accepted bad salt")
+	}
 	if _, err := extractSalt("$1", "$1", 8); err == nil {
 		t.Error("extractSalt accepted <3 parts")
 	}
@@ -352,6 +355,37 @@ func TestLoadPasswordHashAndSecret(t *testing.T) {
 	resetSecretCache()
 	if _, err := LoadAppSecret(); err == nil {
 		t.Error("LoadAppSecret accepted directory at secret path")
+	}
+	// issueToken & verifyToken propagate LoadAppSecret error.
+	if _, err := issueToken("root", shaHash); err == nil {
+		t.Error("issueToken ignored LoadAppSecret error")
+	}
+	if err := verifyToken("a.b.c", "root", shaHash); err == nil {
+		t.Error("verifyToken ignored LoadAppSecret error")
+	}
+
+	// Secret dir creation error (parent is a regular file) & WriteFile error (dangling symlink to missing dir).
+	blocker := filepath.Join(t.TempDir(), "file")
+	_ = os.WriteFile(blocker, []byte("x"), 0o600)
+	secretDir = filepath.Join(blocker, "nested")
+	resetSecretCache()
+	if _, err := LoadAppSecret(); err == nil {
+		t.Error("LoadAppSecret succeeded when secretDir parent is a file")
+	}
+	danglingDir := t.TempDir()
+	_ = os.Symlink(filepath.Join(danglingDir, "missing-subdir", "target"), filepath.Join(danglingDir, secretFileName))
+	secretDir = danglingDir
+	resetSecretCache()
+	if _, err := LoadAppSecret(); err == nil {
+		t.Error("LoadAppSecret succeeded through dangling symlink")
+	}
+
+	// Scanner error when shadow file has a line exceeding bufio.MaxScanTokenSize (64 KiB).
+	if err := os.WriteFile(shadowPath, []byte("other:"+strings.Repeat("a", 70*1024)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPasswordHash("root"); err == nil {
+		t.Error("loadPasswordHash ignored scanner.Err()")
 	}
 }
 

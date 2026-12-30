@@ -1,6 +1,8 @@
 package interfaces
 
 import (
+	"context"
+	"errors"
 	"net"
 	"testing"
 
@@ -27,5 +29,15 @@ func TestListAndFilterManaged(t *testing.T) {
 	}
 	if _, err := List(false); err != nil {
 		t.Fatalf("List(false): %v", err)
+	}
+
+	if _, err := (DummyRouterSpecificAPI{}).GetPolicies(context.Background()); !errors.Is(err, ErrPoliciesUnsupported) {
+		t.Fatalf("DummyRouterSpecificAPI.GetPolicies = %v, want ErrPoliciesUnsupported", err)
+	}
+	origAPI := routerAPI
+	routerAPI = DummyRouterSpecificAPI{}
+	t.Cleanup(func() { routerAPI = origAPI })
+	if _, err := ListPolicies(context.Background()); !errors.Is(err, ErrPoliciesUnsupported) {
+		t.Fatalf("ListPolicies(dummy) = %v, want ErrPoliciesUnsupported", err)
 	}
 }

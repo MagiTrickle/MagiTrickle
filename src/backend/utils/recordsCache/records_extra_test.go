@@ -110,4 +110,22 @@ func TestStartCleanupAndSaveLoadEdgeCases(t *testing.T) {
 	if got := rc.GetTargets("a.com"); len(got) != 3 {
 		t.Fatalf("3-node cycle GetTargets = %v, want 3 targets", got)
 	}
+	// GetTargets on domain without addresses returns nil.
+	if got := rc.GetTargets("b.com"); got != nil {
+		t.Fatalf("GetTargets without addresses = %v, want nil", got)
+	}
+	// GetAliases diamond/cycle deduplicates already-seen pointing domains.
+	rc.AddAlias("x.com", "y.com", 60)
+	rc.AddAlias("y.com", "x.com", 60)
+	if got := rc.GetAliases("x.com"); len(got) != 2 {
+		t.Fatalf("cyclic GetAliases = %v, want 2", got)
+	}
+	// SaveFile rename fails when destination is a directory.
+	dirTarget := filepath.Join(t.TempDir(), "existing-dir")
+	if err := os.MkdirAll(dirTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.SaveFile(dirTarget); err == nil {
+		t.Fatal("SaveFile over directory succeeded")
+	}
 }

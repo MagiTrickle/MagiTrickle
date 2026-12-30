@@ -36,6 +36,13 @@ func TestKeeneticNetfilterHookInstalled(t *testing.T) {
 	WaitFor(t, 10*time.Second, "MT_DNSOR restored by netfilter.d hook", func() bool {
 		return jumpPresent(t, "iptables", "nat", "PREROUTING", "MT_DNSOR")
 	})
+
+	// Simulate NDM rewriting mangle PREROUTING and firing netfilter.d for table=mangle.
+	rt.MustRun(t, "iptables -t mangle -D PREROUTING ! -i lo -j MT_ROUTING")
+	rt.MustRun(t, "type=iptables table=mangle "+keeneticNetfilterHook)
+	WaitFor(t, 10*time.Second, "MT_ROUTING restored by netfilter.d hook", func() bool {
+		return containsLine(mtRules(t, "mangle", false), "-A PREROUTING ! -i lo -j MT_ROUTING")
+	})
 }
 
 func TestKeeneticConfigSurvivesUpgrade(t *testing.T) {

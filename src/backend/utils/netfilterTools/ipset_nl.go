@@ -19,7 +19,11 @@ const (
 	ipsetReqInitCap  = 512
 )
 
-var kernelNetlinkAddr = &unix.SockaddrNetlink{Family: unix.AF_NETLINK}
+var (
+	kernelNetlinkAddr = &unix.SockaddrNetlink{Family: unix.AF_NETLINK}
+	nlSendto          = unix.Sendto
+	nlRecvfrom        = unix.Recvfrom
+)
 
 // ipsetNetlink sends IPSET_CMD_ADD messages over a persistent NETLINK_NETFILTER
 // socket using reusable send/receive buffers, avoiding vishvananda/netlink's
@@ -104,7 +108,7 @@ func (s *ipsetNetlink) addBatch(setName string, ipAttrType uint16, entries []ips
 
 func (s *ipsetNetlink) sendAndAckLocked(msg []byte, seq uint32) error {
 	for {
-		err := unix.Sendto(s.fd, msg, 0, kernelNetlinkAddr)
+		err := nlSendto(s.fd, msg, 0, kernelNetlinkAddr)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
@@ -115,7 +119,7 @@ func (s *ipsetNetlink) sendAndAckLocked(msg []byte, seq uint32) error {
 	}
 
 	for {
-		n, from, err := unix.Recvfrom(s.fd, s.recvBuf[:], 0)
+		n, from, err := nlRecvfrom(s.fd, s.recvBuf[:], 0)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
