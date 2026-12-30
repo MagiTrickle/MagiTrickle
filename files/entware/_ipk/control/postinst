@@ -1,12 +1,5 @@
 #!/bin/sh
 
-RESTART_SERVICE_ON_INSTALL=true
-
-CONFIG_FILE=/opt/etc/config/magitrickle.conf
-[ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
-
-if [ "$RESTART_SERVICE_ON_INSTALL" = "true" ]; then
-	/opt/etc/init.d/S99magitrickle restart
-fi
+/opt/etc/init.d/S99magitrickle restart
 
 exit 0

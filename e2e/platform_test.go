@@ -59,7 +59,7 @@ func detectPlatform() {
 		pidFile = "/opt/var/run/magitrickle.pid"
 		sockFile = "/opt/var/run/magitrickle.sock"
 		initd = "/opt/etc/init.d/S99magitrickle"
-		pkgConf = "/opt/etc/config/magitrickle.conf"
+		pkgConf = ""
 		opkgInfo = "/opt/lib/opkg/info"
 		lanIface = "br0"
 		useAPK = false
@@ -158,6 +158,9 @@ func checkConffiles(t testing.TB) {
 	conf := rt.MustRun(t, "cat "+infoDir+"/magitrickle.conffiles")
 	lines := strings.Split(conf, "\n")
 	for _, f := range []string{configPath, pkgConf} {
+		if f == "" {
+			continue
+		}
 		matched := false
 		for _, line := range lines {
 			line = strings.TrimSpace(line)

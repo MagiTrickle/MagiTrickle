@@ -27,7 +27,9 @@ func TestPackageFiles(t *testing.T) {
 		pkgConf,
 		shareDir + "/skins/default/index.html",
 	} {
-		rt.MustRun(t, "test -f "+path)
+		if path != "" {
+			rt.MustRun(t, "test -f "+path)
+		}
 	}
 	pkgCheckInstalled(t)
 	if out := pkgFiles(t); !strings.Contains(out, strings.TrimPrefix(initd, "/")) {
