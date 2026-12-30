@@ -110,10 +110,11 @@ func TestUpdateExternalLockConflictAndStatus(t *testing.T) {
 		return strings.Contains(p.Log.String(), "LOCKED")
 	})
 
-	var status struct {
+	type updateStatus struct {
 		Stage    string `json:"stage"`
 		External bool   `json:"external"`
 	}
+	var status updateStatus
 	api.OK(t, "GET", "/system/update/status", nil, &status)
 	if status.Stage != "installing" || !status.External {
 		t.Fatalf("locked /system/update/status = %+v, want installing/external=true", status)
@@ -131,7 +132,8 @@ func TestUpdateExternalLockConflictAndStatus(t *testing.T) {
 		t.Fatalf("stop helper flock: %v", err)
 	}
 	WaitFor(t, 10*time.Second, "update status back to idle", func() bool {
-		api.OK(t, "GET", "/system/update/status", nil, &status)
-		return status.Stage == "idle" && !status.External
+		var next updateStatus
+		api.OK(t, "GET", "/system/update/status", nil, &next)
+		return next.Stage == "idle" && !next.External
 	})
 }

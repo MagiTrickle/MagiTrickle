@@ -468,8 +468,9 @@ func TestKeeneticPolicyDegradationNFQueueAndFakeIP(t *testing.T) {
 		waitPolicyAvailable(false)
 		rt.MustRun(t, "type=iptables table=mangle "+keeneticNetfilterHook)
 		WaitFor(t, 15*time.Second, "policy unavailable after deletion", func() bool {
-			api.OK(t, "GET", "/keenetic/policy", nil, &st)
-			return st.Runtime.State == "unavailable" && st.Runtime.Reason == "POLICY_NOT_FOUND"
+			var cur policyStatus
+			api.OK(t, "GET", "/keenetic/policy", nil, &cur)
+			return cur.Runtime.State == "unavailable" && cur.Runtime.Reason == "POLICY_NOT_FOUND"
 		})
 		s := snapshot(t)
 		if !containsLine(s.mangle4, "-A MT_ROUTING -j RETURN") || !containsLine(s.nat4, "-A MT_DNSOR -j RETURN") {
@@ -477,6 +478,7 @@ func TestKeeneticPolicyDegradationNFQueueAndFakeIP(t *testing.T) {
 		}
 
 		// Exclude mode with absent policy must stay open (no policy RETURN guard).
+		st = policyStatus{}
 		api.OK(t, "PUT", "/keenetic/policy", map[string]any{
 			"enabled": true, "policy_id": policyID, "mode": "exclude",
 		}, &st)
@@ -493,8 +495,9 @@ func TestKeeneticPolicyDegradationNFQueueAndFakeIP(t *testing.T) {
 		waitPolicyAvailable(true)
 		rt.MustRun(t, "type=iptables table=mangle "+keeneticNetfilterHook)
 		WaitFor(t, 15*time.Second, "policy recovered", func() bool {
-			api.OK(t, "GET", "/keenetic/policy", nil, &st)
-			return st.Runtime.State == "ready"
+			var cur policyStatus
+			api.OK(t, "GET", "/keenetic/policy", nil, &cur)
+			return cur.Runtime.State == "ready" && cur.Runtime.Reason == ""
 		})
 		s = snapshot(t)
 		if !containsLine(s.mangle4, "-A MT_ROUTING -m mark --mark ") {
