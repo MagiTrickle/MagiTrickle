@@ -1,8 +1,11 @@
 package e2e
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,26 +85,36 @@ func answerOf(server, addr string) string {
 	return server + "<-" + seen[0] + " " + addr
 }
 
-// askCDN sends packets of one connection from the client to addr and returns "<server><-<source it saw> <address the
-// answer came from>", one line per change. There are many packets because the first ones of a connection may take another path
-// than the rest.
-func askCDN(addr string) string {
+var nextAskPort = func() *atomic.Uint32 {
+	var p atomic.Uint32
+	p.Store(rand.Uint32N(40000))
+	return &p
+}()
+
+// askPeer sends packets of one connection from the client to addr with a unique source port so an existing conntrack
+// entry from an earlier probe cannot mask current NAT/routing rules, and returns "<server><-<source it saw> <address
+// the answer came from>", one line per change.
+func askPeer(addr string, dscp int) string {
 	client := "198.18.1.2"
 	if strings.Contains(addr, ":") {
 		client = "2001:db8:1::2"
 	}
-	out, err := rt.Run("/opt/tmp/helper ask mtlan1 mtlan0 " + client + " " + addr + " 15")
+	port := 20000 + nextAskPort.Add(1)%40000
+	out, err := rt.Run(fmt.Sprintf("/opt/tmp/helper ask mtlan1 mtlan0 %s %s 15 %d %d", client, addr, dscp, port))
 	if err != nil {
 		return strings.TrimSpace("no answer " + out)
 	}
 	return strings.TrimSpace(out)
 }
 
+func askCDN(addr string) string { return askPeer(addr, 0) }
+
 func expectPath(t *testing.T, what, addr, server string) {
 	t.Helper()
 	if got := askCDN(addr); got != answerOf(server, addr) {
+		ipv6 := strings.Contains(addr, ":")
 		t.Errorf("%s via %s: got %q, want an answer of %s\n%s\n%s", what, addr, got, server,
-			strings.Join(mtRules(t, "nat", false), "\n"), strings.Join(mtRules(t, "filter", false), "\n"))
+			strings.Join(mtRules(t, "nat", ipv6), "\n"), strings.Join(mtRules(t, "filter", ipv6), "\n"))
 	}
 }
 

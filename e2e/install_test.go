@@ -24,6 +24,7 @@ func TestPackageFiles(t *testing.T) {
 	}
 	for _, path := range []string{
 		configPath,
+		rulesPath,
 		pkgConf,
 		shareDir + "/skins/default/index.html",
 	} {
@@ -42,8 +43,12 @@ func TestPackageFiles(t *testing.T) {
 func TestDefaultConfigIsValid(t *testing.T) {
 	// The config shipped in the package must be accepted by the daemon as is.
 	StopAll(t)
-	pristine := pkgExtractConfig(t)
-	d := StartDaemonRaw(t, pristine)
+	pristineApp := pkgExtractFile(t, configPath)
+	pristineRules := pkgExtractFile(t, rulesPath)
+	rt.Run("rm -rf /tmp/magitrickle/dns-cache.gob " + subCacheDir)
+	rt.MustPut(t, configPath, []byte(pristineApp), 0o644)
+	rt.MustPut(t, rulesPath, []byte(pristineRules), 0o644)
+	d := spawnDaemonInternal(t, "", pristineApp, true)
 	d.WaitLog("Starting HTTP server", 10*time.Second)
 	groups := api.Groups(t, true)
 	if len(groups) == 0 {

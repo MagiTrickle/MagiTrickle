@@ -32,7 +32,7 @@ var (
 	setupHTTPFn            = api.SetupHTTP
 	setupUnixSocketFn      = api.SetupUnixSocket
 	linkAddrsFn            = linkAddrs
-	dnsCachePath           = filepath.Join(os.TempDir(), "magitrickle-dns-cache.gob")
+	dnsCachePath           = filepath.Join(os.TempDir(), "magitrickle", "dns-cache.gob")
 )
 
 // Start запускает приложение (ядро)
@@ -59,6 +59,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}()
 
 	a.setupLogging()
+	if a.updater != nil {
+		a.updater.CleanupStale()
+	}
 
 	// Прокси создаётся в startDNSInterception, только если перехватывает им.
 	a.dnsMITM = nil
@@ -78,6 +81,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 		log.Info().Int("records", n).Str("path", cachePath).Msg("restored cached DNS records")
 	}
 	defer func() {
+		if err := os.MkdirAll(filepath.Dir(cachePath), 0700); err != nil {
+			log.Warn().Err(err).Str("path", cachePath).Msg("failed to create DNS records cache directory")
+			return
+		}
 		if err := a.recordsCache.SaveFile(cachePath); err != nil {
 			log.Warn().Err(err).Str("path", cachePath).Msg("failed to save DNS records cache")
 		}

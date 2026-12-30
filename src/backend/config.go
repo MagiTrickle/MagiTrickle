@@ -2,6 +2,8 @@ package magitrickle
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -25,10 +27,42 @@ import (
 
 var colorRegExp = regexp2.MustCompile(`^#[0-9a-f]{6}$`, regexp2.IgnoreCase)
 
-var (
-	cfgFolderLocation = constant.AppStateDir
-	cfgFileLocation   = cfgFolderLocation + "/config.yaml"
+const (
+	appConfigFileName = "config.yaml"
+	rulesFileName     = "rules.yaml"
 )
+
+var defaultStateDir = constant.AppStateDir
+
+type fileStamp struct {
+	hash    [32]byte
+	size    int64
+	modTime time.Time
+}
+
+// persistedConfigHashes хранит SHA-256 и stat-отпечаток последнего содержимого каждого файла на диске,
+// чтобы SaveConfig не перезаписывал неизменившиеся файлы и при этом восстанавливал изменённые/битые снаружи.
+type persistedConfigHashes struct {
+	hasApp   bool
+	app      fileStamp
+	hasRules bool
+	rules    fileStamp
+	subs     map[intID.ID]fileStamp
+}
+
+func (a *App) stateDirPath() string {
+	if a.stateDir != "" {
+		return a.stateDir
+	}
+	return defaultStateDir
+}
+
+func (a *App) subCacheDirPath() string {
+	if a.stateDir != "" {
+		return filepath.Join(a.stateDir, "tmp", "subscriptions")
+	}
+	return filepath.Join(os.TempDir(), "magitrickle", "subscriptions")
+}
 
 // LoadConfig загружает конфиг целиком или не меняет ничего: настройки,
 // группы и подписки собираются и проверяются заранее, а подменяются вместе.
@@ -51,53 +85,168 @@ func (a *App) LoadConfig() error {
 }
 
 func (a *App) loadConfig() error {
-	return a.loadConfigFile(cfgFileLocation)
+	return a.loadConfigDir(a.stateDirPath())
 }
 
-func (a *App) loadConfigFile(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("failed to read config file: %w", err)
-	}
-	defer f.Close()
+func (a *App) loadConfigDir(dir string) error {
+	a.configSaveMu.Lock()
+	defer a.configSaveMu.Unlock()
 
-	// Decode into a copy and take it over only when the whole file is fine: a type error in the middle of the file
+	appPath := filepath.Join(dir, appConfigFileName)
+	rulesPath := filepath.Join(dir, rulesFileName)
+	subCacheDir := a.subCacheDirPath()
+
+	// Decode into a copy and take it over only when all files are fine: a type error in the middle of a file
 	// must not leave a reload half applied.
 	next := *a.cfg()
-	cfg := models.Config{App: &next}
-	err = yaml.NewDecoder(bufio.NewReaderSize(f, 64*1024)).Decode(&cfg)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("failed to unmarshal config file: %w", err)
+
+	var (
+		appFileExists   bool
+		appDiskStamp    fileStamp
+		rulesFileExists bool
+		rulesDiskStamp  fileStamp
+		groups          []*models.Group
+		subscriptions   []*models.Subscription
+	)
+
+	if f, err := os.Open(appPath); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			a.savedState.hasApp = false
+			return fmt.Errorf("failed to read config file: %w", err)
+		}
+	} else {
+		appFileExists = true
+		appStat, statErr := f.Stat()
+		appHasher := sha256.New()
+		br := bufio.NewReaderSize(io.TeeReader(f, appHasher), 64*1024)
+		cfg := models.Config{App: &next}
+		decErr := yaml.NewDecoder(br).Decode(&cfg)
+		if decErr == nil || errors.Is(decErr, io.EOF) {
+			_, _ = io.Copy(io.Discard, br)
+		}
+		_ = f.Close()
+		if decErr != nil && !errors.Is(decErr, io.EOF) {
+			a.savedState.hasApp = false
+			return fmt.Errorf("failed to unmarshal config file: %w", decErr)
+		}
+		if !strings.HasPrefix(cfg.ConfigVersion, "0.") {
+			a.savedState.hasApp = false
+			return ErrConfigUnsupportedVersion
+		}
+		appHasher.Sum(appDiskStamp.hash[:0])
+		if statErr == nil {
+			appDiskStamp.size = appStat.Size()
+			appDiskStamp.modTime = appStat.ModTime()
+		}
+
+		// TODO: Remove this align to milliseconds/seconds before release 1.0.0
+		if next.DNSProxy.Timeout < time.Millisecond {
+			next.DNSProxy.Timeout *= time.Millisecond
+		}
+		if next.Netfilter.IPSet.AdditionalTTL < time.Second {
+			next.Netfilter.IPSet.AdditionalTTL *= time.Second
+		}
 	}
 
-	if !strings.HasPrefix(cfg.ConfigVersion, "0.") {
-		return ErrConfigUnsupportedVersion
+	if rf, err := os.Open(rulesPath); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			a.savedState.hasRules = false
+			return fmt.Errorf("failed to read rules file: %w", err)
+		}
+	} else {
+		rulesFileExists = true
+		rulesStat, statErr := rf.Stat()
+		rulesHasher := sha256.New()
+		rbr := bufio.NewReaderSize(io.TeeReader(rf, rulesHasher), 64*1024)
+		var rulesCfg models.RulesConfig
+		decErr := yaml.NewDecoder(rbr).Decode(&rulesCfg)
+		if decErr == nil || errors.Is(decErr, io.EOF) {
+			_, _ = io.Copy(io.Discard, rbr)
+		}
+		_ = rf.Close()
+		if decErr != nil && !errors.Is(decErr, io.EOF) {
+			a.savedState.hasRules = false
+			return fmt.Errorf("failed to unmarshal rules file: %w", decErr)
+		}
+		if !strings.HasPrefix(rulesCfg.ConfigVersion, "0.") {
+			a.savedState.hasRules = false
+			return ErrConfigUnsupportedVersion
+		}
+		rulesHasher.Sum(rulesDiskStamp.hash[:0])
+		if statErr == nil {
+			rulesDiskStamp.size = rulesStat.Size()
+			rulesDiskStamp.modTime = rulesStat.ModTime()
+		}
+
+		if rulesCfg.Groups != nil {
+			groups = *rulesCfg.Groups
+		}
+		if rulesCfg.Subscriptions != nil {
+			subscriptions = *rulesCfg.Subscriptions
+		}
 	}
 
-	// TODO: Remove this align to milliseconds/seconds before release 1.0.0
-	if next.DNSProxy.Timeout < time.Millisecond {
-		next.DNSProxy.Timeout *= time.Millisecond
-	}
-	if next.Netfilter.IPSet.AdditionalTTL < time.Second {
-		next.Netfilter.IPSet.AdditionalTTL *= time.Second
+	loadedSubStamps := make(map[intID.ID]fileStamp, len(subscriptions))
+	for _, sub := range subscriptions {
+		if sub == nil {
+			continue
+		}
+		cachePath := filepath.Join(subCacheDir, sub.ID.String()+subCacheExt)
+		lastUpdate, cachedRules, rawHash, err := readSubscriptionCache(cachePath)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				log.Warn().Err(err).Str("subscription", sub.ID.String()).Str("path", cachePath).
+					Msg("ignoring corrupted subscription cache; rules will be refetched")
+			}
+			continue
+		}
+		sub.LastUpdate = lastUpdate
+		sub.Rules = cachedRules
+		loadedSubStamps[sub.ID] = stampForPath(cachePath, rawHash)
 	}
 
 	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-
-	var groups []*models.Group
-	if cfg.Groups != nil {
-		groups = *cfg.Groups
-	}
-	var subscriptions []*models.Subscription
-	if cfg.Subscriptions != nil {
-		subscriptions = *cfg.Subscriptions
-	}
 	groups, subscriptions = repairConfig(groups, subscriptions)
+	normalizeGroupColors(groups)
 
+	if err := validateAppConfig(&next); err != nil {
+		a.stateMu.Unlock()
+		return err
+	}
+	if err := validateSubscriptions(subscriptions, nil); err != nil {
+		a.stateMu.Unlock()
+		return err
+	}
+	if err := validateGroups(groups, subscriptions); err != nil {
+		a.stateMu.Unlock()
+		return err
+	}
+
+	previousGroups, previousSubscriptions := a.groups, a.subscriptions
+	a.groups, a.subscriptions = groups, subscriptions
+	err := a.commitLocked(func() {
+		a.groups, a.subscriptions = previousGroups, previousSubscriptions
+	})
+	if err != nil {
+		a.stateMu.Unlock()
+		return err
+	}
+	a.config.Store(&next)
+	a.stateMu.Unlock()
+
+	a.savedState = persistedConfigHashes{subs: loadedSubStamps}
+	if appFileExists {
+		a.savedState.hasApp = true
+		a.savedState.app = appDiskStamp
+	}
+	if rulesFileExists {
+		a.savedState.hasRules = true
+		a.savedState.rules = rulesDiskStamp
+	}
+	return nil
+}
+
+func normalizeGroupColors(groups []*models.Group) {
 	for _, group := range groups {
 		if match, _ := colorRegExp.MatchString(group.Color); !match {
 			group.Color = "#ffffff"
@@ -105,27 +254,6 @@ func (a *App) loadConfigFile(path string) error {
 			group.Color = strings.ToLower(group.Color)
 		}
 	}
-
-	if err := validateAppConfig(&next); err != nil {
-		return err
-	}
-	if err := validateSubscriptions(subscriptions, nil); err != nil {
-		return err
-	}
-	if err := validateGroups(groups, subscriptions); err != nil {
-		return err
-	}
-
-	previousGroups, previousSubscriptions := a.groups, a.subscriptions
-	a.groups, a.subscriptions = groups, subscriptions
-	err = a.commitLocked(func() {
-		a.groups, a.subscriptions = previousGroups, previousSubscriptions
-	})
-	if err != nil {
-		return err
-	}
-	a.config.Store(&next)
-	return nil
 }
 
 // Имена в ядре ограничены: ipset — 31 символом, цепочка iptables — 28.
@@ -243,6 +371,8 @@ func repairConfig(groups []*models.Group, subscriptions []*models.Subscription) 
 		if sub.Rules, fixed = subscriptionsPkg.EnsureUniqueRuleIDs(sub.Rules); fixed > 0 {
 			log.Warn().Str("subscription", sub.ID.String()).Int("rules", fixed).Msg("assigned new IDs to subscription rules with missing or duplicate IDs")
 		}
+		sub.Rules = subscriptionsPkg.ApplyOverrides(sub.Rules, sub.Overrides)
+		sub.Overrides = subscriptionsPkg.SyncOverrides(sub.Overrides, sub.Rules)
 		if err := models.ValidatePriority(sub.Priority); err != nil {
 			if sub.Priority != 0 {
 				log.Warn().Err(err).Str("subscription", sub.ID.String()).Msg("subscription priority is reset to default")
@@ -263,25 +393,148 @@ func (a *App) SaveConfig() error {
 	a.configSaveMu.Lock()
 	defer a.configSaveMu.Unlock()
 
-	// Настройки читаются под той же блокировкой, под которой LoadConfig
-	// подменяет их вместе с группами, — иначе в файл попали бы старые
-	// настройки с новыми группами.
+	// Настройки, группы и подписки снимаются вместе под одной блокировкой и неизменяемы,
+	// поэтому запись на флеш идёт без удержания stateMu.
 	a.stateMu.RLock()
-	defer a.stateMu.RUnlock()
+	appCfg := a.cfg()
+	groups := slices.Clone(a.groups)
+	subs := slices.Clone(a.subscriptions)
+	a.stateMu.RUnlock()
 
-	if err := os.MkdirAll(cfgFolderLocation, os.ModePerm); err != nil {
+	return a.saveConfigDirLocked(a.stateDirPath(), appCfg, groups, subs)
+}
+
+func (a *App) saveConfigDirLocked(dir string, appCfg *models.AppConfig, groups []*models.Group, subs []*models.Subscription) error {
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return fmt.Errorf("failed to create config folder: %w", err)
 	}
-	if err := a.saveConfigFileLocked(cfgFileLocation); err != nil {
-		return fmt.Errorf("failed to write config file: %w", err)
+
+	appPath := filepath.Join(dir, appConfigFileName)
+	rulesPath := filepath.Join(dir, rulesFileName)
+	subCacheDir := a.subCacheDirPath()
+
+	var appBuf bytes.Buffer
+	if err := writeAppConfigYAML(&appBuf, constant.Version, appCfg); err != nil {
+		return fmt.Errorf("failed to serialize config file: %w", err)
+	}
+	appHash := sha256.Sum256(appBuf.Bytes())
+
+	rulesHasher := sha256.New()
+	if err := writeRulesYAML(rulesHasher, constant.Version, groups, subs); err != nil {
+		return fmt.Errorf("failed to serialize rules file: %w", err)
+	}
+	var rulesHash [32]byte
+	rulesHasher.Sum(rulesHash[:0])
+
+	syncStateDir := false
+	if !matchesDiskStamp(appPath, appHash, a.savedState.app, a.savedState.hasApp) {
+		if err := writeFileAtomicStreamOpt(appPath, 0600, false, func(w io.Writer) error {
+			_, err := w.Write(appBuf.Bytes())
+			return err
+		}); err != nil {
+			return fmt.Errorf("failed to write config file: %w", err)
+		}
+		a.savedState.app = stampForPath(appPath, appHash)
+		a.savedState.hasApp = true
+		syncStateDir = true
+	}
+
+	if !matchesDiskStamp(rulesPath, rulesHash, a.savedState.rules, a.savedState.hasRules) {
+		if err := writeFileAtomicStreamOpt(rulesPath, 0600, false, func(w io.Writer) error {
+			return writeRulesYAML(w, constant.Version, groups, subs)
+		}); err != nil {
+			return fmt.Errorf("failed to write rules file: %w", err)
+		}
+		a.savedState.rules = stampForPath(rulesPath, rulesHash)
+		a.savedState.hasRules = true
+		syncStateDir = true
+	}
+
+	if syncStateDir {
+		syncDirBestEffort(dir)
+	}
+
+	if a.savedState.subs == nil {
+		a.savedState.subs = make(map[intID.ID]fileStamp, len(subs))
+	}
+	activeFiles := make(map[string]struct{}, len(subs))
+	activeIDs := make(map[intID.ID]struct{}, len(subs))
+	syncCacheDir := false
+	cacheDirReady := false
+
+	for _, sub := range subs {
+		if sub == nil || (len(sub.Rules) == 0 && sub.LastUpdate == 0) {
+			continue
+		}
+		name := sub.ID.String() + subCacheExt
+		activeFiles[name] = struct{}{}
+		activeIDs[sub.ID] = struct{}{}
+
+		subHash, err := hashSubscriptionCache(sub)
+		if err != nil {
+			return fmt.Errorf("failed to hash subscription %s cache: %w", sub.ID, err)
+		}
+		cachePath := filepath.Join(subCacheDir, name)
+		prevStamp, hasPrev := a.savedState.subs[sub.ID]
+		if matchesDiskStamp(cachePath, subHash, prevStamp, hasPrev) {
+			continue
+		}
+
+		if !cacheDirReady {
+			if err := os.MkdirAll(subCacheDir, 0700); err != nil {
+				return fmt.Errorf("failed to create subscription cache folder: %w", err)
+			}
+			cacheDirReady = true
+		}
+		if err := writeFileAtomicStreamOpt(cachePath, 0600, false, func(w io.Writer) error {
+			return writeSubscriptionCacheGzip(w, sub)
+		}); err != nil {
+			return fmt.Errorf("failed to write subscription %s cache: %w", sub.ID, err)
+		}
+		a.savedState.subs[sub.ID] = stampForPath(cachePath, subHash)
+		syncCacheDir = true
+	}
+
+	// Удаляем устаревшие файлы кэша для удалённых или сброшенных подписок.
+	if entries, err := os.ReadDir(subCacheDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), subCacheExt) {
+				continue
+			}
+			if _, keep := activeFiles[entry.Name()]; !keep {
+				if removeErr := os.Remove(filepath.Join(subCacheDir, entry.Name())); removeErr == nil {
+					syncCacheDir = true
+				}
+			}
+		}
+	}
+	for id := range a.savedState.subs {
+		if _, keep := activeIDs[id]; !keep {
+			delete(a.savedState.subs, id)
+		}
+	}
+
+	if syncCacheDir {
+		syncDirBestEffort(subCacheDir)
 	}
 	return nil
 }
 
-func (a *App) saveConfigFileLocked(path string) error {
-	return writeFileAtomicStream(path, 0600, func(w io.Writer) error {
-		return writeConfigYAML(w, constant.Version, a.cfg(), a.groups, a.subscriptions)
-	})
+func stampForPath(path string, hash [32]byte) fileStamp {
+	stamp := fileStamp{hash: hash}
+	if st, err := os.Stat(path); err == nil {
+		stamp.size = st.Size()
+		stamp.modTime = st.ModTime()
+	}
+	return stamp
+}
+
+func matchesDiskStamp(path string, hash [32]byte, stamp fileStamp, has bool) bool {
+	if !has || stamp.hash != hash {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && st.Size() == stamp.size && st.ModTime().Equal(stamp.modTime)
 }
 
 // writeFileAtomic replaces path with data so that a crash or a power cut leaves either the old or the new file, not
@@ -296,6 +549,10 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 }
 
 func writeFileAtomicStream(path string, perm os.FileMode, write func(io.Writer) error) error {
+	return writeFileAtomicStreamOpt(path, perm, true, write)
+}
+
+func writeFileAtomicStreamOpt(path string, perm os.FileMode, syncParent bool, write func(io.Writer) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary file: %w", err)
@@ -319,10 +576,16 @@ func writeFileAtomicStream(path string, perm os.FileMode, write func(io.Writer) 
 		_ = os.Remove(tmp)
 		return fmt.Errorf("failed to replace file: %w", err)
 	}
-	// Best effort: not every filesystem lets a directory be synced.
-	if dir, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
+	if syncParent {
+		syncDirBestEffort(filepath.Dir(path))
 	}
 	return nil
+}
+
+// Best effort: not every filesystem lets a directory be synced.
+func syncDirBestEffort(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }

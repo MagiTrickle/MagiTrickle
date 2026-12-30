@@ -109,3 +109,20 @@ func TestGenerateSelfSignedCert(t *testing.T) {
 		t.Fatalf("cert failed verification for 127.0.0.1: %v", err)
 	}
 }
+
+func TestPickAskPort(t *testing.T) {
+	if got := pickAskPort(34567); got != 34567 {
+		t.Fatalf("pickAskPort(34567) = %d, want 34567", got)
+	}
+	seen := make(map[uint16]struct{}, 16)
+	for range 16 {
+		p := pickAskPort(0)
+		if p < 20000 || p >= 60000 {
+			t.Fatalf("pickAskPort(0) = %d, want [20000, 60000)", p)
+		}
+		seen[p] = struct{}{}
+	}
+	if len(seen) < 2 {
+		t.Fatalf("pickAskPort(0) returned only %d distinct port(s)", len(seen))
+	}
+}

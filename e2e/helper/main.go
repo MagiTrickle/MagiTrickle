@@ -8,7 +8,7 @@
 //	                                   self-signed HTTPS file server (writes PEM cert for 127.0.0.1)
 //	helper flock <path>                holds an exclusive flock until killed (prints LOCKED)
 //	helper echo <dev>                  answers every UDP packet arriving on dev with "<dev><-<source address it sees>" (see peer.go)
-//	helper ask  <dev> <routerDev> <src> <dst> <count> [dscp]
+//	helper ask  <dev> <routerDev> <src> <dst> <count> [dscp] [port]
 //	                                   sends a UDP packet to the router as host src behind dev and prints the answer
 package main
 
@@ -235,10 +235,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "helper echo:", echo(os.Args[2]))
 		os.Exit(1)
 	}
-	if (len(os.Args) == 7 || len(os.Args) == 8) && os.Args[1] == "ask" {
+	if len(os.Args) >= 7 && len(os.Args) <= 9 && os.Args[1] == "ask" {
 		count, err := strconv.Atoi(os.Args[6])
 		var dscp uint8
-		if err == nil && len(os.Args) == 8 {
+		var srcPort uint16
+		if err == nil && len(os.Args) >= 8 {
 			var v uint64
 			v, err = strconv.ParseUint(os.Args[7], 10, 8)
 			if err == nil && v > 63 {
@@ -246,8 +247,16 @@ func main() {
 			}
 			dscp = uint8(v)
 		}
+		if err == nil && len(os.Args) == 9 {
+			var v uint64
+			v, err = strconv.ParseUint(os.Args[8], 10, 16)
+			if err == nil && v == 0 {
+				err = fmt.Errorf("port %d out of range 1..65535", v)
+			}
+			srcPort = uint16(v)
+		}
 		if err == nil {
-			err = ask(os.Args[2], os.Args[3], os.Args[4], os.Args[5], count, dscp)
+			err = ask(os.Args[2], os.Args[3], os.Args[4], os.Args[5], count, dscp, srcPort)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "helper ask:", err)

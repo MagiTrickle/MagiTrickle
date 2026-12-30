@@ -440,3 +440,42 @@ func TestStartInstallSuccessAndShutdown(t *testing.T) {
 		}
 	})
 }
+
+func TestCleanupStaleRemovesOrphanedPackagesUnlessLocked(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{lockDir: dir, state: Status{Stage: "idle"}}
+
+	staleDir := filepath.Join(dir, "pkg-12345")
+	if err := os.MkdirAll(staleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "package.ipk"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// While lock is held, CleanupStale must not delete anything.
+	lockPath := filepath.Join(dir, "lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lockFile.Close()
+		t.Fatal(err)
+	}
+	m.CleanupStale()
+	if _, err := os.Stat(staleDir); err != nil {
+		lockFile.Close()
+		t.Fatalf("CleanupStale removed package dir while lock was held: %v", err)
+	}
+
+	// Once lock is released, CleanupStale removes pkg-* and keeps lock file intact.
+	lockFile.Close()
+	m.CleanupStale()
+	if _, err := os.Stat(staleDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale package dir still exists after CleanupStale: %v", err)
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("lock file was removed by CleanupStale: %v", err)
+	}
+}

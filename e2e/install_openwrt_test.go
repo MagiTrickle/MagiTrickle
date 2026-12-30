@@ -88,7 +88,7 @@ func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
 	restoreServiceState(t)
 	StopAll(t)
 	checkConffiles(t)
-	marker := DaemonConfig{LogLevel: "warn"}.YAML() + "# e2e-marker\n"
+	marker := DaemonConfig{LogLevel: "warn"}.AppYAML() + "# e2e-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
 	rt.MustRun(t, "uci set magitrickle.main.user=e2euser && uci commit magitrickle")
 	t.Cleanup(func() {
@@ -163,7 +163,7 @@ func TestOpenWrtLiveUpgrade(t *testing.T) {
 	})
 
 	StopAll(t)
-	marker := DaemonConfig{LogLevel: "info"}.YAML() + "# e2e-upgrade-marker\n"
+	marker := DaemonConfig{LogLevel: "info"}.AppYAML() + "# e2e-upgrade-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
 	rt.MustRun(t, "uci set magitrickle.main.user=e2euser && uci commit magitrickle")
 	rt.MustRun(t, initd+" enable && "+initd+" start")

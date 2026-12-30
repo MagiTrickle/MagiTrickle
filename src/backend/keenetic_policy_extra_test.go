@@ -21,13 +21,12 @@ func TestKeeneticPolicyErrorsAndRecovery(t *testing.T) {
 	restoreDelay := iptables.SetCommitRetryDelay(0)
 	t.Cleanup(restoreDelay)
 
-	origDir, origFile := cfgFolderLocation, cfgFileLocation
+	origDir := defaultStateDir
 	t.Cleanup(func() {
-		cfgFolderLocation, cfgFileLocation = origDir, origFile
+		defaultStateDir = origDir
 	})
 	dir := t.TempDir()
-	cfgFolderLocation = filepath.Join(dir, "state")
-	cfgFileLocation = filepath.Join(cfgFolderLocation, "config.yaml")
+	defaultStateDir = filepath.Join(dir, "state")
 
 	fe := &failingExec{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4)}
 	ipt := iptables.NewIPTables(fe)

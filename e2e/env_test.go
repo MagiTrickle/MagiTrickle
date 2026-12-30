@@ -405,7 +405,7 @@ type DaemonConfig struct {
 	KeeneticPolicy string // flow YAML of app.keeneticPolicy, e.g. "{enabled: true, policyId: Policy0, mode: include}"
 }
 
-func (c DaemonConfig) YAML() string {
+func (c DaemonConfig) AppYAML() string {
 	if c.AdditionalTTL == "" {
 		c.AdditionalTTL = "1h"
 	}
@@ -433,18 +433,6 @@ func (c DaemonConfig) YAML() string {
 	var links strings.Builder
 	for _, l := range c.Links {
 		fmt.Fprintf(&links, "    - %s\n", l)
-	}
-	groups := c.Groups
-	if groups == "" {
-		groups = "[]"
-	} else {
-		groups = "\n" + groups
-	}
-	subs := c.Subscriptions
-	if subs == "" {
-		subs = "[]"
-	} else {
-		subs = "\n" + subs
 	}
 	return fmt.Sprintf(`configVersion: 0.7.0
 app:
@@ -482,10 +470,32 @@ app:
   link:
 %s  showAllInterfaces: %t
   logLevel: %s
-groups: %s
-subscriptions: %s
 `, c.Auth, c.Mode, host, port, c.DisableRemap53, c.DisableFakePTR, c.DisableAAAA, fakeIP+keeneticPolicy, c.AdditionalTTL, c.DisableIPv4, c.DisableIPv6,
-		links.String(), c.ShowAll, c.LogLevel, groups, subs)
+		links.String(), c.ShowAll, c.LogLevel)
+}
+
+func (c DaemonConfig) rulesBodyYAML() string {
+	groups := c.Groups
+	if groups == "" {
+		groups = "[]"
+	} else {
+		groups = "\n" + groups
+	}
+	subs := c.Subscriptions
+	if subs == "" {
+		subs = "[]"
+	} else {
+		subs = "\n" + subs
+	}
+	return fmt.Sprintf("groups: %s\nsubscriptions: %s\n", groups, subs)
+}
+
+func (c DaemonConfig) RulesYAML() string {
+	return "configVersion: 0.7.0\n" + c.rulesBodyYAML()
+}
+
+func (c DaemonConfig) YAML() string {
+	return c.AppYAML() + c.rulesBodyYAML()
 }
 
 // Daemon is a magitrickled process started by a test with its output captured.
@@ -531,8 +541,9 @@ func UseDaemon(t testing.TB, cfg DaemonConfig) *Daemon {
 	}
 
 	StopAll(t)
-	rt.Run("rm -f /tmp/magitrickle-dns-cache.gob")
-	rt.MustPut(t, configPath, []byte(yaml), 0o644)
+	rt.Run("rm -rf /tmp/magitrickle/dns-cache.gob " + subCacheDir)
+	rt.MustPut(t, configPath, []byte(cfg.AppYAML()), 0o644)
+	rt.MustPut(t, rulesPath, []byte(cfg.RulesYAML()), 0o644)
 	d := spawnDaemonInternal(t, "", yaml, false)
 	sharedDaemon = d.Process
 	sharedDaemonYAML = yaml
@@ -542,14 +553,19 @@ func UseDaemon(t testing.TB, cfg DaemonConfig) *Daemon {
 // Start writes the config, starts the daemon and waits until the HTTP API answers.
 func StartDaemon(t testing.TB, cfg DaemonConfig) *Daemon {
 	t.Helper()
-	return StartDaemonRaw(t, cfg.YAML())
+	StopAll(t)
+	rt.Run("rm -rf /tmp/magitrickle/dns-cache.gob " + subCacheDir)
+	appYAML := cfg.AppYAML()
+	rt.MustPut(t, configPath, []byte(appYAML), 0o644)
+	rt.MustPut(t, rulesPath, []byte(cfg.RulesYAML()), 0o644)
+	return spawnDaemonInternal(t, "", appYAML, true)
 }
 
 func StartDaemonRaw(t testing.TB, yaml string) *Daemon {
 	t.Helper()
 	StopAll(t)
-	// Clear persisted tmpfs DNS cache so independent tests start with an empty recordsCache.
-	rt.Run("rm -f /tmp/magitrickle-dns-cache.gob")
+	// Clear persisted tmpfs DNS cache and split files so raw monolithic YAML is loaded directly.
+	rt.Run("rm -rf /tmp/magitrickle/dns-cache.gob " + configPath + ".bak " + rulesPath + " " + subCacheDir)
 	rt.MustPut(t, configPath, []byte(yaml), 0o644)
 	return spawnDaemonInternal(t, "", yaml, true)
 }

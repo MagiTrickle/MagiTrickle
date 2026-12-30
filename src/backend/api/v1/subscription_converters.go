@@ -2,14 +2,17 @@ package v1
 
 import (
 	"fmt"
+	"slices"
 
 	"magitrickle/api/v1/types"
 	"magitrickle/models"
+	"magitrickle/subscriptions"
 	"magitrickle/utils/intID"
 )
 
 func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscription) (*models.Subscription, error) {
 	sub := &models.Subscription{Priority: models.DefaultSubscriptionPriority}
+	var prevOverrides []models.SubscriptionOverride
 	if existing != nil {
 		if req.ID != nil && !req.ID.IsZero() && *req.ID != existing.ID {
 			return nil, fmt.Errorf("subscription ID mismatch")
@@ -19,6 +22,7 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 		if existing.URL == req.URL {
 			sub.LastUpdate = existing.LastUpdate
 			sub.LastCheck = existing.LastCheck
+			prevOverrides = existing.Overrides
 		}
 	} else {
 		sub.ID = idFromReq(req.ID)
@@ -56,8 +60,10 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 			newRules[i] = SubscriptionRuleFromReq(ruleReq, existingRules)
 		}
 		sub.Rules = newRules
+		sub.Overrides = subscriptions.SyncOverrides(prevOverrides, newRules)
 	} else if existing != nil {
 		sub.Rules = existing.Rules
+		sub.Overrides = slices.Clone(prevOverrides)
 	}
 
 	return sub, nil

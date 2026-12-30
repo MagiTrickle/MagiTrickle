@@ -32,7 +32,7 @@ subscriptions:
   - id: "00000004"
     priority: 70000
 `
-	var cfg Config
+	var cfg RulesConfig
 	if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatalf("yaml.Unmarshal failed: %v", err)
 	}

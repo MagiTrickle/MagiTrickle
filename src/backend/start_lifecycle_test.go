@@ -448,17 +448,16 @@ func TestLinkAddrsAndListInterfaces(t *testing.T) {
 }
 
 func TestSaveAndLoadConfigPathsAndYAMLWriterErrors(t *testing.T) {
-	origDir, origFile := cfgFolderLocation, cfgFileLocation
+	origDir := defaultStateDir
 	origVer := constant.Version
 	constant.Version = "0.9.0"
 	t.Cleanup(func() {
-		cfgFolderLocation, cfgFileLocation = origDir, origFile
+		defaultStateDir = origDir
 		constant.Version = origVer
 	})
 
 	dir := t.TempDir()
-	cfgFolderLocation = filepath.Join(dir, "state")
-	cfgFileLocation = filepath.Join(cfgFolderLocation, "config.yaml")
+	defaultStateDir = filepath.Join(dir, "state")
 
 	a := &App{}
 	// SaveConfig refused before LoadConfig.
@@ -488,7 +487,7 @@ func TestSaveAndLoadConfigPathsAndYAMLWriterErrors(t *testing.T) {
 	}
 
 	// LoadConfig error stores configErr when never loaded.
-	_ = os.WriteFile(cfgFileLocation, []byte("configVersion: \"9.9\"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(defaultStateDir, appConfigFileName), []byte("configVersion: \"9.9\"\n"), 0o600)
 	c := &App{}
 	if err := c.LoadConfig(); !errors.Is(err, ErrConfigUnsupportedVersion) {
 		t.Fatalf("bad version LoadConfig = %v", err)
@@ -497,26 +496,24 @@ func TestSaveAndLoadConfigPathsAndYAMLWriterErrors(t *testing.T) {
 		t.Error("configErr not stored")
 	}
 
-	// SaveConfig fails when cfgFolderLocation is a file (MkdirAll error).
+	// SaveConfig fails when defaultStateDir is a file (MkdirAll error).
 	blockingFile := filepath.Join(dir, "blocker")
 	_ = os.WriteFile(blockingFile, []byte("x"), 0o600)
-	cfgFolderLocation = blockingFile
-	cfgFileLocation = filepath.Join(blockingFile, "config.yaml")
+	defaultStateDir = blockingFile
 	if err := a.SaveConfig(); err == nil {
 		t.Fatal("SaveConfig succeeded with file as folder")
 	}
 
-	// SaveConfig fails when cfgFileLocation is a directory (rename error).
-	cfgFolderLocation = filepath.Join(dir, "state2")
-	cfgFileLocation = filepath.Join(cfgFolderLocation, "config.yaml")
-	_ = os.MkdirAll(cfgFileLocation, 0o700)
+	// SaveConfig fails when config.yaml is a directory (rename error).
+	defaultStateDir = filepath.Join(dir, "state2")
+	_ = os.MkdirAll(filepath.Join(defaultStateDir, appConfigFileName), 0o700)
 	if err := a.SaveConfig(); err == nil {
 		t.Fatal("SaveConfig succeeded over directory")
 	}
 
-	// loadConfigFile rejects duplicate group IDs and duplicate subscription IDs.
-	dupSub := filepath.Join(dir, "dupsub.yaml")
-	_ = os.WriteFile(dupSub, []byte(`configVersion: "0.1"
+	// loadConfigDir rejects duplicate group IDs and duplicate subscription IDs.
+	dupSubDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dupSubDir, rulesFileName), []byte(`configVersion: "0.1"
 subscriptions:
   - id: "11223344"
     name: "a"
@@ -525,24 +522,24 @@ subscriptions:
     name: "b"
     url: "http://example.test/b"
 `), 0o600)
-	if err := a.loadConfigFile(dupSub); err == nil {
+	if err := (&App{stateDir: dupSubDir}).LoadConfig(); err == nil {
 		t.Fatal("duplicate subscription IDs accepted")
 	}
 
-	dupGrp := filepath.Join(dir, "dupgrp.yaml")
-	_ = os.WriteFile(dupGrp, []byte(`configVersion: "0.1"
+	dupGrpDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dupGrpDir, rulesFileName), []byte(`configVersion: "0.1"
 groups:
   - id: "11223344"
     name: "a"
   - id: "11223344"
     name: "b"
 `), 0o600)
-	if err := a.loadConfigFile(dupGrp); err == nil {
+	if err := (&App{stateDir: dupGrpDir}).LoadConfig(); err == nil {
 		t.Fatal("duplicate group IDs accepted")
 	}
 
-	// writeConfigYAML returns write error from failing io.Writer at every write step,
-	// and handles special escapes (\a, \b, \v, \f) and nil elements in groups/rules/subscriptions.
+	// writeAppConfigYAML & writeRulesYAML return write error from failing io.Writer at every write step,
+	// and handle special escapes (\a, \b, \v, \f) and nil elements in groups/rules/subscriptions.
 	cfg := constant.DefaultAppConfig
 	cfg.DNSProxy.FakeIP.Enabled = true
 	cfg.KeeneticPolicy = models.AppConfigKeeneticPolicy{Enabled: true, PolicyID: "Policy0", Mode: models.KeeneticPolicyModeInclude}
@@ -553,25 +550,37 @@ groups:
 			Rules: []*models.Rule{nil, {ID: intID.ID{2}, Type: "domain", Rule: "a.test", Enable: true}},
 		},
 	}
+	disabled := false
 	subs := []*models.Subscription{
 		nil,
 		{
 			ID: intID.ID{3}, Name: "s", Interface: "wg0", FetchInterface: "eth0", Enable: true, Priority: 100,
 			URL: "http://a.test", Interval: 60, LastUpdate: 100,
-			Rules: []*models.SubscriptionRule{nil, {ID: intID.ID{4}, Type: "namespace", Rule: "b.test", Enable: true}},
+			Overrides: []models.SubscriptionOverride{{Rule: "b.test", Type: "domain", Enable: &disabled}},
+			Rules:     []*models.SubscriptionRule{nil, {ID: intID.ID{4}, Type: "namespace", Rule: "b.test", Enable: true}},
 		},
 	}
-	var full bytes.Buffer
-	if err := writeConfigYAML(&full, "0.9.0", &cfg, groups, subs); err != nil {
-		t.Fatalf("writeConfigYAML full: %v", err)
+	var appBuf bytes.Buffer
+	if err := writeAppConfigYAML(&appBuf, "0.9.0", &cfg); err != nil {
+		t.Fatalf("writeAppConfigYAML full: %v", err)
 	}
-	if !strings.Contains(full.String(), `\a\b\v\f`) || !strings.Contains(full.String(), "- null\n") {
-		t.Fatalf("writeConfigYAML missing escapes or nulls:\n%s", full.String())
-	}
-	for limit := 0; limit < full.Len(); limit += 19 {
+	for limit := 0; limit < appBuf.Len(); limit += 19 {
 		fw := &limitWriter{max: limit}
-		if err := writeConfigYAML(fw, "0.9.0", &cfg, groups, subs); err == nil {
-			t.Fatalf("writeConfigYAML succeeded with writer limit %d", limit)
+		if err := writeAppConfigYAML(fw, "0.9.0", &cfg); err == nil {
+			t.Fatalf("writeAppConfigYAML succeeded with writer limit %d", limit)
+		}
+	}
+	var rulesBuf bytes.Buffer
+	if err := writeRulesYAML(&rulesBuf, "0.9.0", groups, subs); err != nil {
+		t.Fatalf("writeRulesYAML full: %v", err)
+	}
+	if !strings.Contains(rulesBuf.String(), `\a\b\v\f`) || !strings.Contains(rulesBuf.String(), "- null\n") {
+		t.Fatalf("writeRulesYAML missing escapes or nulls:\n%s", rulesBuf.String())
+	}
+	for limit := 0; limit < rulesBuf.Len(); limit += 19 {
+		fw := &limitWriter{max: limit}
+		if err := writeRulesYAML(fw, "0.9.0", groups, subs); err == nil {
+			t.Fatalf("writeRulesYAML succeeded with writer limit %d", limit)
 		}
 	}
 	// Direct yamlWriter short-circuit guards when w.err != nil.
@@ -581,32 +590,34 @@ groups:
 	yw.writeInt(7)
 
 	// New() returns error when config file has unsupported version.
-	cfgFileLocation = filepath.Join(dir, "badver.yaml")
-	_ = os.WriteFile(cfgFileLocation, []byte("configVersion: \"9.9\"\n"), 0o600)
+	badVerDir := t.TempDir()
+	defaultStateDir = badVerDir
+	_ = os.WriteFile(filepath.Join(badVerDir, appConfigFileName), []byte("configVersion: \"9.9\"\n"), 0o600)
 	if _, err := New(); err == nil {
 		t.Fatal("New() succeeded on unsupported config version")
 	}
 
-	// loadConfigFile: non-ENOENT open error, invalid AppConfig, invalid KeeneticPolicy, and commitLocked rollback.
-	if err := a.loadConfigFile("bad\x00path"); err == nil {
-		t.Fatal("loadConfigFile accepted invalid path")
+	// LoadConfig: non-ENOENT open error, invalid AppConfig, invalid KeeneticPolicy, and commitLocked rollback.
+	if err := (&App{stateDir: "bad\x00path"}).LoadConfig(); err == nil {
+		t.Fatal("LoadConfig accepted invalid path")
 	}
-	badAppCfg := filepath.Join(dir, "badapp.yaml")
-	_ = os.WriteFile(badAppCfg, []byte("configVersion: \"0.1\"\napp:\n  netfilter:\n    iptables:\n      chainPrefix: \"\"\n"), 0o600)
-	if err := a.loadConfigFile(badAppCfg); err == nil {
-		t.Fatal("loadConfigFile accepted empty chainPrefix")
+	badAppDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badAppDir, appConfigFileName), []byte("configVersion: \"0.1\"\napp:\n  netfilter:\n    iptables:\n      chainPrefix: \"\"\n"), 0o600)
+	if err := (&App{stateDir: badAppDir}).LoadConfig(); err == nil {
+		t.Fatal("LoadConfig accepted empty chainPrefix")
 	}
-	badPolicyCfg := filepath.Join(dir, "badpolicy.yaml")
-	_ = os.WriteFile(badPolicyCfg, []byte("configVersion: \"0.1\"\napp:\n  keeneticPolicy:\n    enabled: true\n    mode: invalid\n"), 0o600)
-	if err := a.loadConfigFile(badPolicyCfg); err == nil {
-		t.Fatal("loadConfigFile accepted invalid keeneticPolicy")
+	badPolicyDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badPolicyDir, appConfigFileName), []byte("configVersion: \"0.1\"\napp:\n  keeneticPolicy:\n    enabled: true\n    mode: invalid\n"), 0o600)
+	if err := (&App{stateDir: badPolicyDir}).LoadConfig(); err == nil {
+		t.Fatal("LoadConfig accepted invalid keeneticPolicy")
 	}
-	validGrpCfg := filepath.Join(dir, "validgrp.yaml")
-	_ = os.WriteFile(validGrpCfg, []byte("configVersion: \"0.1\"\ngroups:\n  - id: \"11223344\"\n    name: g\n    interface: wg0\n    enable: true\n"), 0o600)
+	validGrpDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(validGrpDir, rulesFileName), []byte("configVersion: \"0.1\"\ngroups:\n  - id: \"11223344\"\n    name: g\n    interface: wg0\n    enable: true\n"), 0o600)
 	rbApp := newLoadedApp(t)
+	rbApp.stateDir = validGrpDir
 	rbApp.routing.Store(routing.New(&failCommitRouter{failOnCommit: true}, recordsCache.New()))
-	if err := rbApp.loadConfigFile(validGrpCfg); err == nil {
-		t.Fatal("loadConfigFile succeeded despite failing routing commit")
+	if err := rbApp.LoadConfig(); err == nil {
+		t.Fatal("LoadConfig succeeded despite failing routing commit")
 	}
 	if len(rbApp.Groups()) != 0 {
 		t.Fatalf("groups not rolled back after failed commit: %v", rbApp.Groups())

@@ -19,6 +19,6 @@ func IsDue(sub *models.Subscription, now time.Time) bool {
 }
 
 func PlanRefresh(currentRules []*models.SubscriptionRule, list string) (refreshed []*models.SubscriptionRule, changed bool) {
-	refreshed, changed, _ = parseAndRefresh(strings.NewReader(list), currentRules)
+	refreshed, changed, _ = parseAndRefresh(strings.NewReader(list), currentRules, nil)
 	return refreshed, changed
 }

@@ -84,13 +84,17 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 		fetchInterface = *fetchInterfaceOverride
 	}
 	existingRules := sub.Rules
+	var existingOverrides []models.SubscriptionOverride
+	if fetchURL == sub.URL {
+		existingOverrides = sub.Overrides
+	}
 	a.stateMu.RUnlock()
 
 	if fetchURL == "" {
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionInvalid
 	}
 
-	refreshed, rulesChanged, err := subscriptions.FetchAndRefresh(ctx, fetchURL, fetchInterface, existingRules)
+	refreshed, rulesChanged, err := subscriptions.FetchAndRefresh(ctx, fetchURL, fetchInterface, existingRules, existingOverrides)
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %w", app.ErrSubscriptionFetch, err)
 	}
@@ -114,6 +118,9 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 	updated := current.Clone()
 	updated.URL = fetchURL
 	updated.LastCheck = nowSeconds
+	if urlChanged {
+		updated.Overrides = nil
+	}
 	if rulesChanged {
 		updated.Rules = refreshed
 	}
@@ -179,7 +186,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		if ctx.Err() != nil {
 			break
 		}
-		refreshed, changed, err := subscriptions.FetchAndRefresh(ctx, sub.URL, sub.FetchInterface, sub.Rules)
+		refreshed, changed, err := subscriptions.FetchAndRefresh(ctx, sub.URL, sub.FetchInterface, sub.Rules, sub.Overrides)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -261,7 +268,9 @@ func (a *App) publishSubscriptionsLocked(subscriptions []*models.Subscription, r
 // так что сохранение списка подписок из UI не сбрасывает идущие
 // скачивания, пока правила и URL подписки не менялись.
 func sameFetchInput(current, fetched *models.Subscription) bool {
-	return current.URL == fetched.URL && slices.Equal(current.Rules, fetched.Rules)
+	return current.URL == fetched.URL &&
+		slices.Equal(current.Rules, fetched.Rules) &&
+		slices.EqualFunc(current.Overrides, fetched.Overrides, models.SubscriptionOverride.Equal)
 }
 
 func subscriptionIndex(subs []*models.Subscription, id intID.ID) int {

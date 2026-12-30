@@ -119,16 +119,16 @@ func TestUpdaterAdditionalErrorPaths(t *testing.T) {
 		t.Fatalf("OpenFile dir code = %d, want 500", code)
 	}
 
-	// 8. StartInstall cancels previous cancel func & runPrepare handles MkdirTemp failure via bad TMPDIR.
+	// 8. StartInstall cancels previous cancel func & runPrepare handles MkdirTemp failure via missing pkgDir.
 	var prevCancelled bool
 	mTmpErr, suffix, _ := makePreparedManager(t, false, nil)
 	mTmpErr.cancel = func() { prevCancelled = true }
+	mTmpErr.pkgDir = filepath.Join(t.TempDir(), "missing-tmp")
 	asset = "magitrickle_0.9.4-1_" + suffix
 	meta = makeTestReleasePayload(t, "0.9.4", 14, asset, pkgBytes, "")
 	mTmpErr.transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return httpResp(http.StatusOK, meta, nil), nil
 	})
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing-tmp"))
 	if _, code, _ := mTmpErr.StartInstall(InstallRequest{Tag: "0.9.4", ReleaseID: 14, Preview: boolPtr(false)}, nil); code != http.StatusAccepted {
 		t.Fatalf("code = %d", code)
 	}
@@ -141,7 +141,6 @@ func TestUpdaterAdditionalErrorPaths(t *testing.T) {
 	}
 
 	// 9. Context cancelled after download finishes hits post-verify ctx.Err() check.
-	t.Setenv("TMPDIR", t.TempDir())
 	mCancelVerify, suffix, _ := makePreparedManager(t, false, nil)
 	asset = "magitrickle_0.9.4-1_" + suffix
 	meta = makeTestReleasePayload(t, "0.9.4", 15, asset, pkgBytes, "")

@@ -303,6 +303,15 @@ func TestSubscriptionPersistsAcrossRestart(t *testing.T) {
 		t.Errorf("interval lost: %+v", subs[0])
 	}
 	waitMembers(t, subSet(sub.ID, false), "198.51.100.0/24")
+
+	// Dropping the disposable tmpfs cache triggers an automatic refetch on startup.
+	rt.MustRun(t, "rm -rf "+subCacheDir)
+	Restart(t)
+	WaitFor(t, 15*time.Second, "refetch after missing tmp cache", func() bool {
+		s := api.Subscriptions(t)
+		return len(s) == 1 && s[0].Rules != nil && len(*s[0].Rules) == 2
+	})
+	waitMembers(t, subSet(sub.ID, false), "198.51.100.0/24")
 }
 
 func TestSubscriptionDeleteAndDisable(t *testing.T) {

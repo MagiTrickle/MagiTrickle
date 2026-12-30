@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,7 +22,7 @@ import (
 )
 
 const installCommand = `
-trap 'rm -f -- "$2"; rmdir -- "$4"' EXIT
+trap 'rm -f -- "$2"; rmdir -- "$4"' EXIT INT TERM HUP
 exec </dev/null
 umask 077
 {
@@ -38,6 +39,7 @@ umask 077
 
 type Manager struct {
 	lockDir string
+	pkgDir  string // defaults to lockDir
 
 	// Optional overrides for unit tests; zero values use production defaults.
 	transport http.RoundTripper
@@ -54,8 +56,36 @@ type Manager struct {
 
 func New() *Manager {
 	return &Manager{
-		lockDir: filepath.Join(os.TempDir(), "magitrickle-update"),
+		lockDir: filepath.Join(os.TempDir(), "magitrickle", "update"),
 		state:   Status{Stage: "idle"},
+	}
+}
+
+func (m *Manager) pkgParentDir() string {
+	if m.pkgDir != "" {
+		return m.pkgDir
+	}
+	return m.lockDir
+}
+
+// CleanupStale удаляет осиротевшие временные папки со скачанными пакетами
+// от прерванных обновлений, если сейчас не идёт активная установка.
+func (m *Manager) CleanupStale() {
+	if busy, err := m.installationBusy(); err != nil || busy {
+		return
+	}
+	removeMatchingSubdirs(m.pkgParentDir(), "pkg-")
+}
+
+func removeMatchingSubdirs(dir, prefix string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), prefix) {
+			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
 	}
 }
 
@@ -167,6 +197,7 @@ func (m *Manager) StartInstall(req InstallRequest, saveConfig func() error) (Sta
 		}
 		return Status{}, http.StatusInternalServerError, "Cannot prepare update"
 	}
+	removeMatchingSubdirs(m.pkgParentDir(), "pkg-")
 
 	if saveConfig != nil {
 		if err := saveConfig(); err != nil {
@@ -269,7 +300,7 @@ func (m *Manager) runPrepare(ctx context.Context, req InstallRequest,
 	m.state.TargetRevision = asset.Revision
 	m.mu.Unlock()
 
-	tmpDir, err := os.MkdirTemp("", "magitrickle-update-*")
+	tmpDir, err := os.MkdirTemp(m.pkgParentDir(), "pkg-*")
 	if err != nil {
 		fail("Cannot prepare package download")
 		return

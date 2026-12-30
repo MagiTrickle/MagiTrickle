@@ -86,8 +86,8 @@ func TestSubscriptionFetchThroughInterface(t *testing.T) {
 		t.Fatalf("sync through %s: %+v", fetchDev, synced.Rules)
 	}
 	waitMembers(t, subSet(sub.ID, false), "198.51.100.0/24")
-	if cfg := rt.MustRun(t, "cat "+configPath); !strings.Contains(cfg, "fetch_interface: "+fetchDev) {
-		t.Errorf("fetch_interface not saved:\n%s", cfg)
+	if rules := rt.MustRun(t, "cat "+rulesPath); !strings.Contains(rules, "fetch_interface: "+fetchDev) {
+		t.Errorf("fetch_interface not saved:\n%s", rules)
 	}
 
 	// An override applies to this sync only.

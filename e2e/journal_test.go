@@ -262,7 +262,7 @@ func ruleID(t testing.TB, g Group, pattern string) string {
 // The journal shows the answer the client got and every rule set it matched, in the order they apply: a
 // subscription first, then the groups in their order. The last one is where the traffic goes.
 func TestJournalShowsWhereTheQueryWent(t *testing.T) {
-	StartDaemon(t, DaemonConfig{ShowAll: true, Subscriptions: `  - id: 5ab5c000
+	StartDaemonRaw(t, DaemonConfig{ShowAll: true, Subscriptions: `  - id: 5ab5c000
     name: list
     interface: ` + wan + `
     enable: true
@@ -273,7 +273,7 @@ func TestJournalShowsWhereTheQueryWent(t *testing.T) {
         rule: cdn.journal.test
         type: namespace
         enable: true
-`})
+`}.YAML())
 	setJournalCapture(t, true)
 	first := api.CreateGroup(t, Group{Name: "broad", Interface: wan, Enable: ptr(true), Rules: &[]Rule{
 		{Type: "namespace", Rule: "journal.test", Enable: true}}})

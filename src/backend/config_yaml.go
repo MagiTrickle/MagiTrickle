@@ -16,9 +16,8 @@ import (
 	"go.yaml.in/yaml/v2"
 )
 
-// writeConfigYAML пишет конфиг потоково: yaml/v2 в yaml_emitter_emit не сбрасывает срез events,
-// из-за чего yaml.Marshal раздувает кучу на сотни МБ при большом числе правил.
-func writeConfigYAML(w io.Writer, cfgVersion string, appCfg *models.AppConfig, groups []*models.Group, subs []*models.Subscription) error {
+// writeAppConfigYAML пишет только системные флаги приложения (config.yaml).
+func writeAppConfigYAML(w io.Writer, cfgVersion string, appCfg *models.AppConfig) error {
 	header, err := yaml.Marshal(struct {
 		ConfigVersion string            `yaml:"configVersion"`
 		App           *models.AppConfig `yaml:"app"`
@@ -29,12 +28,25 @@ func writeConfigYAML(w io.Writer, cfgVersion string, appCfg *models.AppConfig, g
 	if err != nil {
 		return fmt.Errorf("failed to marshal config header: %w", err)
 	}
-
-	yw := yamlWriter{bw: bufio.NewWriterSize(w, 64*1024)}
-	yw.writeBytes(header)
-	if len(header) > 0 && header[len(header)-1] != '\n' {
-		yw.writeByte('\n')
+	if _, err := w.Write(header); err != nil {
+		return err
 	}
+	if len(header) > 0 && header[len(header)-1] != '\n' {
+		if _, err := w.Write([]byte{'\n'}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeRulesYAML пишет пользовательские группы и метаданные подписок (rules.yaml) потоково:
+// yaml/v2 в yaml_emitter_emit не сбрасывает срез events, из-за чего yaml.Marshal раздувает кучу
+// на сотни МБ при большом числе правил.
+func writeRulesYAML(w io.Writer, cfgVersion string, groups []*models.Group, subs []*models.Subscription) error {
+	yw := yamlWriter{bw: bufio.NewWriterSize(w, 64*1024)}
+	yw.writeString("configVersion: ")
+	yw.writeScalar(cfgVersion)
+	yw.writeByte('\n')
 	yw.writeGroups(groups)
 	yw.writeSubscriptions(subs)
 	if yw.err != nil {
@@ -270,26 +282,22 @@ func (w *yamlWriter) writeSubscriptions(subs []*models.Subscription) {
 		w.writeScalar(sub.URL)
 		w.writeString("\n  interval: ")
 		w.writeUint32(sub.Interval)
-		w.writeString("\n  last_update: ")
-		w.writeUint32(sub.LastUpdate)
-		if len(sub.Rules) == 0 {
-			w.writeString("\n  rules: []\n")
+		if len(sub.Overrides) == 0 {
+			w.writeByte('\n')
 			continue
 		}
-		w.writeString("\n  rules:\n")
-		for _, rule := range sub.Rules {
-			if rule == nil {
-				w.writeString("  - null\n")
-				continue
+		w.writeString("\n  overrides:\n")
+		for _, ov := range sub.Overrides {
+			w.writeString("  - rule: ")
+			w.writeScalar(ov.Rule)
+			if ov.Type != "" {
+				w.writeString("\n    type: ")
+				w.writeScalar(ov.Type)
 			}
-			w.writeString("  - id: ")
-			w.writeID(rule.ID)
-			w.writeString("\n    rule: ")
-			w.writeScalar(rule.Rule)
-			w.writeString("\n    type: ")
-			w.writeScalar(rule.Type)
-			w.writeString("\n    enable: ")
-			w.writeBool(rule.Enable)
+			if ov.Enable != nil {
+				w.writeString("\n    enable: ")
+				w.writeBool(*ov.Enable)
+			}
 			w.writeByte('\n')
 		}
 	}

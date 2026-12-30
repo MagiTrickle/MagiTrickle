@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -46,9 +48,17 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 	}
 
 	groupRules := make([]*models.Rule, 0, len(trickyStrings))
+	subRules := make([]*models.SubscriptionRule, 0, len(trickyStrings))
 	for i, s := range trickyStrings {
+		id := intID.ID{0x00, 0x00, byte(i >> 8), byte(i)}
 		groupRules = append(groupRules, &models.Rule{
-			ID:     intID.ID{0x00, 0x00, byte(i >> 8), byte(i)},
+			ID:     id,
+			Type:   models.RuleTypeRegEx,
+			Rule:   s,
+			Enable: i%2 == 0,
+		})
+		subRules = append(subRules, &models.SubscriptionRule{
+			ID:     id,
 			Type:   models.RuleTypeRegEx,
 			Rule:   s,
 			Enable: i%2 == 0,
@@ -76,6 +86,7 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 		},
 	}
 
+	disabled := false
 	subs := []*models.Subscription{
 		{
 			ID:             mustID("0e123456"),
@@ -88,11 +99,11 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 			Interval:       86400,
 			LastUpdate:     1700000000,
 			LastCheck:      1700000999,
-			Rules: []*models.SubscriptionRule{
-				{ID: mustID("00123456"), Rule: "example.com", Type: models.RuleTypeNamespace, Enable: true},
-				{ID: mustID("deadbeef"), Rule: "*.test.ru", Type: models.RuleTypeWildcard, Enable: false},
-				{ID: mustID("0a1b2c3d"), Rule: "2001:db8::/32", Type: models.RuleTypeSubnet6, Enable: true},
+			Overrides: []models.SubscriptionOverride{
+				{Rule: "*.test.ru", Enable: &disabled},
+				{Rule: "example.com", Type: models.RuleTypeDomain},
 			},
+			Rules: subRules,
 		},
 		{
 			ID:         mustID("aabbccdd"),
@@ -107,27 +118,44 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 		},
 	}
 
-	var buf bytes.Buffer
-	if err := writeConfigYAML(&buf, "0.9.9", &appCfg, groups, subs); err != nil {
-		t.Fatalf("writeConfigYAML: %v", err)
+	var appBuf bytes.Buffer
+	if err := writeAppConfigYAML(&appBuf, "0.9.9", &appCfg); err != nil {
+		t.Fatalf("writeAppConfigYAML: %v", err)
 	}
-	if strings.Contains(buf.String(), "last_check") || strings.Contains(buf.String(), "1700000999") {
-		t.Fatalf("LastCheck must not be serialized")
+	if strings.Contains(appBuf.String(), "groups:") || strings.Contains(appBuf.String(), "subscriptions:") {
+		t.Fatalf("config.yaml must not contain groups or subscriptions:\n%s", appBuf.String())
 	}
-	if strings.Count(buf.String(), "fetch_interface:") != 1 {
-		t.Fatalf("fetch_interface should be omitted when empty, got:\n%s", buf.String())
+	var decodedApp models.Config
+	if err := yaml.Unmarshal(appBuf.Bytes(), &decodedApp); err != nil {
+		t.Fatalf("yaml.Unmarshal app config failed: %v\n%s", err, appBuf.String())
+	}
+	if decodedApp.ConfigVersion != "0.9.9" {
+		t.Fatalf("ConfigVersion = %q, want 0.9.9", decodedApp.ConfigVersion)
+	}
+	if !reflect.DeepEqual(decodedApp.App, &appCfg) {
+		t.Fatalf("App mismatch:\ngot:  %+v\nwant: %+v", decodedApp.App, &appCfg)
 	}
 
-	var decoded models.Config
-	if err := yaml.Unmarshal(buf.Bytes(), &decoded); err != nil {
-		t.Fatalf("yaml.Unmarshal failed: %v\n%s", err, buf.String())
+	var rulesBuf bytes.Buffer
+	if err := writeRulesYAML(&rulesBuf, "0.9.9", groups, subs); err != nil {
+		t.Fatalf("writeRulesYAML: %v", err)
+	}
+	out := rulesBuf.String()
+	for _, forbidden := range []string{"last_check", "1700000999", "last_update", "1700000000"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("rules.yaml must not contain %q", forbidden)
+		}
+	}
+	if strings.Count(out, "fetch_interface:") != 1 {
+		t.Fatalf("fetch_interface should be omitted when empty, got:\n%s", out)
 	}
 
+	var decoded models.RulesConfig
+	if err := yaml.Unmarshal(rulesBuf.Bytes(), &decoded); err != nil {
+		t.Fatalf("yaml.Unmarshal rules failed: %v\n%s", err, out)
+	}
 	if decoded.ConfigVersion != "0.9.9" {
-		t.Fatalf("ConfigVersion = %q, want 0.9.9", decoded.ConfigVersion)
-	}
-	if !reflect.DeepEqual(decoded.App, &appCfg) {
-		t.Fatalf("App mismatch:\ngot:  %+v\nwant: %+v", decoded.App, &appCfg)
+		t.Fatalf("rules ConfigVersion = %q, want 0.9.9", decoded.ConfigVersion)
 	}
 	if decoded.Groups == nil || len(*decoded.Groups) != len(groups) {
 		t.Fatalf("Groups len mismatch")
@@ -153,33 +181,55 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 	}
 	for i, want := range subs {
 		got := (*decoded.Subscriptions)[i]
-		wantCopy := *want
-		wantCopy.LastCheck = 0
-		if got.ID != wantCopy.ID || got.Name != wantCopy.Name || got.Interface != wantCopy.Interface ||
-			got.FetchInterface != wantCopy.FetchInterface || got.Enable != wantCopy.Enable || got.Priority != wantCopy.Priority ||
-			got.URL != wantCopy.URL || got.Interval != wantCopy.Interval || got.LastUpdate != wantCopy.LastUpdate ||
-			got.LastCheck != 0 {
-			t.Errorf("sub[%d] header mismatch: got=%+v want=%+v", i, got, &wantCopy)
+		if got.ID != want.ID || got.Name != want.Name || got.Interface != want.Interface ||
+			got.FetchInterface != want.FetchInterface || got.Enable != want.Enable || got.Priority != want.Priority ||
+			got.URL != want.URL || got.Interval != want.Interval || got.LastUpdate != 0 || got.LastCheck != 0 || len(got.Rules) != 0 {
+			t.Errorf("sub[%d] meta mismatch: got=%+v want=%+v", i, got, want)
 		}
-		if len(got.Rules) != len(want.Rules) {
-			t.Fatalf("sub[%d] rules len = %d, want %d", i, len(got.Rules), len(want.Rules))
+		if !slices.EqualFunc(got.Overrides, want.Overrides, models.SubscriptionOverride.Equal) {
+			t.Errorf("sub[%d] overrides mismatch: got=%+v want=%+v", i, got.Overrides, want.Overrides)
 		}
-		for j, wr := range want.Rules {
-			gr := got.Rules[j]
-			if *gr != *wr {
-				t.Errorf("sub[%d].rule[%d] mismatch: got=%+v want=%+v", i, j, gr, wr)
-			}
+	}
+
+	// Verify gzip subscription cache round-trips every tricky string losslessly.
+	cachePath := filepath.Join(t.TempDir(), "sub.gz")
+	var gzBuf bytes.Buffer
+	if err := writeSubscriptionCacheGzip(&gzBuf, subs[0]); err != nil {
+		t.Fatalf("writeSubscriptionCacheGzip: %v", err)
+	}
+	if err := os.WriteFile(cachePath, gzBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotTS, gotRules, gotHash, err := readSubscriptionCache(cachePath)
+	if err != nil {
+		t.Fatalf("readSubscriptionCache: %v", err)
+	}
+	wantHash, err := hashSubscriptionCache(subs[0])
+	if err != nil {
+		t.Fatalf("hashSubscriptionCache: %v", err)
+	}
+	if gotHash != wantHash {
+		t.Errorf("cache hash mismatch: got=%x want=%x", gotHash, wantHash)
+	}
+	if gotTS != subs[0].LastUpdate {
+		t.Errorf("cache LastUpdate = %d, want %d", gotTS, subs[0].LastUpdate)
+	}
+	if len(gotRules) != len(subRules) {
+		t.Fatalf("cache rules len = %d, want %d", len(gotRules), len(subRules))
+	}
+	for i, wr := range subRules {
+		if *gotRules[i] != *wr {
+			t.Errorf("cache rule[%d] mismatch: got=%+v want=%+v", i, gotRules[i], wr)
 		}
 	}
 }
 
 func TestWriteConfigYAMLEmpty(t *testing.T) {
-	appCfg := constant.DefaultAppConfig
 	var buf bytes.Buffer
-	if err := writeConfigYAML(&buf, "0.1.0", &appCfg, nil, nil); err != nil {
-		t.Fatalf("writeConfigYAML: %v", err)
+	if err := writeRulesYAML(&buf, "0.1.0", nil, nil); err != nil {
+		t.Fatalf("writeRulesYAML: %v", err)
 	}
-	var decoded models.Config
+	var decoded models.RulesConfig
 	if err := yaml.Unmarshal(buf.Bytes(), &decoded); err != nil {
 		t.Fatalf("yaml.Unmarshal: %v", err)
 	}
@@ -193,7 +243,6 @@ func TestWriteConfigYAMLEmpty(t *testing.T) {
 
 func TestConfigYAMLDropsLegacyRuleNameOnSave(t *testing.T) {
 	legacy := `configVersion: 0.9.9
-app: {}
 groups:
 - id: "12345678"
   name: MyGroup
@@ -208,9 +257,9 @@ groups:
     enable: true
 subscriptions: []
 `
-	var decoded models.Config
+	var decoded models.RulesConfig
 	if err := yaml.Unmarshal([]byte(legacy), &decoded); err != nil {
-		t.Fatalf("yaml.Unmarshal legacy config: %v", err)
+		t.Fatalf("yaml.Unmarshal legacy rules: %v", err)
 	}
 	if decoded.Groups == nil || len(*decoded.Groups) != 1 || len((*decoded.Groups)[0].Rules) != 1 {
 		t.Fatalf("unexpected decoded groups: %+v", decoded.Groups)
@@ -220,9 +269,8 @@ subscriptions: []
 	}
 
 	var buf bytes.Buffer
-	appCfg := constant.DefaultAppConfig
-	if err := writeConfigYAML(&buf, "0.9.9", &appCfg, *decoded.Groups, nil); err != nil {
-		t.Fatalf("writeConfigYAML: %v", err)
+	if err := writeRulesYAML(&buf, "0.9.9", *decoded.Groups, nil); err != nil {
+		t.Fatalf("writeRulesYAML: %v", err)
 	}
 	out := buf.String()
 	if strings.Contains(out, "legacy comment") {
@@ -250,15 +298,17 @@ func TestWriteConfigYAMLSchemaInSync(t *testing.T) {
 		typ  reflect.Type
 		want []string
 	}{
-		{reflect.TypeOf(models.Config{}), []string{"configVersion", "app", "groups", "subscriptions"}},
+		{reflect.TypeOf(models.Config{}), []string{"configVersion", "app"}},
+		{reflect.TypeOf(models.RulesConfig{}), []string{"configVersion", "groups", "subscriptions"}},
 		{reflect.TypeOf(models.Group{}), []string{"id", "name", "color", "interface", "enable", "priority", "rules"}},
 		{reflect.TypeOf(models.Rule{}), []string{"id", "type", "rule", "enable"}},
-		{reflect.TypeOf(models.Subscription{}), []string{"id", "name", "interface", "fetch_interface,omitempty", "enable", "priority", "url", "interval", "last_update", "rules"}},
+		{reflect.TypeOf(models.Subscription{}), []string{"id", "name", "interface", "fetch_interface,omitempty", "enable", "priority", "url", "interval", "overrides,omitempty"}},
+		{reflect.TypeOf(models.SubscriptionOverride{}), []string{"rule", "type,omitempty", "enable,omitempty"}},
 		{reflect.TypeOf(models.SubscriptionRule{}), []string{"id", "rule", "type", "enable"}},
 	}
 	for _, tc := range cases {
 		if got := yamlFields(tc.typ); !slices.Equal(got, tc.want) {
-			t.Errorf("%s yaml fields changed: got=%v want=%v — update writeConfigYAML", tc.typ.Name(), got, tc.want)
+			t.Errorf("%s yaml fields changed: got=%v want=%v — update writeRulesYAML / config_cache.go", tc.typ.Name(), got, tc.want)
 		}
 	}
 }
@@ -282,19 +332,18 @@ func (w *failAfterWriter) Write(p []byte) (int, error) {
 }
 
 func TestWriteConfigYAMLPropagatesWriteError(t *testing.T) {
-	appCfg := constant.DefaultAppConfig
-	rules := make([]*models.SubscriptionRule, 5000)
+	rules := make([]*models.Rule, 5000)
 	for i := range rules {
-		rules[i] = &models.SubscriptionRule{
+		rules[i] = &models.Rule{
 			ID:     intID.ID{0, 0, byte(i >> 8), byte(i)},
 			Rule:   fmt.Sprintf("sub%d.example.com", i),
 			Type:   models.RuleTypeNamespace,
 			Enable: true,
 		}
 	}
-	subs := []*models.Subscription{{ID: intID.ID{1, 2, 3, 4}, Name: "Sub", URL: "https://example.com", Rules: rules}}
+	groups := []*models.Group{{ID: intID.ID{1, 2, 3, 4}, Name: "Group", Rules: rules}}
 	wantErr := errors.New("disk full")
-	err := writeConfigYAML(&failAfterWriter{remaining: 100, err: wantErr}, "0.1.0", &appCfg, nil, subs)
+	err := writeRulesYAML(&failAfterWriter{remaining: 100, err: wantErr}, "0.1.0", groups, nil)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("err = %v, want %v", err, wantErr)
 	}
@@ -302,37 +351,48 @@ func TestWriteConfigYAMLPropagatesWriteError(t *testing.T) {
 
 func TestWriteConfigYAMLStreamingAllocations(t *testing.T) {
 	const n = 100_000
-	rules := make([]*models.SubscriptionRule, n)
+	groupRules := make([]*models.Rule, n)
+	subRules := make([]*models.SubscriptionRule, n)
 	for i := 0; i < n; i++ {
-		rules[i] = &models.SubscriptionRule{
-			ID:     intID.ID{byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i)},
-			Rule:   fmt.Sprintf("sub%d.example-domain-name.com", i),
-			Type:   models.RuleTypeNamespace,
-			Enable: true,
-		}
+		id := intID.ID{byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i)}
+		pattern := fmt.Sprintf("sub%d.example-domain-name.com", i)
+		groupRules[i] = &models.Rule{ID: id, Rule: pattern, Type: models.RuleTypeNamespace, Enable: true}
+		subRules[i] = &models.SubscriptionRule{ID: id, Rule: pattern, Type: models.RuleTypeNamespace, Enable: true}
 	}
-	subs := []*models.Subscription{{
+	groups := []*models.Group{{
 		ID:        intID.ID{1, 2, 3, 4},
-		Name:      "BigSub",
+		Name:      "BigGroup",
+		Color:     "#ffffff",
 		Interface: "eth0",
 		Enable:    true,
-		URL:       "https://example.com/list.txt",
-		Interval:  86400,
-		Rules:     rules,
+		Priority:  300,
+		Rules:     groupRules,
 	}}
-	appCfg := constant.DefaultAppConfig
 
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	if err := writeConfigYAML(io.Discard, "0.1.0", &appCfg, nil, subs); err != nil {
-		t.Fatalf("writeConfigYAML: %v", err)
+	if err := writeRulesYAML(io.Discard, "0.1.0", groups, nil); err != nil {
+		t.Fatalf("writeRulesYAML: %v", err)
 	}
 	runtime.ReadMemStats(&after)
 
 	allocated := after.TotalAlloc - before.TotalAlloc
-	t.Logf("100k rules writeConfigYAML TotalAlloc = %.1f KB", float64(allocated)/1024)
+	t.Logf("100k rules writeRulesYAML TotalAlloc = %.1f KB", float64(allocated)/1024)
 	if allocated > 512*1024 {
-		t.Fatalf("writeConfigYAML allocated %d bytes for %d rules, want < 512 KB", allocated, n)
+		t.Fatalf("writeRulesYAML allocated %d bytes for %d rules, want < 512 KB", allocated, n)
+	}
+
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if err := writeSubscriptionCacheRaw(io.Discard, 1700000000, subRules); err != nil {
+		t.Fatalf("writeSubscriptionCacheRaw: %v", err)
+	}
+	runtime.ReadMemStats(&after)
+
+	cacheAlloc := after.TotalAlloc - before.TotalAlloc
+	t.Logf("100k rules writeSubscriptionCacheRaw TotalAlloc = %.1f KB", float64(cacheAlloc)/1024)
+	if cacheAlloc > 512*1024 {
+		t.Fatalf("writeSubscriptionCacheRaw allocated %d bytes for %d rules, want < 512 KB", cacheAlloc, n)
 	}
 }

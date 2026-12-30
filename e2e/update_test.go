@@ -92,7 +92,7 @@ func TestUpdateEndpoints(t *testing.T) {
 func TestUpdateExternalLockConflictAndStatus(t *testing.T) {
 	UseDaemon(t, DaemonConfig{ShowAll: true})
 
-	const lockPath = "/tmp/magitrickle-update/lock"
+	const lockPath = "/tmp/magitrickle/update/lock"
 	p, err := rt.Spawn("helper-flock", "/opt/tmp/helper flock "+lockPath)
 	if err != nil {
 		t.Fatal(err)

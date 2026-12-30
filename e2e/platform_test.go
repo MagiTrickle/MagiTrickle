@@ -10,9 +10,11 @@ import (
 
 // Paths of the installed package; the scratch directory /opt/tmp is the tests' own.
 var (
-	daemonBin  = "/usr/bin/magitrickled"
-	configPath = "/etc/magitrickle/state/config.yaml"
-	stateDir   = "/etc/magitrickle/state"
+	daemonBin   = "/usr/bin/magitrickled"
+	configPath  = "/etc/magitrickle/state/config.yaml"
+	rulesPath   = "/etc/magitrickle/state/rules.yaml"
+	subCacheDir = "/tmp/magitrickle/subscriptions"
+	stateDir    = "/etc/magitrickle/state"
 	shareDir   = "/usr/share/magitrickle"
 	pidFile    = "/var/run/magitrickle.pid"
 	sockFile   = "/var/run/magitrickle.sock"
@@ -54,6 +56,7 @@ func detectPlatform() {
 	if isEntware {
 		daemonBin = "/opt/bin/magitrickled"
 		configPath = "/opt/var/lib/magitrickle/config.yaml"
+		rulesPath = "/opt/var/lib/magitrickle/rules.yaml"
 		stateDir = "/opt/var/lib/magitrickle"
 		shareDir = "/opt/usr/share/magitrickle"
 		pidFile = "/opt/var/run/magitrickle.pid"
@@ -157,7 +160,7 @@ func checkConffiles(t testing.TB) {
 	}
 	conf := rt.MustRun(t, "cat "+infoDir+"/magitrickle.conffiles")
 	lines := strings.Split(conf, "\n")
-	for _, f := range []string{configPath, pkgConf} {
+	for _, f := range []string{configPath, rulesPath, pkgConf} {
 		matched := false
 		for _, line := range lines {
 			line = strings.TrimSpace(line)
@@ -174,13 +177,18 @@ func checkConffiles(t testing.TB) {
 
 func pkgExtractConfig(t testing.TB) string {
 	t.Helper()
+	return pkgExtractFile(t, configPath)
+}
+
+func pkgExtractFile(t testing.TB, path string) string {
+	t.Helper()
 	if useAPK {
 		const dir = "/opt/tmp/pkg-extract"
 		rt.MustRun(t, "rm -rf "+dir+" && mkdir -p "+dir+" && apk extract --allow-untrusted --destination "+dir+" "+pkgOnDisk+" >/dev/null")
 		t.Cleanup(func() { rt.Run("rm -rf " + dir) })
-		return rt.MustRun(t, "cat "+dir+configPath)
+		return rt.MustRun(t, "cat "+dir+path)
 	}
-	return rt.MustRun(t, "tar -xzOf "+pkgOnDisk+" ./data.tar.gz | tar -xzO ."+configPath)
+	return rt.MustRun(t, "tar -xzOf "+pkgOnDisk+" ./data.tar.gz | tar -xzO ."+path)
 }
 
 // newVPN creates a virtual device standing in for a tunnel: the daemon only looks at the device, its address and routes.

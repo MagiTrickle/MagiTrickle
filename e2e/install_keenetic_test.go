@@ -56,7 +56,7 @@ func TestKeeneticConfigSurvivesUpgrade(t *testing.T) {
 		StopAll(t)
 	})
 
-	marker := DaemonConfig{LogLevel: "warn"}.YAML() + "# e2e-marker\n"
+	marker := DaemonConfig{LogLevel: "warn"}.AppYAML() + "# e2e-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
 	rt.MustPut(t, pkgConf, []byte(origPkgConf+"\n# e2e-conf-marker\n"), 0o644)
 
@@ -121,7 +121,7 @@ func TestKeeneticLiveUpgrade(t *testing.T) {
 	})
 
 	StopAll(t)
-	marker := DaemonConfig{LogLevel: "info"}.YAML() + "# e2e-upgrade-marker\n"
+	marker := DaemonConfig{LogLevel: "info"}.AppYAML() + "# e2e-upgrade-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
 	rt.MustPut(t, pkgConf, []byte(origPkgConf+"\n# e2e-upgrade-conf\n"), 0o644)
 	rt.MustRun(t, initd+" start")

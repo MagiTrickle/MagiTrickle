@@ -93,8 +93,33 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 	if got[2].ID != id2 || got[3].ID == id2 || got[3].ID.IsZero() || got[3].Enable {
 		t.Fatalf("dup rules = %+v, %+v", got[2], got[3])
 	}
-	if _, _, err := parseAndRefresh(errReader{}, nil); err == nil {
+	if _, _, err := parseAndRefresh(errReader{}, nil, nil); err == nil {
 		t.Fatal("parseAndRefresh with failing reader succeeded")
+	}
+
+	// SyncOverrides & ApplyOverrides edge cases
+	disabled := false
+	ov := SyncOverrides(
+		[]models.SubscriptionOverride{
+			{Rule: "stale.example", Enable: &disabled},
+			{Rule: "re-enabled.example", Enable: &disabled},
+			{Rule: "retyped.example", Type: models.RuleTypeDomain},
+		},
+		[]*models.SubscriptionRule{
+			{ID: id1, Rule: "re-enabled.example", Type: models.RuleTypeNamespace, Enable: true},
+			{ID: id2, Rule: "retyped.example", Type: models.RuleTypeDomain, Enable: true},
+			{ID: intID.ID{9}, Rule: "newly-muted.example", Type: models.RuleTypeNamespace, Enable: false},
+		},
+	)
+	if len(ov) != 3 || ov[0].Rule != "stale.example" || ov[1].Rule != "retyped.example" || ov[2].Rule != "newly-muted.example" {
+		t.Fatalf("SyncOverrides = %+v", ov)
+	}
+	applied := ApplyOverrides([]*models.SubscriptionRule{
+		{ID: id1, Rule: "newly-muted.example", Type: models.RuleTypeNamespace, Enable: true},
+		{ID: id2, Rule: "retyped.example", Type: models.RuleTypeNamespace, Enable: true},
+	}, ov)
+	if applied[0].Enable || applied[1].Type != models.RuleTypeDomain {
+		t.Fatalf("ApplyOverrides = %+v, %+v", applied[0], applied[1])
 	}
 
 	// validate.go edge cases

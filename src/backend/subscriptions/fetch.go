@@ -37,10 +37,14 @@ func FetchList(rawURL, iface string) (string, error) {
 }
 
 // FetchAndRefresh скачивает список по URL и потоково обновляет правила подписки.
-func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule) (refreshed []*models.SubscriptionRule, changed bool, err error) {
+func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule, overrides ...[]models.SubscriptionOverride) (refreshed []*models.SubscriptionRule, changed bool, err error) {
+	var ov []models.SubscriptionOverride
+	if len(overrides) > 0 {
+		ov = overrides[0]
+	}
 	err = fetchStream(ctx, rawURL, iface, maxFetchBytes, func(r io.Reader) error {
 		var parseErr error
-		refreshed, changed, parseErr = parseAndRefresh(r, existing)
+		refreshed, changed, parseErr = parseAndRefresh(r, existing, ov)
 		return parseErr
 	})
 	return refreshed, changed, err

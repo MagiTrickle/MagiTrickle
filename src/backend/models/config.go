@@ -3,8 +3,12 @@ package models
 import "time"
 
 type Config struct {
+	ConfigVersion string     `yaml:"configVersion"`
+	App           *AppConfig `yaml:"app"`
+}
+
+type RulesConfig struct {
 	ConfigVersion string           `yaml:"configVersion"`
-	App           *AppConfig       `yaml:"app"`
 	Groups        *[]*Group        `yaml:"groups"`
 	Subscriptions *[]*Subscription `yaml:"subscriptions"`
 }
