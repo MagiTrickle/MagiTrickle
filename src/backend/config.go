@@ -284,17 +284,10 @@ func (a *App) saveConfigFileLocked(path string) error {
 	})
 }
 
-// writeFileAtomic replaces path with data so that a crash or a power cut leaves either the old or the new file, not
+// writeFileAtomicStream replaces path so that a crash or a power cut leaves either the old or the new file, not
 // a truncated one: the data is flushed to disk before the rename, and the directory after it.
 //
 // Every call writes its own temporary file, so concurrent calls do not trip over each other.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	return writeFileAtomicStream(path, perm, func(w io.Writer) error {
-		_, err := w.Write(data)
-		return err
-	})
-}
-
 func writeFileAtomicStream(path string, perm os.FileMode, write func(io.Writer) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {

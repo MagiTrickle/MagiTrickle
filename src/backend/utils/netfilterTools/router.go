@@ -95,10 +95,6 @@ type Route struct {
 	replaces *Route
 }
 
-func (r *Route) Spec() RouteSpec {
-	return r.spec
-}
-
 // netlinkSet — ipset в настоящем ядре.
 type netlinkSet struct{ *IPSet }
 

@@ -179,9 +179,6 @@ func TestRule_IsMatch_RegEx_Invalid(t *testing.T) {
 	if rule.compiled("anything") {
 		t.Error("fallback compiled func should return false")
 	}
-	if (&Rule{Enable: true}).IsEnabled() != true || (&Rule{Enable: false}).IsEnabled() != false {
-		t.Error("IsEnabled mismatch")
-	}
 }
 
 func TestRule_IsMatch_CaseInsensitiveRule(t *testing.T) {

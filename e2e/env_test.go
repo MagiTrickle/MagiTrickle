@@ -15,7 +15,7 @@ import (
 //
 //	E2E_REUSE=1         use an already running emulator (see emulator-openwrt.sh start) instead of booting one
 //	E2E_KEEP=1          leave the emulator running after the tests
-//	E2E_PKG=path        install this package (.ipk or .apk) instead of building one (alias: E2E_IPK)
+//	E2E_PKG=path        install this package (.ipk or .apk) instead of building one
 //	E2E_UPGRADE_PKG=p   revision-2 package (.ipk or .apk) for TestOpenWrtLiveUpgrade
 //	E2E_WEBUI_SMOKE=1   run Playwright browser smoke test against the live router WebUI
 //	E2E_SKIP_INSTALL=1  keep the package already installed on the router
@@ -112,8 +112,6 @@ var (
 	api *API
 
 	repoRoot string
-
-	helperDNS, helperHTTP *Process
 )
 
 func TestMain(m *testing.M) {
@@ -125,9 +123,6 @@ func run(m *testing.M) int {
 	repoRoot = filepath.Dir(wd)
 
 	pkg := os.Getenv("E2E_PKG")
-	if pkg == "" {
-		pkg = os.Getenv("E2E_IPK")
-	}
 	if pkg == "" && os.Getenv("E2E_SKIP_INSTALL") == "" {
 		var err error
 		if pkg, err = buildPackage(); err != nil {
@@ -338,12 +333,13 @@ func provision(pkgPath, helperPath string) error {
 		rt.Run(stopCmd + "killall magitrickled 2>/dev/null; true")
 	}
 	rt.MustPut(nil, "/opt/tmp/zone.json", []byte("[]"), 0o644)
-	var err2 error
-	if helperDNS, err2 = rt.Spawn("helper-dns", "/opt/tmp/helper dns "+upstreamAddr+" /opt/tmp/zone.json"); err2 != nil {
-		return err2
+	helperDNS, err := rt.Spawn("helper-dns", "/opt/tmp/helper dns "+upstreamAddr+" /opt/tmp/zone.json")
+	if err != nil {
+		return err
 	}
-	if helperHTTP, err2 = rt.Spawn("helper-http", "/opt/tmp/helper http 127.0.0.1:"+subscribePort+" /opt/tmp/www"); err2 != nil {
-		return err2
+	helperHTTP, err := rt.Spawn("helper-http", "/opt/tmp/helper http 127.0.0.1:"+subscribePort+" /opt/tmp/www")
+	if err != nil {
+		return err
 	}
 	time.Sleep(time.Second)
 	for _, p := range []*Process{helperDNS, helperHTTP} {

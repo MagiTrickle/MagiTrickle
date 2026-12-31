@@ -90,9 +90,9 @@ func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
 	checkConffiles(t)
 	marker := DaemonConfig{LogLevel: "warn"}.YAML() + "# e2e-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
-	rt.MustRun(t, "uci set magitrickle.main.user=e2euser && uci commit magitrickle")
+	rt.MustRun(t, "uci set magitrickle.main.e2e_marker=1 && uci commit magitrickle")
 	t.Cleanup(func() {
-		rt.Run("uci set magitrickle.main.user=root; uci commit magitrickle; rm -f " + configPath + ".apk-new " + pkgConf + ".apk-new")
+		rt.Run("uci -q delete magitrickle.main.e2e_marker; uci commit magitrickle; rm -f " + configPath + ".apk-new " + uciConf + ".apk-new")
 	})
 	if out, err := pkgInstall(true); err != nil {
 		t.Fatalf("package upgrade failed: %v\n%s", err, out)
@@ -100,7 +100,7 @@ func TestOpenWrtConfigSurvivesUpgrade(t *testing.T) {
 	if got := rt.MustRun(t, "cat "+configPath); !strings.Contains(got, "# e2e-marker") {
 		t.Errorf("config.yaml was overwritten by the upgrade:\n%s", got)
 	}
-	if got := rt.MustRun(t, "uci get magitrickle.main.user"); strings.TrimSpace(got) != "e2euser" {
+	if got := rt.MustRun(t, "uci get magitrickle.main.e2e_marker"); strings.TrimSpace(got) != "1" {
 		t.Errorf("UCI config was overwritten by the upgrade: %q", got)
 	}
 }
@@ -155,8 +155,8 @@ func TestOpenWrtLiveUpgrade(t *testing.T) {
 		remoteUpgrade = "/opt/tmp/magitrickle-upgrade.apk"
 	}
 	t.Cleanup(func() {
-		rt.Run("uci set magitrickle.main.user=root; uci commit magitrickle; rm -f " +
-			remoteUpgrade + " " + configPath + ".apk-new " + pkgConf + ".apk-new")
+		rt.Run("uci -q delete magitrickle.main.e2e_marker; uci commit magitrickle; rm -f " +
+			remoteUpgrade + " " + configPath + ".apk-new " + uciConf + ".apk-new")
 		// Downgrade back to r1 so later tests see the base package revision.
 		_, _ = pkgRemove()
 		_, _ = pkgInstall(false)
@@ -165,7 +165,7 @@ func TestOpenWrtLiveUpgrade(t *testing.T) {
 	StopAll(t)
 	marker := DaemonConfig{LogLevel: "info"}.YAML() + "# e2e-upgrade-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
-	rt.MustRun(t, "uci set magitrickle.main.user=e2euser && uci commit magitrickle")
+	rt.MustRun(t, "uci set magitrickle.main.e2e_marker=1 && uci commit magitrickle")
 	rt.MustRun(t, initd+" enable && "+initd+" start")
 
 	var pid1 string
@@ -211,7 +211,7 @@ func TestOpenWrtLiveUpgrade(t *testing.T) {
 	if got := rt.MustRun(t, "cat "+configPath); !strings.Contains(got, "# e2e-upgrade-marker") {
 		t.Errorf("config.yaml was overwritten by live upgrade:\n%s", got)
 	}
-	if got := rt.MustRun(t, "uci get magitrickle.main.user"); strings.TrimSpace(got) != "e2euser" {
+	if got := rt.MustRun(t, "uci get magitrickle.main.e2e_marker"); strings.TrimSpace(got) != "1" {
 		t.Errorf("UCI config was overwritten by live upgrade: %q", got)
 	}
 }

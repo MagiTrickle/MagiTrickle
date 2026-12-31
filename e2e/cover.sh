@@ -8,7 +8,7 @@ BIN=${E2E_COVER_BIN:-/tmp/e2e-covbin/magitrickled}
 mkdir -p "$(dirname "$BIN")"
 rm -rf "$OUT"; mkdir -p "$OUT"
 (cd ../src/backend && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -cover -covermode=atomic -coverpkg=magitrickle/... \
-	-tags openwrt -ldflags="-X magitrickle/constant.Version=0.0.0-e2e" -o "$BIN" ./cmd/magitrickled)
+	-tags openwrt -ldflags="-X magitrickle/constant.Version=0.0.0-e2e -X magitrickle/constant.BuildTarget=x86_64" -o "$BIN" ./cmd/magitrickled)
 E2E_COVER_BIN=$BIN E2E_COVER_OUT=$OUT go test -count=1 -timeout 40m "${@:--v}" .
 go tool covdata textfmt -i="$OUT" -o "$OUT.txt"
 (cd ../src/backend && go tool cover -func="$OUT.txt" | tail -1)

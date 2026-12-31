@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -35,9 +36,12 @@ func FuzzParseAndRefreshRules(f *testing.F) {
 			seen[key] = struct{}{}
 		}
 		// Refreshing with identical input must be idempotent (preserve IDs & report unchanged).
-		refreshed := RefreshRules(input, rules)
+		refreshed, _, err := parseAndRefresh(strings.NewReader(input), rules)
+		if err != nil {
+			t.Fatalf("parseAndRefresh failed: %v", err)
+		}
 		if !sameRules(rules, refreshed) {
-			t.Fatalf("RefreshRules not idempotent: len %d vs %d", len(rules), len(refreshed))
+			t.Fatalf("parseAndRefresh not idempotent: len %d vs %d", len(rules), len(refreshed))
 		}
 	})
 }

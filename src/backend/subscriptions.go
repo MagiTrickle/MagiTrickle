@@ -141,10 +141,6 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 	return res, urlChanged || rulesChanged, nil
 }
 
-func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
-	return a.syncDueSubscriptions(context.Background(), now)
-}
-
 func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, error) {
 	unlock, err := a.lockSubscriptionSync(ctx)
 	if err != nil {

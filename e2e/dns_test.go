@@ -94,12 +94,11 @@ func TestIPv6AndDropAAAA(t *testing.T) {
 
 func TestFakePTR(t *testing.T) {
 	t.Run("answers NXDOMAIN without asking upstream", func(t *testing.T) {
-		d := UseDaemon(t, DaemonConfig{ShowAll: true})
+		UseDaemon(t, DaemonConfig{ShowAll: true})
 		SetZone(t, ZoneRecord{Name: "9.113.0.203.in-addr.arpa", Type: "A", Value: "1.2.3.4"}) // would answer if asked
 		if st := queryRcode(t, "9.113.0.203.in-addr.arpa", "PTR"); st != "NXDOMAIN" {
 			t.Errorf("status = %s", st)
 		}
-		_ = d
 	})
 	t.Run("disabled: forwarded to upstream", func(t *testing.T) {
 		StartDaemon(t, DaemonConfig{ShowAll: true, DisableFakePTR: true})

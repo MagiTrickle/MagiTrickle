@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"syscall"
@@ -12,24 +13,10 @@ import (
 
 	"magitrickle/utils/iptables"
 
+	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
-
-func TestHostCIDRMatchesWrittenHost(t *testing.T) {
-	cases := []struct{ cidr, bits, want uint8 }{
-		{32, 32, 0},   // хост, прочитанный из ядра
-		{0, 32, 0},    // хост, если ядро маску не вернуло
-		{24, 32, 24},  // подсеть не трогаем
-		{128, 128, 0}, // хост IPv6
-		{64, 128, 64},
-	}
-	for _, c := range cases {
-		if got := hostCIDR(c.cidr, c.bits); got != c.want {
-			t.Errorf("hostCIDR(%d, %d) = %d, want %d", c.cidr, c.bits, got, c.want)
-		}
-	}
-}
 
 func TestIsOwnIPSetMatchesOnlyAppNames(t *testing.T) {
 	for name, want := range map[string]bool{
@@ -61,12 +48,6 @@ func TestIPSetRespectsEnabledFamilies(t *testing.T) {
 	if err := v4Only.AddIPv6Subnet(IPv6Subnet{Address: [16]byte{1}}, nil); err != nil {
 		t.Fatalf("AddIPv6Subnet on v4-only set = %v, want nil", err)
 	}
-	if err := v4Only.DelIPv6Subnet(IPv6Subnet{Address: [16]byte{1}}); err != nil {
-		t.Fatalf("DelIPv6Subnet on v4-only set = %v, want nil", err)
-	}
-	if list, err := v4Only.ListIPv6Subnets(); err != nil || list != nil {
-		t.Fatalf("ListIPv6Subnets on v4-only set = (%v, %v), want (nil, nil)", list, err)
-	}
 
 	v6Only := (&Helper{IpsetPrefix: "mt_", IPTables6: ipt6}).IPSet("g1-1")
 	if v6Only.ipv4 || !v6Only.ipv6 {
@@ -75,12 +56,6 @@ func TestIPSetRespectsEnabledFamilies(t *testing.T) {
 	v6Only.enabled.Store(true)
 	if err := v6Only.AddIPv4Subnet(IPv4Subnet{Address: [4]byte{1}}, nil); err != nil {
 		t.Fatalf("AddIPv4Subnet on v6-only set = %v, want nil", err)
-	}
-	if err := v6Only.DelIPv4Subnet(IPv4Subnet{Address: [4]byte{1}}); err != nil {
-		t.Fatalf("DelIPv4Subnet on v6-only set = %v, want nil", err)
-	}
-	if list, err := v6Only.ListIPv4Subnets(); err != nil || list != nil {
-		t.Fatalf("ListIPv4Subnets on v6-only set = (%v, %v), want (nil, nil)", list, err)
 	}
 
 	if err := v4Only.Swap(v6Only); err == nil {
@@ -297,13 +272,13 @@ func TestIPSetTTLDeduplication(t *testing.T) {
 		t.Fatalf("repeat permanent must skip: singles=%v", singles)
 	}
 
-	// Deleting from seen cache forces next add to hit kernel.
-	s.seen4.delete(h2)
+	// Resetting seen cache forces next add to hit kernel.
+	s.seen4.reset()
 	if err := runBatch([]IPv4Entry{{Subnet: h2, Timeout: 3660}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(singles) != 4 {
-		t.Fatalf("after cache delete must write: singles=%v", singles)
+		t.Fatalf("after cache reset must write: singles=%v", singles)
 	}
 }
 
@@ -440,7 +415,7 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 	); err != nil {
 		t.Fatalf("IPv4 batch add (256): %v", err)
 	}
-	got4, err := s.ListIPv4Subnets()
+	got4, err := listKernelIPv4(s.ipsetName + "_4")
 	checkKernelSet(t, got4, err, first256)
 
 	if err := addSubnetsBatch(s, "_4", nl.IPSET_ATTR_IPADDR_IPV4, v4, &s.seen4,
@@ -452,7 +427,7 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 	); err != nil {
 		t.Fatalf("IPv4 batch add (257): %v", err)
 	}
-	got4, err = s.ListIPv4Subnets()
+	got4, err = listKernelIPv4(s.ipsetName + "_4")
 	checkKernelSet(t, got4, err, v4)
 
 	if err := addSubnetsBatch(s, "_6", nl.IPSET_ATTR_IPADDR_IPV6, v6, &s.seen6,
@@ -464,7 +439,7 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 	); err != nil {
 		t.Fatalf("IPv6 batch add (257): %v", err)
 	}
-	got6, err := s.ListIPv6Subnets()
+	got6, err := listKernelIPv6(s.ipsetName + "_6")
 	checkKernelSet(t, got6, err, v6)
 
 	// Сбой пакета: записи всё равно добавляются по одной.
@@ -483,8 +458,54 @@ func TestIPSetBatchAddKernel(t *testing.T) {
 	for subnet, timeout := range fallback {
 		v4[subnet] = timeout
 	}
-	got4, err = s.ListIPv4Subnets()
+	got4, err = listKernelIPv4(s.ipsetName + "_4")
 	checkKernelSet(t, got4, err, v4)
+}
+
+func listKernelIPv4(name string) (map[IPv4Subnet]IPSetTimeout, error) {
+	list, err := netlink.IpsetList(name)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[IPv4Subnet]IPSetTimeout, len(list.Entries))
+	for _, entry := range list.Entries {
+		if len(entry.IP) != net.IPv4len {
+			continue
+		}
+		cidr := entry.CIDR
+		if cidr == 32 {
+			cidr = 0
+		}
+		var timeout IPSetTimeout
+		if entry.Timeout != nil && *entry.Timeout != 0 {
+			timeout = entry.Timeout
+		}
+		out[IPv4Subnet{Address: [4]byte(entry.IP), CIDR: cidr}] = timeout
+	}
+	return out, nil
+}
+
+func listKernelIPv6(name string) (map[IPv6Subnet]IPSetTimeout, error) {
+	list, err := netlink.IpsetList(name)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[IPv6Subnet]IPSetTimeout, len(list.Entries))
+	for _, entry := range list.Entries {
+		if len(entry.IP) != net.IPv6len {
+			continue
+		}
+		cidr := entry.CIDR
+		if cidr == 128 {
+			cidr = 0
+		}
+		var timeout IPSetTimeout
+		if entry.Timeout != nil && *entry.Timeout != 0 {
+			timeout = entry.Timeout
+		}
+		out[IPv6Subnet{Address: [16]byte(entry.IP), CIDR: cidr}] = timeout
+	}
+	return out, nil
 }
 
 func checkKernelSet[S comparable](t *testing.T, got map[S]IPSetTimeout, err error, want map[S]IPSetTimeout) {

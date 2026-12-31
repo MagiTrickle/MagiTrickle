@@ -13,6 +13,13 @@ import (
 	"magitrickle/models"
 )
 
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicStream(path, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
 func TestWriteFileAtomicReplacesContentAndLeavesNoTempFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {

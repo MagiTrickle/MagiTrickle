@@ -1,4 +1,4 @@
-name: Build and Package OPKG
+name: Build and Package
 
 on:
   push:
@@ -157,7 +157,11 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y fakeroot upx
+          sudo apt-get install -y upx
+
+      - name: Install APK packaging dependencies
+        if: startsWith(matrix.name, 'openwrt/')
+        run: sudo apt-get install -y fakeroot
 
       - uses: actions/download-artifact@v8
         if: startsWith(matrix.name, 'openwrt/')
@@ -252,7 +256,7 @@ jobs:
 
   prerelease:
     name: Update Prerelease
-    needs: [prepare, build]
+    needs: [build]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     permissions:
       contents: write

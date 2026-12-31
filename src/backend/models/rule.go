@@ -80,10 +80,6 @@ func (d *Rule) WithID(id intID.ID) *Rule {
 	return &Rule{ID: id, Type: d.Type, Rule: d.Rule, Enable: d.Enable}
 }
 
-func (d *Rule) IsEnabled() bool {
-	return d.Enable
-}
-
 func (d *Rule) Compile() error {
 	d.compileOnce.Do(func() {
 		switch d.Type {
