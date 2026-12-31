@@ -267,7 +267,7 @@ func TestSubscriptionAutoUpdateOnStartup(t *testing.T) {
 	}
 }
 
-func TestSubscriptionWithoutIntervalIsNeverAutoUpdated(t *testing.T) {
+func TestSubscriptionWithoutIntervalFetchesOnlyWhenCacheMissing(t *testing.T) {
 	url := publishList(t, "manual.txt", "manual.example.org\n")
 	StartDaemon(t, DaemonConfig{ShowAll: true, Subscriptions: fmt.Sprintf(`  - id: 0a0b0c0e
     name: manual
@@ -277,14 +277,29 @@ func TestSubscriptionWithoutIntervalIsNeverAutoUpdated(t *testing.T) {
     interval: 0
     rules: []
 `, url)})
+	// Cold start without cached rules fetches the subscription once.
+	WaitFor(t, 15*time.Second, "initial fetch for interval 0", func() bool {
+		s := api.Subscriptions(t)
+		return len(s) == 1 && s[0].Rules != nil && len(*s[0].Rules) == 1
+	})
+
+	// Once cached, interval 0 must not auto-update even if the remote list changes.
+	api.Save(t)
+	publishList(t, "manual.txt", "manual.example.org\nlater.example.org\n")
+	Restart(t)
 	time.Sleep(4 * time.Second)
 	s := api.Subscriptions(t)
-	if len(s) != 1 {
-		t.Fatalf("subscriptions: %+v", s)
+	if len(s) != 1 || s[0].Rules == nil || len(*s[0].Rules) != 1 {
+		t.Fatalf("interval 0 subscription auto-updated with cache present: %+v", s)
 	}
-	if s[0].Rules != nil && len(*s[0].Rules) != 0 {
-		t.Errorf("interval 0 subscription was fetched: %+v", s[0].Rules)
-	}
+
+	// Dropping the disposable tmpfs cache triggers a cold-start fetch again.
+	rt.MustRun(t, "rm -rf "+subCacheDir)
+	Restart(t)
+	WaitFor(t, 15*time.Second, "refetch for interval 0 without cache", func() bool {
+		s := api.Subscriptions(t)
+		return len(s) == 1 && s[0].Rules != nil && len(*s[0].Rules) == 2
+	})
 }
 
 func TestSubscriptionPersistsAcrossRestart(t *testing.T) {

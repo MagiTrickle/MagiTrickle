@@ -242,7 +242,11 @@ func (a *App) scheduleRetry(id intID.ID, interval uint32, now time.Time) {
 	if a.subscriptionRetryAt == nil {
 		a.subscriptionRetryAt = make(map[intID.ID]time.Time)
 	}
-	a.subscriptionRetryAt[id] = now.Add(min(subscriptionRetryDelay, time.Duration(interval)*time.Second))
+	delay := subscriptionRetryDelay
+	if interval > 0 {
+		delay = min(delay, time.Duration(interval)*time.Second)
+	}
+	a.subscriptionRetryAt[id] = now.Add(delay)
 }
 
 // publishSubscriptionsLocked публикует обновлённые подписки. Если правила не

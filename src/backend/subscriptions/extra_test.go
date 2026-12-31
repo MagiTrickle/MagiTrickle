@@ -30,8 +30,17 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 	if IsDue(&models.Subscription{Enable: true, URL: "", Interval: 60}, now) {
 		t.Error("empty URL due")
 	}
-	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0}, now) {
-		t.Error("zero interval due")
+	if !IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0}, now) {
+		t.Error("zero interval sub without rules should be due on cold start")
+	}
+	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0, Rules: []*models.SubscriptionRule{{Rule: "a.com"}}}, now) {
+		t.Error("zero interval sub with loaded rules should not be due")
+	}
+	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0, LastCheck: 1}, now) {
+		t.Error("zero interval sub already checked should not be due")
+	}
+	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0, LastUpdate: 1}, now) {
+		t.Error("zero interval sub already cached should not be due")
 	}
 	if !IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 60}, now) {
 		t.Error("never-checked sub not due")
