@@ -3,7 +3,6 @@
 package constant
 
 const (
-	AppConfigDir = "/etc/magitrickle"
 	AppShareDir  = "/usr/share/magitrickle"
 	AppStateDir  = "/var/lib/magitrickle"
 	PIDPath      = "/var/run/magitrickle.pid"

@@ -59,7 +59,7 @@ func SetupHTTP(ctx context.Context, a app.Main, errChan chan error) (*http.Serve
 				next.ServeHTTP(w, r)
 				return
 			}
-			auth.Middleware(a)(next).ServeHTTP(w, r)
+			auth.Middleware()(next).ServeHTTP(w, r)
 		})
 	})
 	r.Mount("/api/v1", v1.NewRouter(a))

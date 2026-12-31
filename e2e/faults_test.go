@@ -173,7 +173,7 @@ func TestDisableFailsGracefullyWhenIPTablesIsBroken(t *testing.T) {
 func TestConfigWriteFailures(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
 	t.Cleanup(func() {
-		rt.Run("rm -rf " + configPath + "; test -f /opt/tmp/state.bak || true")
+		rt.Run("rm -rf " + configPath)
 	})
 
 	t.Run("config file is a directory", func(t *testing.T) {

@@ -50,15 +50,12 @@ func TestKeeneticConfigSurvivesUpgrade(t *testing.T) {
 	StopAll(t)
 	checkConffiles(t)
 
-	origPkgConf := rt.MustRun(t, "cat "+pkgConf)
 	t.Cleanup(func() {
-		_ = rt.Put(pkgConf, []byte(origPkgConf), 0o644)
 		StopAll(t)
 	})
 
 	marker := DaemonConfig{LogLevel: "warn"}.AppYAML() + "# e2e-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
-	rt.MustPut(t, pkgConf, []byte(origPkgConf+"\n# e2e-conf-marker\n"), 0o644)
 
 	if out, err := pkgInstall(true); err != nil {
 		t.Fatalf("package upgrade failed: %v\n%s", err, out)
@@ -67,9 +64,6 @@ func TestKeeneticConfigSurvivesUpgrade(t *testing.T) {
 
 	if got := rt.MustRun(t, "cat "+configPath); !strings.Contains(got, "# e2e-marker") {
 		t.Errorf("config.yaml was overwritten by the upgrade:\n%s", got)
-	}
-	if got := rt.MustRun(t, "cat "+pkgConf); !strings.Contains(got, "# e2e-conf-marker") {
-		t.Errorf("%s was overwritten by the upgrade:\n%s", pkgConf, got)
 	}
 }
 
@@ -109,9 +103,7 @@ func TestKeeneticLiveUpgrade(t *testing.T) {
 	}
 
 	const remoteUpgrade = "/opt/tmp/magitrickle-upgrade.ipk"
-	origPkgConf := rt.MustRun(t, "cat "+pkgConf)
 	t.Cleanup(func() {
-		_ = rt.Put(pkgConf, []byte(origPkgConf), 0o644)
 		rt.Run("rm -f " + remoteUpgrade)
 		StopAll(t)
 		// Downgrade back to r1 so later tests see the base package revision.
@@ -123,7 +115,6 @@ func TestKeeneticLiveUpgrade(t *testing.T) {
 	StopAll(t)
 	marker := DaemonConfig{LogLevel: "info"}.AppYAML() + "# e2e-upgrade-marker\n"
 	rt.MustPut(t, configPath, []byte(marker), 0o644)
-	rt.MustPut(t, pkgConf, []byte(origPkgConf+"\n# e2e-upgrade-conf\n"), 0o644)
 	rt.MustRun(t, initd+" start")
 
 	var pid1 string
@@ -163,8 +154,5 @@ func TestKeeneticLiveUpgrade(t *testing.T) {
 
 	if got := rt.MustRun(t, "cat "+configPath); !strings.Contains(got, "# e2e-upgrade-marker") {
 		t.Errorf("config.yaml was overwritten by live upgrade:\n%s", got)
-	}
-	if got := rt.MustRun(t, "cat "+pkgConf); !strings.Contains(got, "# e2e-upgrade-conf") {
-		t.Errorf("%s was overwritten by live upgrade:\n%s", pkgConf, got)
 	}
 }

@@ -25,7 +25,10 @@ func TestRefreshRulesPreservesExistingOverrides(t *testing.T) {
 		},
 	}
 
-	refreshed := RefreshRules("example.com\nsub.example.net\n", existing)
+	refreshed, _, err := parseAndRefresh(strings.NewReader("example.com\nsub.example.net\n"), existing, nil)
+	if err != nil {
+		t.Fatalf("parseAndRefresh: %v", err)
+	}
 	if len(refreshed) != 2 {
 		t.Fatalf("expected 2 refreshed rules, got %d", len(refreshed))
 	}
@@ -158,18 +161,24 @@ func TestPlanRefreshReusesUnchangedRulesAndHandlesLineEndings(t *testing.T) {
 	existing := []*models.SubscriptionRule{first, second}
 
 	// Reordered with mixed \r and \r\n endings: unchanged content must report changed=false and reuse pointers.
-	refreshed, changed := PlanRefresh(existing, "192.168.1.0/24\r1password.com\r\n")
+	refreshed, changed, err := parseAndRefresh(strings.NewReader("192.168.1.0/24\r1password.com\r\n"), existing, nil)
+	if err != nil {
+		t.Fatalf("parseAndRefresh: %v", err)
+	}
 	if changed {
-		t.Fatal("PlanRefresh changed = true for reordered identical list, want false")
+		t.Fatal("parseAndRefresh changed = true for reordered identical list, want false")
 	}
 	if len(refreshed) != 2 || refreshed[0] != second || refreshed[1] != first {
 		t.Fatalf("expected existing rule pointers to be reused, got %#v", refreshed)
 	}
 
 	// Adding a new rule keeps existing pointers and assigns a fresh non-zero unique ID to the new rule.
-	refreshed, changed = PlanRefresh(existing, "new.example.com\n1password.com\n192.168.1.0/24\n")
+	refreshed, changed, err = parseAndRefresh(strings.NewReader("new.example.com\n1password.com\n192.168.1.0/24\n"), existing, nil)
+	if err != nil {
+		t.Fatalf("parseAndRefresh: %v", err)
+	}
 	if !changed {
-		t.Fatal("PlanRefresh changed = false after adding a rule")
+		t.Fatal("parseAndRefresh changed = false after adding a rule")
 	}
 	if len(refreshed) != 3 || refreshed[1] != first || refreshed[2] != second {
 		t.Fatalf("existing rules were not preserved: %#v", refreshed)

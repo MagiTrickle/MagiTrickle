@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"os"
 	"regexp"
 	"strings"
@@ -30,17 +29,6 @@ func (subnet IPv4Subnet) String() string {
 	} else {
 		return fmt.Sprintf("%d.%d.%d.%d/%d", subnet.Address[0], subnet.Address[1], subnet.Address[2], subnet.Address[3], subnet.CIDR)
 	}
-}
-
-// hostCIDR приводит маску одиночного адреса к 0. Адрес без маски ядро
-// хранит в hash:net как /32 (/128) и при чтении возвращает маску явно,
-// поэтому без приведения прочитанный хост не совпал бы с записанным и был
-// бы удалён сверкой как лишний.
-func hostCIDR(cidr, hostBits uint8) uint8 {
-	if cidr == hostBits {
-		return 0
-	}
-	return cidr
 }
 
 // IPv6Subnet — запись ipset. CIDR 0 означает одиночный адрес (/128).
@@ -171,10 +159,6 @@ func (s *ipsetSeen[S]) record(subnet S, timeout uint32, now int64) {
 	} else {
 		s.entries[subnet] = now + int64(timeout)
 	}
-}
-
-func (s *ipsetSeen[S]) delete(subnet S) {
-	delete(s.entries, subnet)
 }
 
 func (s *ipsetSeen[S]) reset() {
@@ -517,118 +501,6 @@ func addSubnetsBatch[S interface {
 	return first
 }
 
-func (r *IPSet) DelIPv4Subnet(subnet IPv4Subnet) error {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	if !r.enabled.Load() || !r.ipv4 {
-		return nil
-	}
-
-	nlh, release := r.nh.nl()
-	defer release()
-	err := nlh.IpsetDel(r.ipsetName+"_4", &netlink.IPSetEntry{
-		IP:   subnet.Address[:],
-		CIDR: subnet.CIDR,
-	})
-	if err != nil && !errors.Is(err, nl.IPSetError(nl.IPSET_ERR_EXIST)) {
-		return fmt.Errorf("failed to delete address: %w", err)
-	}
-	r.seen4.delete(subnet)
-
-	return nil
-}
-
-func (r *IPSet) DelIPv6Subnet(subnet IPv6Subnet) error {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	if !r.enabled.Load() || !r.ipv6 {
-		return nil
-	}
-
-	nlh, release := r.nh.nl()
-	defer release()
-	err := nlh.IpsetDel(r.ipsetName+"_6", &netlink.IPSetEntry{
-		IP:   subnet.Address[:],
-		CIDR: subnet.CIDR,
-	})
-	if err != nil && !errors.Is(err, nl.IPSetError(nl.IPSET_ERR_EXIST)) {
-		return fmt.Errorf("failed to delete address: %w", err)
-	}
-	r.seen6.delete(subnet)
-
-	return nil
-}
-
-func (r *IPSet) ListIPv4Subnets() (map[IPv4Subnet]IPSetTimeout, error) {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	if !r.enabled.Load() || !r.ipv4 {
-		return nil, nil
-	}
-
-	addresses := make(map[IPv4Subnet]IPSetTimeout)
-
-	nlh, release := r.nh.nl()
-	defer release()
-	list, err := nlh.IpsetList(r.ipsetName + "_4")
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range list.Entries {
-		if len(entry.IP) != net.IPv4len {
-			continue
-		}
-		subnet := IPv4Subnet{
-			Address: [4]byte(entry.IP),
-			CIDR:    hostCIDR(entry.CIDR, 32),
-		}
-		if entry.Timeout != nil && *entry.Timeout == 0 {
-			addresses[subnet] = nil
-		} else {
-			addresses[subnet] = entry.Timeout
-		}
-	}
-
-	return addresses, nil
-}
-
-func (r *IPSet) ListIPv6Subnets() (map[IPv6Subnet]IPSetTimeout, error) {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	if !r.enabled.Load() || !r.ipv6 {
-		return nil, nil
-	}
-
-	addresses := make(map[IPv6Subnet]IPSetTimeout)
-
-	nlh, release := r.nh.nl()
-	defer release()
-	list, err := nlh.IpsetList(r.ipsetName + "_6")
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range list.Entries {
-		if len(entry.IP) != net.IPv6len {
-			continue
-		}
-		subnet := IPv6Subnet{
-			Address: [16]byte(entry.IP),
-			CIDR:    hostCIDR(entry.CIDR, 128),
-		}
-		if entry.Timeout != nil && *entry.Timeout == 0 {
-			addresses[subnet] = nil
-		} else {
-			addresses[subnet] = entry.Timeout
-		}
-	}
-
-	return addresses, nil
-}
-
 func (r *IPSet) maxElem() uint32 {
 	if r.nh != nil && r.nh.MaxElements > 0 {
 		return r.nh.MaxElements
@@ -735,13 +607,6 @@ func (r *IPSet) Disable() error {
 	defer r.locker.Unlock()
 
 	return r.disable()
-}
-
-// Name возвращает имя набора без суффикса семейства (_4, _6).
-func (r *IPSet) Name() string {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-	return r.ipsetName
 }
 
 // Swap атомарно обменивает наборы r и other в ядре: правила iptables,

@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const uciConf = "/etc/config/magitrickle"
+
 // Paths of the installed package; the scratch directory /opt/tmp is the tests' own.
 var (
 	daemonBin   = "/usr/bin/magitrickled"
@@ -19,7 +21,6 @@ var (
 	pidFile    = "/var/run/magitrickle.pid"
 	sockFile   = "/var/run/magitrickle.sock"
 	initd      = "/etc/init.d/magitrickle"
-	pkgConf    = "/etc/config/magitrickle"
 	opkgInfo   = "/usr/lib/opkg/info"
 	apkInfo    = "/lib/apk/packages"
 	// lanIface is the LAN bridge: a valid routing target that is always there.
@@ -62,7 +63,6 @@ func detectPlatform() {
 		pidFile = "/opt/var/run/magitrickle.pid"
 		sockFile = "/opt/var/run/magitrickle.sock"
 		initd = "/opt/etc/init.d/S99magitrickle"
-		pkgConf = "/opt/etc/config/magitrickle.conf"
 		opkgInfo = "/opt/lib/opkg/info"
 		lanIface = "br0"
 		useAPK = false
@@ -160,7 +160,11 @@ func checkConffiles(t testing.TB) {
 	}
 	conf := rt.MustRun(t, "cat "+infoDir+"/magitrickle.conffiles")
 	lines := strings.Split(conf, "\n")
-	for _, f := range []string{configPath, rulesPath, pkgConf} {
+	want := []string{configPath, rulesPath}
+	if !isEntware {
+		want = append(want, uciConf)
+	}
+	for _, f := range want {
 		matched := false
 		for _, line := range lines {
 			line = strings.TrimSpace(line)

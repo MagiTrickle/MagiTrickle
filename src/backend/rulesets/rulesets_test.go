@@ -32,7 +32,7 @@ func TestBuildPutsSubscriptionsBeforeGroups(t *testing.T) {
 		{ID: intID.ID{0, 0, 0, 3}, Interface: "wg1", Enable: true},
 	}
 
-	got := keys(Build(subs, groups))
+	got := keys(new(Builder).Build(subs, groups))
 	want := []string{"00000004", "00000003", "00000001", "00000002"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Build order = %v, want %v", got, want)
@@ -55,7 +55,7 @@ func TestBuildOrdersByPriority(t *testing.T) {
 
 	// Побеждает последний: при равном числе подписка уступает группе, а
 	// подписка или группа — той, что ниже в списке.
-	got := keys(Build(subs, groups))
+	got := keys(new(Builder).Build(subs, groups))
 	want := []string{"00000004", "00000007", "00000008", "00000006", "00000002", "00000003", "00000005", "00000001"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Build order = %v, want %v", got, want)
@@ -75,7 +75,7 @@ func TestBuildSkipsInactive(t *testing.T) {
 		nil,
 	}
 
-	got := keys(Build(subs, groups))
+	got := keys(new(Builder).Build(subs, groups))
 	want := []string{"03000000"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Build = %v, want %v", got, want)

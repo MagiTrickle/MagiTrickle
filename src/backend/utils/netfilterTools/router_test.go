@@ -423,8 +423,8 @@ func TestRouterSwitchesInterfaceWithoutGap(t *testing.T) {
 	if got := kr.dispatched(); !reflect.DeepEqual(got, jumps("MT_g-0")) {
 		t.Fatalf("dispatcher changed before Commit: %v", got)
 	}
-	if routes[0].Spec().Interface != "wg1" {
-		t.Fatalf("Prepare returned %+v, want the new instance", routes[0].Spec())
+	if routes[0].spec.Interface != "wg1" {
+		t.Fatalf("Prepare returned %+v, want the new instance", routes[0].spec)
 	}
 
 	if err := kr.Commit(routes); err != nil {

@@ -26,8 +26,7 @@ func TestConfigSaveAndReload(t *testing.T) {
 		t.Errorf("config.yaml must not contain user rules:\n%s", appYAML)
 	}
 
-	d := Restart(t)
-	_ = d
+	Restart(t)
 	got := api.Groups(t, true)
 	if len(got) != 2 {
 		t.Fatalf("after restart: %+v", got)

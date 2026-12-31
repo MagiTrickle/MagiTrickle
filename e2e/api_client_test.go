@@ -3,7 +3,6 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -144,5 +143,3 @@ func (a *API) Subscriptions(t testing.TB) []Subscription {
 }
 
 func (a *API) Save(t testing.TB) { t.Helper(); a.OK(t, "POST", "/system/config/save", nil, nil) }
-
-var _ = fmt.Sprint

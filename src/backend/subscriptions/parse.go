@@ -22,11 +22,6 @@ func ParseRules(list string) []*models.SubscriptionRule {
 	return rules
 }
 
-func RefreshRules(list string, existing []*models.SubscriptionRule) []*models.SubscriptionRule {
-	rules, _, _ := parseAndRefresh(strings.NewReader(list), existing, nil)
-	return rules
-}
-
 // scanLinesCRorLF splits input on either '\n' or '\r', matching strings.FieldsFunc(list, r=='\n'||r=='\r').
 func scanLinesCRorLF(data []byte, atEOF bool) (advance int, token []byte, err error) {
 	if atEOF && len(data) == 0 {

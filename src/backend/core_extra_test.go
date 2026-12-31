@@ -482,8 +482,8 @@ func TestSubscriptionSyncAdditionalErrorPaths(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	a.StartSubscriptionAutoUpdate(ctx)
-	// SyncDueSubscriptions with failing HTTP server continues gracefully.
-	if changed, err := a.SyncDueSubscriptions(time.Now()); changed || err != nil {
-		t.Fatalf("SyncDueSubscriptions fetch failure = (%v, %v)", changed, err)
+	// syncDueSubscriptions with failing HTTP server continues gracefully.
+	if changed, err := a.syncDueSubscriptions(context.Background(), time.Now()); changed || err != nil {
+		t.Fatalf("syncDueSubscriptions fetch failure = (%v, %v)", changed, err)
 	}
 }

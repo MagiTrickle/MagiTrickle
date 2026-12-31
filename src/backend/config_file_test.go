@@ -1,6 +1,7 @@
 package magitrickle
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +17,13 @@ import (
 	"magitrickle/models"
 	"magitrickle/utils/intID"
 )
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicStream(path, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
 
 func TestWriteFileAtomicReplacesContentAndLeavesNoTempFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
@@ -608,9 +616,9 @@ func TestMissingOrCorruptedCacheRefetchesWithOverrides(t *testing.T) {
 	appSt := statOf(t, appPath)
 	rulesSt := statOf(t, rulesPath)
 
-	changed, err := b.SyncDueSubscriptions(time.Unix(1800000000, 0))
+	changed, err := b.syncDueSubscriptions(context.Background(), time.Unix(1800000000, 0))
 	if err != nil || !changed {
-		t.Fatalf("SyncDueSubscriptions = (%v, %v), want (true, nil)", changed, err)
+		t.Fatalf("syncDueSubscriptions = (%v, %v), want (true, nil)", changed, err)
 	}
 	if !os.SameFile(statOf(t, appPath), appSt) || !os.SameFile(statOf(t, rulesPath), rulesSt) {
 		t.Error("refetching missing cache rewrote config.yaml or rules.yaml")

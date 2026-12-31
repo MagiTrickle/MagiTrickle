@@ -6,12 +6,11 @@ import (
 	"strings"
 
 	"magitrickle/api/utils"
-	"magitrickle/app"
 )
 
 const authHeaderPrefix = "Bearer "
 
-func Middleware(app app.Main) func(http.Handler) http.Handler {
+func Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token := strings.TrimSpace(r.Header.Get("Authorization"))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +84,10 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 		{ID: id2, Rule: "dup1.com", Type: models.RuleTypeNamespace, Enable: true},
 		{ID: id2, Rule: "dup2.com", Type: models.RuleTypeNamespace, Enable: false},
 	}
-	got := RefreshRules("zero-id.com\nno-type.com\ndup1.com\ndup2.com\n", existing)
+	got, _, err := parseAndRefresh(strings.NewReader("zero-id.com\nno-type.com\ndup1.com\ndup2.com\n"), existing, nil)
+	if err != nil {
+		t.Fatalf("parseAndRefresh: %v", err)
+	}
 	if len(got) != 4 || got[0].Type != models.RuleTypeDomain || got[0].Enable || got[0].ID.IsZero() {
 		t.Fatalf("zero-id rule = %+v", got[0])
 	}

@@ -122,11 +122,6 @@ func (r *Router) MustPut(t testing.TB, path string, data []byte, mode os.FileMod
 	}
 }
 
-// Get reads a file from the router.
-func (r *Router) Get(path string) (string, error) {
-	return r.Run("cat " + shq(path))
-}
-
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // LogBuf is a goroutine-safe buffer that tests can poll for log lines.
