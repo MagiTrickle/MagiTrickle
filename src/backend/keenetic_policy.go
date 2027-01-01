@@ -27,14 +27,15 @@ const (
 )
 
 type keeneticPolicyState struct {
-	mu            sync.Mutex
-	opMu          sync.Mutex // serializes SetKeeneticPolicy calls
-	resolution    keeneticPolicyResolution
-	mark          uint32
-	applyErr      error
-	syncRequested atomic.Bool
-	requestRetry  atomic.Pointer[func()]
-	fetchFunc     func(ctx context.Context) ([]models.KeeneticPolicy, error) // nil uses interfaces.ListPolicies
+	mu               sync.Mutex
+	opMu             sync.Mutex // serializes SetKeeneticPolicy calls
+	resolution       keeneticPolicyResolution
+	mark             uint32
+	applyErr         error
+	syncRequested    atomic.Bool
+	requestRetry     atomic.Pointer[func()]
+	fetchFunc        func(ctx context.Context) ([]models.KeeneticPolicy, error) // nil uses interfaces.ListPolicies
+	fetchClientsFunc func(ctx context.Context) (map[string]string, error)       // nil uses interfaces.ListKeeneticClients
 }
 
 func (a *App) fetchKeeneticPolicies(ctx context.Context) ([]models.KeeneticPolicy, error) {
@@ -208,6 +209,19 @@ func (a *App) ListKeeneticPolicies(ctx context.Context) ([]models.KeeneticPolicy
 		return nil, fmt.Errorf("%w: %v", app.ErrKeeneticRCIUnavailable, err)
 	}
 	return policies, nil
+}
+
+// ListKeeneticClients returns an IP -> name map of local Keenetic clients from local RCI.
+func (a *App) ListKeeneticClients(ctx context.Context) (map[string]string, error) {
+	fetch := a.keeneticPolicy.fetchClientsFunc
+	if fetch == nil {
+		fetch = interfaces.ListKeeneticClients
+	}
+	clients, err := fetch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", app.ErrKeeneticRCIUnavailable, err)
+	}
+	return clients, nil
 }
 
 func (a *App) HasKeeneticRCIToken() bool {

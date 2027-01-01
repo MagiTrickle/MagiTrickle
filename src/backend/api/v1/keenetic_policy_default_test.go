@@ -16,6 +16,7 @@ func TestKeeneticPolicyEndpointsAbsentWithoutBuildTag(t *testing.T) {
 	router := NewRouter(stubApp{})
 	for _, tc := range [][2]string{
 		{http.MethodGet, "/keenetic/policies"},
+		{http.MethodGet, "/keenetic/clients"},
 		{http.MethodGet, "/keenetic/policy"},
 		{http.MethodPut, "/keenetic/policy"},
 		{http.MethodGet, "/keenetic/token"},

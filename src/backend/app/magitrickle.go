@@ -52,6 +52,7 @@ func (e *KeeneticPolicyApplyError) Unwrap() error {
 // KeeneticPolicyController is implemented by App on entware_kn builds.
 type KeeneticPolicyController interface {
 	ListKeeneticPolicies(ctx context.Context) ([]models.KeeneticPolicy, error)
+	ListKeeneticClients(ctx context.Context) (map[string]string, error)
 	KeeneticPolicyStatus() models.KeeneticPolicyStatus
 	SetKeeneticPolicy(ctx context.Context, settings models.AppConfigKeeneticPolicy) (models.KeeneticPolicyStatus, error)
 	HasKeeneticRCIToken() bool

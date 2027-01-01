@@ -10,6 +10,10 @@ type KeeneticPoliciesRes struct {
 	Policies []KeeneticPolicyItem `json:"policies"`
 }
 
+type KeeneticClientsRes struct {
+	Clients map[string]string `json:"clients"`
+}
+
 type KeeneticPolicySettings struct {
 	Enabled  bool   `json:"enabled" example:"true"`
 	PolicyID string `json:"policy_id" example:"Policy0"`

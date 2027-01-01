@@ -25,6 +25,7 @@ const (
 func (h *Handler) registerKeeneticRoutes(r chi.Router) {
 	r.Route("/keenetic", func(r chi.Router) {
 		r.Get("/policies", h.GetKeeneticPolicies)
+		r.Get("/clients", h.GetKeeneticClients)
 		r.Get("/policy", h.GetKeeneticPolicy)
 		r.Put("/policy", h.PutKeeneticPolicy)
 		r.Get("/token", h.GetKeeneticToken)
@@ -86,6 +87,36 @@ func (h *Handler) GetKeeneticPolicies(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	utils.WriteJson(w, http.StatusOK, types.KeeneticPoliciesRes{Policies: items})
+}
+
+// GetKeeneticClients
+//
+//	@Summary		Получить имена клиентов Keenetic
+//	@Description	Возвращает отображение IP -> имя клиента из локального RCI
+//	@Tags			keenetic
+//	@Produce		json
+//	@Success		200	{object}	types.KeeneticClientsRes
+//	@Failure		502	{object}	types.KeeneticPolicyErrorRes
+//	@Router			/api/v1/keenetic/clients [get]
+func (h *Handler) GetKeeneticClients(w http.ResponseWriter, r *http.Request) {
+	ctrl, ok := h.keeneticController()
+	if !ok {
+		utils.WriteError(w, http.StatusNotFound, "keenetic clients are not supported")
+		return
+	}
+	clients, err := ctrl.ListKeeneticClients(r.Context())
+	if err != nil {
+		log.Debug().Err(err).Msg("failed to list keenetic clients")
+		utils.WriteJson(w, http.StatusBadGateway, types.KeeneticPolicyErrorRes{
+			Code:  "KEENETIC_RCI_UNAVAILABLE",
+			Error: "Cannot read Keenetic clients through the local RCI API",
+		})
+		return
+	}
+	if clients == nil {
+		clients = map[string]string{}
+	}
+	utils.WriteJson(w, http.StatusOK, types.KeeneticClientsRes{Clients: clients})
 }
 
 // GetKeeneticPolicy

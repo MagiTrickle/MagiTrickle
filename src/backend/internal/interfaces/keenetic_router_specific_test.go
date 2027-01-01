@@ -217,3 +217,125 @@ func TestKeeneticRouterSpecificAPIGetPoliciesHTTPErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestKeeneticRouterSpecificAPIGetClientsUsesDeviceListDetailsNone(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/rci/" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		var body struct {
+			Show struct {
+				DeviceList struct {
+					Details string `json:"details"`
+				} `json:"device-list"`
+			} `json:"show"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if body.Show.DeviceList.Details != "none" {
+			t.Fatalf("details = %q, want none", body.Show.DeviceList.Details)
+		}
+		_, _ = w.Write([]byte(`{
+			"show": {
+				"device-list": {
+					"host": [
+						{"ip": "192.168.10.37", "ip6": ["2001:db8:0:0::1", {"address": "fe80::1%br0"}], "hostname": "vaultwarden", "name": "Vaultwarden", "registered": true, "active": true},
+						{"ip": "192.168.10.37", "hostname": "stale-host", "name": "Stale", "registered": true, "active": false},
+						{"ip": "192.168.10.38", "hostname": "laptop", "name": "", "registered": false, "active": true},
+						{"ip": "::ffff:192.168.10.39", "name": "  Mapped  ", "active": true},
+						{"ip": "0.0.0.0", "name": "Unspecified", "active": true},
+						{"ip": "192.168.10.40", "name": "", "hostname": "", "active": true},
+						{"ip": "192.168.10.41", "name": "bad\nname", "hostname": "fallback-host", "active": true}
+					]
+				}
+			}
+		}`))
+	}))
+	defer server.Close()
+
+	api := &KeeneticRouterSpecificAPI{BaseURL: server.URL, Client: server.Client()}
+	clients, err := api.GetClients(context.Background())
+	if err != nil {
+		t.Fatalf("GetClients returned error: %v", err)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("requests = %v, want 1", requests)
+	}
+	want := map[string]string{
+		"192.168.10.37": "Vaultwarden",
+		"2001:db8::1":   "Vaultwarden",
+		"fe80::1":       "Vaultwarden",
+		"192.168.10.38": "laptop",
+		"192.168.10.39": "Mapped",
+		"192.168.10.41": "fallback-host",
+	}
+	if len(clients) != len(want) {
+		t.Fatalf("clients = %+v, want %+v", clients, want)
+	}
+	for ip, name := range want {
+		if clients[ip] != name {
+			t.Errorf("clients[%q] = %q, want %q", ip, clients[ip], name)
+		}
+	}
+}
+
+func TestKeeneticRouterSpecificAPIGetClientsFallsBackToHotspot(t *testing.T) {
+	t.Run("fallback on RCI error", func(t *testing.T) {
+		var paths []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			switch r.URL.Path {
+			case "/rci/":
+				_, _ = w.Write([]byte(`{"show":{"device-list":{"status":[{"status":"error","message":"unknown command"}]}}}`))
+			case "/rci/show/ip/hotspot":
+				_, _ = w.Write([]byte(`{"host":[{"ip":"192.168.1.5","name":"NAS","active":true}]}`))
+			default:
+				t.Fatalf("unexpected path: %s", r.URL.Path)
+			}
+		}))
+		defer server.Close()
+
+		api := &KeeneticRouterSpecificAPI{BaseURL: server.URL, Client: server.Client()}
+		clients, err := api.GetClients(context.Background())
+		if err != nil {
+			t.Fatalf("GetClients error = %v", err)
+		}
+		if len(paths) != 2 || clients["192.168.1.5"] != "NAS" {
+			t.Fatalf("paths=%v clients=%+v", paths, clients)
+		}
+	})
+
+	t.Run("no fallback on auth error", func(t *testing.T) {
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer server.Close()
+
+		api := &KeeneticRouterSpecificAPI{BaseURL: server.URL, Client: server.Client()}
+		if _, err := api.GetClients(context.Background()); err == nil {
+			t.Fatal("expected error on 401")
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1 (no fallback on 401)", calls)
+		}
+	})
+}
+
+func TestParseKeeneticClientsEdgeCases(t *testing.T) {
+	for _, validEmpty := range []string{`{}`, `{"host":null}`, `{"host":[]}`} {
+		got, err := ParseKeeneticClients([]byte(validEmpty))
+		if err != nil || len(got) != 0 {
+			t.Errorf("ParseKeeneticClients(%s) = (%v, %v), want empty map", validEmpty, got, err)
+		}
+	}
+	for _, invalid := range []string{``, `[]`, `{"status":[{"status":"error"}]}`, `{"host":"bad"}`} {
+		if _, err := ParseKeeneticClients([]byte(invalid)); err == nil {
+			t.Errorf("ParseKeeneticClients(%s) succeeded, want error", invalid)
+		}
+	}
+}
