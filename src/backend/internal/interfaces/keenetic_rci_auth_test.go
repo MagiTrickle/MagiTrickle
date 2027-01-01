@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"magitrickle/constant"
 )
 
 func TestKeeneticRCITokenTransport(t *testing.T) {
@@ -161,5 +163,9 @@ func TestKeeneticRCITokenWireHeaderCasing(t *testing.T) {
 	rawHeaders := <-rawHeaderCh
 	if !strings.Contains(rawHeaders, "X-NDMA-TKN: wire-case-token\r\n") {
 		t.Fatalf("wire headers missing exact X-NDMA-TKN header:\n%s", rawHeaders)
+	}
+	wantUA := "User-Agent: MagiTrickle/" + constant.Version + " (opkg)\r\n"
+	if !strings.Contains(rawHeaders, wantUA) {
+		t.Fatalf("wire headers missing %q:\n%s", wantUA, rawHeaders)
 	}
 }

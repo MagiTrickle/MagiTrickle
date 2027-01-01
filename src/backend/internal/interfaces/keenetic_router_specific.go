@@ -245,6 +245,7 @@ func (a *KeeneticRouterSpecificAPI) doRCIRequest(ctx context.Context, method, pa
 	if err != nil {
 		return nil, fmt.Errorf("build RCI request: %w", err)
 	}
+	req.Header.Set("User-Agent", "MagiTrickle/"+constant.Version+" (opkg)")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
