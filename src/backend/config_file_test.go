@@ -333,7 +333,7 @@ func TestSplitSaveSkipsUnchangedFiles(t *testing.T) {
 		t.Error("subscription cache files were rewritten after group edit")
 	}
 
-	// 3. Updating one subscription's cached rules rewrites ONLY that subscription's .gz file.
+	// 3. Updating one subscription's cached rules rewrites ONLY that subscription's cache file.
 	rulesSt = statOf(t, rulesPath)
 	subs := a.Subscriptions()
 	updatedSub1 := subs[0].Clone()
@@ -596,7 +596,7 @@ func TestMissingOrCorruptedCacheRefetchesWithOverrides(t *testing.T) {
 
 	// Corrupt the cache file — LoadConfig must still succeed and treat cache as missing.
 	cachePath := filepath.Join(a.subCacheDirPath(), subID.String()+subCacheExt)
-	if err := os.WriteFile(cachePath, []byte("not-a-valid-gzip"), 0o600); err != nil {
+	if err := os.WriteFile(cachePath, []byte("not-a-valid-cache"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

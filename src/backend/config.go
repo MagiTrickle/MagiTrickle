@@ -487,7 +487,7 @@ func (a *App) saveConfigDirLocked(dir string, appCfg *models.AppConfig, groups [
 			cacheDirReady = true
 		}
 		if err := writeFileAtomicStreamOpt(cachePath, 0600, false, func(w io.Writer) error {
-			return writeSubscriptionCacheGzip(w, sub)
+			return writeSubscriptionCache(w, sub)
 		}); err != nil {
 			return fmt.Errorf("failed to write subscription %s cache: %w", sub.ID, err)
 		}

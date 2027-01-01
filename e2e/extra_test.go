@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os/exec"
@@ -255,9 +257,16 @@ func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
 	if len(subs) != 1 || subs[0].LastUpdate == nil || *subs[0].LastUpdate != second.LastUpdate {
 		t.Errorf("GET /subscriptions lastUpdate = %+v, want %d", subs, second.LastUpdate)
 	}
-	wantCacheHeader := fmt.Sprintf("magitrickle-sub-cache-v1 %d", first.LastUpdate)
-	if cache := rt.MustRun(t, "gzip -dc "+subCacheDir+"/"+sub.ID+".gz"); !strings.Contains(cache, wantCacheHeader) {
-		t.Errorf("cache last_update changed for an unchanged list (want %q):\n%s", wantCacheHeader, cache)
+	hdrB64 := strings.TrimSpace(rt.MustRun(t, "head -c 8 "+subCacheDir+"/"+sub.ID+".bin | base64"))
+	hdr, err := base64.StdEncoding.DecodeString(hdrB64)
+	if err != nil || len(hdr) != 8 {
+		t.Fatalf("failed to read subscription cache header (b64=%q): err=%v len=%d", hdrB64, err, len(hdr))
+	}
+	if string(hdr[:4]) != "MT\x00\x01" {
+		t.Errorf("unexpected subscription cache magic: %x", hdr[:4])
+	}
+	if gotTS := binary.LittleEndian.Uint32(hdr[4:8]); gotTS != first.LastUpdate {
+		t.Errorf("cache last_update changed for an unchanged list: got=%d want=%d", gotTS, first.LastUpdate)
 	}
 	if rules := rt.MustRun(t, "cat "+rulesPath); strings.Contains(rules, "last_update:") {
 		t.Errorf("rules.yaml should not contain last_update:\n%s", rules)

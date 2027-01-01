@@ -191,13 +191,13 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Verify gzip subscription cache round-trips every tricky string losslessly.
-	cachePath := filepath.Join(t.TempDir(), "sub.gz")
-	var gzBuf bytes.Buffer
-	if err := writeSubscriptionCacheGzip(&gzBuf, subs[0]); err != nil {
-		t.Fatalf("writeSubscriptionCacheGzip: %v", err)
+	// Verify subscription cache round-trips every tricky string losslessly.
+	cachePath := filepath.Join(t.TempDir(), "sub"+subCacheExt)
+	var cacheBuf bytes.Buffer
+	if err := writeSubscriptionCache(&cacheBuf, subs[0]); err != nil {
+		t.Fatalf("writeSubscriptionCache: %v", err)
 	}
-	if err := os.WriteFile(cachePath, gzBuf.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(cachePath, cacheBuf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	gotTS, gotRules, gotHash, err := readSubscriptionCache(cachePath)

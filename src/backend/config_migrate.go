@@ -22,7 +22,7 @@ import (
 const legacyBackupFileName = appConfigFileName + ".bak"
 
 // legacyMonolithicConfig описывает старый единый config.yaml (до разделения на
-// config.yaml + rules.yaml + tmp/subscriptions/*.gz). Используется только при
+// config.yaml + rules.yaml + tmp/subscriptions/*.bin). Используется только при
 // одноразовой миграции на старте.
 type legacyMonolithicConfig struct {
 	ConfigVersion string           `yaml:"configVersion"`
@@ -48,7 +48,7 @@ type legacySubYAML struct {
 // migrateLegacyConfigIfNeeded проверяет на старте, остался ли в dir старый монолитный
 // config.yaml (с секциями groups или subscriptions). Если да — валидирует его, сохраняет
 // исходный файл в config.yaml.bak, записывает rules.yaml и кэши подписок в
-// tmp/subscriptions/*.gz и последним шагом атомарно заменяет config.yaml на файл
+// tmp/subscriptions/*.bin и последним шагом атомарно заменяет config.yaml на файл
 // только с флагами приложения.
 func (a *App) migrateLegacyConfigIfNeeded(dir string) error {
 	appPath := filepath.Join(dir, appConfigFileName)
@@ -160,7 +160,7 @@ func (a *App) migrateLegacyConfigIfNeeded(dir string) error {
 		}
 		cachePath := filepath.Join(subCacheDir, sub.ID.String()+subCacheExt)
 		if err := writeFileAtomicStreamOpt(cachePath, 0600, false, func(w io.Writer) error {
-			return writeSubscriptionCacheGzip(w, sub)
+			return writeSubscriptionCache(w, sub)
 		}); err != nil {
 			return fmt.Errorf("failed to write migrated subscription %s cache: %w", sub.ID, err)
 		}
