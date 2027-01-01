@@ -208,3 +208,110 @@ func TestStartFakeIPAndForceCommitAndInterfaceEvents(t *testing.T) {
 	// Brief yield so startDNSListeners goroutines finish closing cleanly if any.
 	time.Sleep(time.Millisecond)
 }
+
+type countingFakeExec struct {
+	*iptables.FakeIPTables
+	saves atomic.Int32
+}
+
+func (c *countingFakeExec) Save() ([]byte, error) {
+	c.saves.Add(1)
+	return c.FakeIPTables.Save()
+}
+
+func TestForceCommitIPTablesFiltering(t *testing.T) {
+	restoreDelay := iptables.SetCommitRetryDelay(0)
+	t.Cleanup(restoreDelay)
+
+	exec4 := &countingFakeExec{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4)}
+	exec6 := &countingFakeExec{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv6)}
+	ipt4 := iptables.NewIPTables(exec4)
+	ipt6 := iptables.NewIPTables(exec6)
+	for _, ipt := range []*iptables.IPTables{ipt4, ipt6} {
+		_ = ipt.RegisterChainPatch("filter", "FORWARD")
+		_ = ipt.RegisterChainPatch("nat", "PREROUTING")
+		_ = ipt.RegisterChainPatch("mangle", "PREROUTING")
+	}
+
+	a := &App{nfHelper: &netfilterTools.Helper{
+		ChainPrefix: "MT_",
+		IpsetPrefix: "mt_",
+		IPTables4:   ipt4,
+		IPTables6:   ipt6,
+	}}
+	cfg := constant.DefaultAppConfig
+	a.config.Store(&cfg)
+
+	var retried atomic.Int32
+	trigger := func() { retried.Add(1) }
+	a.requestRetry.Store(&trigger)
+
+	// 1. ip6tables with dual-stack enabled commits only IPv6 and leaves IPv4 untouched.
+	_ = ipt4.SetChain("nat", "MT_V4_ONLY", [][]string{{"-j", "RETURN"}})
+	_ = ipt6.SetChain("nat", "MT_V6_ONLY", [][]string{{"-j", "RETURN"}})
+	if err := a.ForceCommitIPTables("ip6tables", "nat"); err != nil {
+		t.Fatalf("ForceCommitIPTables(ip6tables, nat) = %v", err)
+	}
+	if exec4.saves.Load() != 0 || exec4.ChainExists("nat", "MT_V4_ONLY") {
+		t.Fatalf("IPv4 unexpectedly committed on ip6tables hook: saves=%d", exec4.saves.Load())
+	}
+	if exec6.saves.Load() != 1 || !exec6.ChainExists("nat", "MT_V6_ONLY") || retried.Load() != 1 {
+		t.Fatalf("IPv6 not committed as expected: saves=%d retried=%d", exec6.saves.Load(), retried.Load())
+	}
+
+	// 2. Unknown nfType falls back to both families.
+	if err := a.ForceCommitIPTables("unknown", "nat"); err != nil {
+		t.Fatalf("ForceCommitIPTables(unknown, nat) = %v", err)
+	}
+	if exec4.saves.Load() != 1 || !exec4.ChainExists("nat", "MT_V4_ONLY") || exec6.saves.Load() != 2 || retried.Load() != 2 {
+		t.Fatalf("unknown type fallback failed: v4=%d v6=%d retried=%d", exec4.saves.Load(), exec6.saves.Load(), retried.Load())
+	}
+
+	// 3. Keenetic raw_out: skipped until registered, then committed only on families that have it.
+	if err := a.ForceCommitIPTables("iptables", "raw_out"); err != nil {
+		t.Fatalf("ForceCommitIPTables(iptables, raw_out unregistered) = %v", err)
+	}
+	if exec4.saves.Load() != 1 || exec6.saves.Load() != 2 || retried.Load() != 2 {
+		t.Fatalf("unregistered raw_out was not skipped: v4=%d v6=%d retried=%d", exec4.saves.Load(), exec6.saves.Load(), retried.Load())
+	}
+	_ = ipt4.SetChain("raw_out", "MT_EGRESS", [][]string{{"-j", "RETURN"}})
+	if err := a.ForceCommitIPTables("ip6tables", "raw_out"); err != nil {
+		t.Fatalf("ForceCommitIPTables(ip6tables, raw_out) = %v", err)
+	}
+	if exec4.saves.Load() != 1 || exec6.saves.Load() != 2 || retried.Load() != 2 {
+		t.Fatalf("ip6tables raw_out should be skipped when only IPv4 has raw_out: v4=%d v6=%d retried=%d", exec4.saves.Load(), exec6.saves.Load(), retried.Load())
+	}
+	if err := a.ForceCommitIPTables("iptables", "raw_out"); err != nil {
+		t.Fatalf("ForceCommitIPTables(iptables, raw_out) = %v", err)
+	}
+	if exec4.saves.Load() != 2 || !exec4.ChainExists("raw_out", "MT_EGRESS") || exec6.saves.Load() != 2 || retried.Load() != 3 {
+		t.Fatalf("registered raw_out not committed on IPv4 only: v4=%d v6=%d retried=%d", exec4.saves.Load(), exec6.saves.Load(), retried.Load())
+	}
+
+	// 4. Sequence of events across different tables verifies exact Commit and retry counts.
+	exec4.saves.Store(0)
+	exec6.saves.Store(0)
+	retried.Store(0)
+	events := []struct {
+		nfType, table          string
+		wantV4, wantV6, wantRt int32
+	}{
+		{"iptables", "raw", 0, 0, 0},
+		{"ip6tables", "raw", 0, 0, 0},
+		{"iptables", "filter", 1, 0, 1},
+		{"iptables", "nat", 2, 0, 2},
+		{"iptables", "mangle", 3, 0, 3},
+		{"ip6tables", "mangle", 3, 1, 4},
+		{"", "raw_out", 4, 1, 5},
+		{"", "", 5, 2, 6},
+	}
+	for _, ev := range events {
+		if err := a.ForceCommitIPTables(ev.nfType, ev.table); err != nil {
+			t.Fatalf("ForceCommitIPTables(%q, %q) = %v", ev.nfType, ev.table, err)
+		}
+		if exec4.saves.Load() != ev.wantV4 || exec6.saves.Load() != ev.wantV6 || retried.Load() != ev.wantRt {
+			t.Fatalf("after (%q, %q): v4=%d v6=%d retried=%d, want (%d, %d, %d)",
+				ev.nfType, ev.table, exec4.saves.Load(), exec6.saves.Load(), retried.Load(), ev.wantV4, ev.wantV6, ev.wantRt)
+		}
+	}
+}
