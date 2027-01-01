@@ -4,6 +4,8 @@ package constant
 
 var IgnoredInterfaces = []string{
 	"ezcfg0",
+	"apcli0",
+	"apclii0",
 	"ra0",
 	"ra1",
 	"ra2",
@@ -20,4 +22,12 @@ var IgnoredInterfaces = []string{
 	"ra13",
 	"ra14",
 	"ra15",
+	"rai0",
+	"rai1",
+	"rai2",
+	"rai3",
+	"rai4",
+	"rai5",
+	"rai6",
+	"rai7",
 }

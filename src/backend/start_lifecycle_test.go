@@ -423,7 +423,7 @@ func TestStartDNSQueueAndProxyErrorPaths(t *testing.T) {
 
 	// ForceCommitIPTables error path (with a staged change so Commit invokes Restore).
 	_ = nfh.IPTables4.SetChain("nat", "MT_X", [][]string{{"-j", "RETURN"}})
-	if err := a.ForceCommitIPTables(); err == nil {
+	if err := a.ForceCommitIPTables("", ""); err == nil {
 		t.Fatal("expected ForceCommitIPTables error")
 	}
 }

@@ -332,14 +332,35 @@ func retryLoop(ctx context.Context, requests <-chan struct{}, interval, debounce
 	}
 }
 
-func (a *App) ForceCommitIPTables() error {
+func (a *App) ForceCommitIPTables(nfType, table string) error {
 	if a.nfHelper == nil {
 		return nil
 	}
 
+	var targets []*iptables.IPTables
+	switch nfType {
+	case "iptables":
+		if a.nfHelper.IPTables4 != nil {
+			targets = []*iptables.IPTables{a.nfHelper.IPTables4}
+		}
+	case "ip6tables":
+		if a.nfHelper.IPTables6 != nil {
+			targets = []*iptables.IPTables{a.nfHelper.IPTables6}
+		}
+	default:
+		targets = a.nfHelper.Enabled()
+	}
+
 	// Commit families sequentially so iptables-restore and ip6tables-restore never contend on xtables.lock.
-	var errs []error
-	for _, ipt := range a.nfHelper.Enabled() {
+	var (
+		errs      []error
+		committed bool
+	)
+	for _, ipt := range targets {
+		if table != "" && !ipt.HasTable(table) {
+			continue
+		}
+		committed = true
 		if err := ipt.Commit(); err != nil {
 			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
 		}
@@ -348,9 +369,13 @@ func (a *App) ForceCommitIPTables() error {
 		return err
 	}
 
-	a.requestKeeneticPolicySync()
-	if trigger := a.requestRetry.Load(); trigger != nil && *trigger != nil {
-		(*trigger)()
+	if table == "" || table == "mangle" {
+		a.requestKeeneticPolicySync()
+	}
+	if committed {
+		if trigger := a.requestRetry.Load(); trigger != nil && *trigger != nil {
+			(*trigger)()
+		}
 	}
 	return nil
 }

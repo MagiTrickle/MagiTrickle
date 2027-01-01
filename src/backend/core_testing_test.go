@@ -165,14 +165,26 @@ func TestStartFakeIPAndForceCommitAndInterfaceEvents(t *testing.T) {
 	}
 
 	// ForceCommitIPTables: nil helper -> nil; real fake helper -> commits and invokes requestRetry.
-	if err := (&App{}).ForceCommitIPTables(); err != nil {
+	if err := (&App{}).ForceCommitIPTables("", ""); err != nil {
 		t.Fatalf("ForceCommitIPTables(nil) = %v", err)
 	}
 	var retried atomic.Int32
 	trigger := func() { retried.Add(1) }
 	a.requestRetry.Store(&trigger)
-	if err := a.ForceCommitIPTables(); err != nil || retried.Load() != 1 {
+	if err := a.ForceCommitIPTables("", ""); err != nil || retried.Load() != 1 {
 		t.Fatalf("ForceCommitIPTables = (%v, retried=%d)", err, retried.Load())
+	}
+	// Unregistered table ("raw") and disabled family ("ip6tables") skip Commit and retry.
+	if err := a.ForceCommitIPTables("iptables", "raw"); err != nil || retried.Load() != 1 {
+		t.Fatalf("ForceCommitIPTables(raw) = (%v, retried=%d), want skipped", err, retried.Load())
+	}
+	if err := a.ForceCommitIPTables("ip6tables", "nat"); err != nil || retried.Load() != 1 {
+		t.Fatalf("ForceCommitIPTables(ip6tables) = (%v, retried=%d), want skipped", err, retried.Load())
+	}
+	// Registered table on enabled family commits and triggers retry.
+	_ = nfh.IPTables4.SetChain("nat", "MT_TEST", [][]string{{"-j", "RETURN"}})
+	if err := a.ForceCommitIPTables("iptables", "nat"); err != nil || retried.Load() != 2 {
+		t.Fatalf("ForceCommitIPTables(nat) = (%v, retried=%d), want retried=2", err, retried.Load())
 	}
 
 	// applyInterfaceEvents & refreshLinks with enabled router

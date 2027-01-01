@@ -92,6 +92,6 @@ type Main interface {
 	LoadConfig() error
 	SaveConfig() error
 	Updater() *updater.Manager
-	ForceCommitIPTables() error
+	ForceCommitIPTables(nfType, table string) error
 	Start(ctx context.Context) (err error)
 }

@@ -91,7 +91,7 @@ func (h *Handler) NetfilterDHook(w http.ResponseWriter, r *http.Request) {
 		Str("type", req.Type).
 		Str("table", req.Table).
 		Msg("received netfilter.d event")
-	err = h.app.ForceCommitIPTables()
+	err = h.app.ForceCommitIPTables(req.Type, req.Table)
 	if err != nil {
 		log.Error().Err(err).Msg("error fixing iptables after netfilter.d")
 	}

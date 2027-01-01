@@ -24,19 +24,20 @@ import (
 )
 
 const (
-	keeneticRCIBaseURL        = "http://127.0.0.1:79"
-	keeneticRCIDialTimeout    = 500 * time.Millisecond
-	keeneticRCITimeout        = 2 * time.Second
-	keeneticRCITokenHeader    = "X-NDMA-TKN"
-	keeneticRCITokenFileName  = "keenetic-rci.token"
-	keeneticRCITokenMaxBytes  = 4096
-	keeneticPolicyBodyLimit   = 1 << 20 // 1 MiB
-	keeneticPolicyListLimit   = 256
-	keeneticPolicyMarkMask    = 0x0fffffff
-	keeneticPolicyMaxNameSize = 256
-	keeneticClientBodyLimit   = 2 << 20 // 2 MiB
-	keeneticClientListLimit   = 4096
-	keeneticClientMaxNameSize = 128
+	keeneticRCIBaseURL         = "http://127.0.0.1:79"
+	keeneticRCIDialTimeout     = 500 * time.Millisecond
+	keeneticRCITimeout         = 2 * time.Second
+	keeneticRCITokenHeader     = "X-NDMA-TKN"
+	keeneticRCITokenFileName   = "keenetic-rci.token"
+	keeneticRCITokenMaxBytes   = 4096
+	keeneticPolicyBodyLimit    = 16 << 20 // 16 MiB (streamed; route4/route6 are skipped without buffering)
+	keeneticPolicyListLimit    = 256
+	keeneticPolicyMarkMask     = 0x0fffffff
+	keeneticPolicyMaxNameSize  = 256
+	keeneticInterfaceBodyLimit = 2 << 20 // 2 MiB
+	keeneticClientBodyLimit    = 2 << 20 // 2 MiB
+	keeneticClientListLimit    = 4096
+	keeneticClientMaxNameSize  = 128
 )
 
 var ErrInvalidKeeneticRCIToken = errors.New("invalid keenetic RCI token")
@@ -56,7 +57,6 @@ type keeneticInterfaceSystemNameRequest struct {
 	Show struct {
 		Interface struct {
 			Name       string `json:"name"`
-			Details    string `json:"details"`
 			SystemName string `json:"system-name"`
 		} `json:"interface"`
 	} `json:"show"`
@@ -97,7 +97,10 @@ func (a *KeeneticRouterSpecificAPI) GetIfaceAliases() (map[string]string, error)
 	}
 
 	interfaceIDs := make([]string, 0, len(interfaces))
-	for interfaceID := range interfaces {
+	for interfaceID, meta := range interfaces {
+		if strings.TrimSpace(meta.Description) == "" && strings.TrimSpace(meta.InterfaceName) == "" {
+			continue
+		}
 		interfaceIDs = append(interfaceIDs, interfaceID)
 	}
 	sort.Strings(interfaceIDs) // map order would make the choice between duplicate system names random
@@ -250,7 +253,7 @@ func (a *KeeneticRouterSpecificAPI) doRCIRequest(ctx context.Context, method, pa
 		req.Header.Set("Content-Type", contentType)
 	}
 	if token != "" {
-		// Keenetic RCI expects exact uppercase header; Header.Set canonicalizes to X-Ndma-Tkn.
+		// Preserve exact X-NDMA-TKN wire casing (nginx normalizes headers to $http_x_ndma_tkn).
 		req.Header[keeneticRCITokenHeader] = []string{token}
 	}
 	return a.httpClient().Do(req)
@@ -268,14 +271,7 @@ func (a *KeeneticRouterSpecificAPI) GetPolicies(ctx context.Context) ([]models.K
 		return nil, fmt.Errorf("unexpected policy list status: %s", resp.Status)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, keeneticPolicyBodyLimit+1))
-	if err != nil {
-		return nil, fmt.Errorf("read policy list: %w", err)
-	}
-	if len(body) > keeneticPolicyBodyLimit {
-		return nil, fmt.Errorf("policy list response exceeds %d bytes", keeneticPolicyBodyLimit)
-	}
-	return ParseKeeneticPolicies(body)
+	return decodeKeeneticPolicies(resp.Body, keeneticPolicyBodyLimit)
 }
 
 // ParseKeeneticPolicies parses and validates the JSON payload of /rci/show/ip/policy.
@@ -286,63 +282,180 @@ func ParseKeeneticPolicies(data []byte) ([]models.KeeneticPolicy, error) {
 	if len(data) > keeneticPolicyBodyLimit {
 		return nil, fmt.Errorf("policy response exceeds %d bytes", keeneticPolicyBodyLimit)
 	}
+	return decodeKeeneticPolicies(bytes.NewReader(data), keeneticPolicyBodyLimit)
+}
 
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
+type limitedErrReader struct {
+	r   io.Reader
+	rem int64
+	err error
+}
+
+func (l *limitedErrReader) Read(p []byte) (int, error) {
+	if l.rem <= 0 {
+		var one [1]byte
+		if n, err := l.r.Read(one[:]); n > 0 {
+			return 0, l.err
+		} else {
+			return 0, err
+		}
+	}
+	if int64(len(p)) > l.rem {
+		p = p[:l.rem]
+	}
+	n, err := l.r.Read(p)
+	l.rem -= int64(n)
+	return n, err
+}
+
+// decodeKeeneticPolicies streams /rci/show/ip/policy JSON and skips large unused fields (route4/route6).
+func decodeKeeneticPolicies(r io.Reader, maxBytes int64) ([]models.KeeneticPolicy, error) {
+	dec := json.NewDecoder(&limitedErrReader{
+		r:   r,
+		rem: maxBytes,
+		err: fmt.Errorf("policy response exceeds %d bytes", maxBytes),
+	})
+
+	tok, err := dec.Token()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, errors.New("empty policy response")
+		}
 		return nil, fmt.Errorf("decode policy list: %w", err)
 	}
-	if root == nil {
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
 		return nil, errors.New("policy response is not a JSON object")
 	}
-	if _, hasStatus := root["status"]; hasStatus {
-		return nil, errors.New("RCI returned error status")
-	}
-	if len(root) > keeneticPolicyListLimit {
-		return nil, fmt.Errorf("policy list exceeds %d entries", keeneticPolicyListLimit)
-	}
 
-	policies := make([]models.KeeneticPolicy, 0, len(root))
-	for id, raw := range root {
+	byID := make(map[string]models.KeeneticPolicy)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("decode policy list: %w", err)
+		}
+		id, _ := keyTok.(string)
+		if id == "status" {
+			return nil, errors.New("RCI returned error status")
+		}
+		if _, exists := byID[id]; !exists && len(byID) >= keeneticPolicyListLimit {
+			return nil, fmt.Errorf("policy list exceeds %d entries", keeneticPolicyListLimit)
+		}
 		if err := models.ValidateKeeneticPolicyID(id, true); err != nil {
 			return nil, fmt.Errorf("invalid policy id %q: %w", id, err)
 		}
-		var item map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &item); err != nil || item == nil {
-			return nil, fmt.Errorf("policy %q is not a JSON object", id)
-		}
 
-		name := id
-		if rawDesc, ok := item["description"]; ok && !bytes.Equal(bytes.TrimSpace(rawDesc), []byte("null")) {
-			var desc string
-			if err := json.Unmarshal(rawDesc, &desc); err != nil {
-				return nil, fmt.Errorf("policy %q has invalid description: %w", id, err)
-			}
-			desc = strings.TrimSpace(desc)
-			if len(desc) > keeneticPolicyMaxNameSize {
-				return nil, fmt.Errorf("policy %q description exceeds %d bytes", id, keeneticPolicyMaxNameSize)
-			}
-			if desc != "" {
-				name = desc
-			}
+		policy, err := decodeKeeneticPolicyEntry(dec, id)
+		if err != nil {
+			return nil, err
 		}
-
-		policy := models.KeeneticPolicy{ID: id, Name: name}
-		if rawMark, ok := item["mark"]; ok && !bytes.Equal(bytes.TrimSpace(rawMark), []byte("null")) {
-			mark, err := parseKeeneticPolicyMark(rawMark)
-			if err != nil {
-				return nil, fmt.Errorf("policy %q has invalid mark: %w", id, err)
-			}
-			policy.Mark = mark
-			policy.Available = true
-		}
-
-		policies = append(policies, policy)
+		byID[id] = policy
 	}
 
+	if _, err := dec.Token(); err != nil {
+		return nil, fmt.Errorf("decode policy list: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("decode policy list: %w", err)
+		}
+		return nil, errors.New("decode policy list: unexpected trailing data")
+	}
+
+	policies := make([]models.KeeneticPolicy, 0, len(byID))
+	for _, p := range byID {
+		policies = append(policies, p)
+	}
 	sort.Slice(policies, func(i, j int) bool {
 		return policies[i].ID < policies[j].ID
 	})
 	return policies, nil
+}
+
+func decodeKeeneticPolicyEntry(dec *json.Decoder, id string) (models.KeeneticPolicy, error) {
+	valTok, err := dec.Token()
+	if err != nil {
+		return models.KeeneticPolicy{}, fmt.Errorf("decode policy %q: %w", id, err)
+	}
+	if delim, ok := valTok.(json.Delim); !ok || delim != '{' {
+		return models.KeeneticPolicy{}, fmt.Errorf("policy %q is not a JSON object", id)
+	}
+
+	policy := models.KeeneticPolicy{ID: id, Name: id}
+	for dec.More() {
+		fieldTok, err := dec.Token()
+		if err != nil {
+			return models.KeeneticPolicy{}, fmt.Errorf("decode policy %q: %w", id, err)
+		}
+		field, _ := fieldTok.(string)
+		switch field {
+		case "description":
+			var desc *string
+			if err := dec.Decode(&desc); err != nil {
+				return models.KeeneticPolicy{}, fmt.Errorf("policy %q has invalid description: %w", id, err)
+			}
+			policy.Name = id
+			if desc != nil {
+				s := strings.TrimSpace(*desc)
+				if len(s) > keeneticPolicyMaxNameSize {
+					return models.KeeneticPolicy{}, fmt.Errorf("policy %q description exceeds %d bytes", id, keeneticPolicyMaxNameSize)
+				}
+				if s != "" {
+					policy.Name = s
+				}
+			}
+		case "mark":
+			var rawMark json.RawMessage
+			if err := dec.Decode(&rawMark); err != nil {
+				return models.KeeneticPolicy{}, fmt.Errorf("policy %q has invalid mark: %w", id, err)
+			}
+			if bytes.Equal(bytes.TrimSpace(rawMark), []byte("null")) {
+				policy.Mark = 0
+				policy.Available = false
+				continue
+			}
+			mark, err := parseKeeneticPolicyMark(rawMark)
+			if err != nil {
+				return models.KeeneticPolicy{}, fmt.Errorf("policy %q has invalid mark: %w", id, err)
+			}
+			policy.Mark = mark
+			policy.Available = true
+		default:
+			if err := skipJSONValue(dec); err != nil {
+				return models.KeeneticPolicy{}, fmt.Errorf("decode policy %q: %w", id, err)
+			}
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return models.KeeneticPolicy{}, fmt.Errorf("decode policy %q: %w", id, err)
+	}
+	return policy, nil
+}
+
+func skipJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || (delim != '{' && delim != '[') {
+		return nil
+	}
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+	}
+	return nil
 }
 
 func parseKeeneticPolicyMark(raw json.RawMessage) (uint32, error) {
@@ -397,14 +510,17 @@ func (a *KeeneticRouterSpecificAPI) interfaceList() (map[string]keeneticInterfac
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected interface list status: %s", resp.Status)
+	body, statusCode, err := readLimitedBody(resp, keeneticInterfaceBodyLimit)
+	if err != nil {
+		return nil, fmt.Errorf("read interface list: %w", err)
+	}
+	if statusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected interface list status: %d", statusCode)
 	}
 
 	var payload map[string]json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("decode interface list: %w", err)
 	}
 
@@ -429,7 +545,6 @@ func (a *KeeneticRouterSpecificAPI) interfaceSystemNames(interfaceIDs []string) 
 	requests := make([]keeneticInterfaceSystemNameRequest, len(interfaceIDs))
 	for i, interfaceID := range interfaceIDs {
 		requests[i].Show.Interface.Name = interfaceID
-		requests[i].Show.Interface.Details = "yes"
 		requests[i].Show.Interface.SystemName = "yes"
 	}
 
@@ -442,14 +557,17 @@ func (a *KeeneticRouterSpecificAPI) interfaceSystemNames(interfaceIDs []string) 
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected system-name status: %s", resp.Status)
+	respBody, statusCode, err := readLimitedBody(resp, keeneticInterfaceBodyLimit)
+	if err != nil {
+		return nil, fmt.Errorf("read system-name: %w", err)
+	}
+	if statusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected system-name status: %d", statusCode)
 	}
 
 	var payload []keeneticInterfaceSystemNameResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(respBody, &payload); err != nil {
 		return nil, fmt.Errorf("decode system-name: %w", err)
 	}
 
