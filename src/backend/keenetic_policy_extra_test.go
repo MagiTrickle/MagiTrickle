@@ -175,6 +175,28 @@ func TestKeeneticPolicyErrorsAndRecovery(t *testing.T) {
 		t.Fatal("requestKeeneticPolicySync did not invoke requestRetry")
 	}
 
+	// ForceCommitIPTables triggers Keenetic policy sync only on "mangle" or empty table,
+	// not on "raw", "filter", "nat", or "raw_out".
+	_ = ipt.SetChain("raw_out", "MT_EGRESS", [][]string{{"-j", "RETURN"}})
+	for _, table := range []string{"raw", "filter", "nat", "raw_out"} {
+		a.keeneticPolicy.syncRequested.Store(false)
+		if err := a.ForceCommitIPTables("iptables", table); err != nil {
+			t.Fatalf("ForceCommitIPTables(iptables, %s) = %v", table, err)
+		}
+		if a.keeneticPolicy.syncRequested.Load() {
+			t.Fatalf("table %q unexpectedly requested keenetic policy sync", table)
+		}
+	}
+	for _, table := range []string{"mangle", ""} {
+		a.keeneticPolicy.syncRequested.Store(false)
+		if err := a.ForceCommitIPTables("iptables", table); err != nil {
+			t.Fatalf("ForceCommitIPTables(iptables, %q) = %v", table, err)
+		}
+		if !a.keeneticPolicy.syncRequested.Load() {
+			t.Fatalf("table %q did not request keenetic policy sync", table)
+		}
+	}
+
 	// syncKeeneticPolicy logs apply error when iptables fails.
 	a.keeneticPolicy.fetchFunc = func(context.Context) ([]models.KeeneticPolicy, error) { return policies, nil }
 	fe.fail.Store(true)

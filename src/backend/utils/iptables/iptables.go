@@ -45,6 +45,14 @@ func (ipt *IPTables) Proto() Protocol {
 	return ipt.executable.Proto()
 }
 
+// HasTable reports whether any chain is registered in table.
+func (ipt *IPTables) HasTable(table string) bool {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+
+	return len(ipt.rules[table]) > 0
+}
+
 func (ipt *IPTables) RegisterChainDelete(table, chainName string) error {
 	ipt.sync.Lock()
 	defer ipt.sync.Unlock()

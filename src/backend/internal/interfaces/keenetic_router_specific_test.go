@@ -20,6 +20,7 @@ func TestKeeneticRouterSpecificAPIGetIfaceAliasesUsesBatchRCI(t *testing.T) {
 			if err := json.NewEncoder(w).Encode(map[string]keeneticInterfaceMeta{
 				"Wireguard0": {Description: "Home VPN"},
 				"Wireguard1": {InterfaceName: "Backup VPN"},
+				"Empty0":     {},
 			}); err != nil {
 				t.Fatalf("encode interface list: %v", err)
 			}
@@ -29,24 +30,28 @@ func TestKeeneticRouterSpecificAPIGetIfaceAliasesUsesBatchRCI(t *testing.T) {
 				t.Fatalf("system-name request method = %s, want POST", r.Method)
 			}
 
-			var requests []keeneticInterfaceSystemNameRequest
-			if err := json.NewDecoder(r.Body).Decode(&requests); err != nil {
+			var rawReqs []map[string]map[string]map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&rawReqs); err != nil {
 				t.Fatalf("decode system-name request: %v", err)
 			}
-			if len(requests) != 2 {
-				t.Fatalf("system-name requests count = %d, want 2", len(requests))
+			if len(rawReqs) != 2 {
+				t.Fatalf("system-name requests count = %d, want 2 (empty-alias interface should be skipped)", len(rawReqs))
 			}
 
 			responseByName := map[string]string{
 				"Wireguard0": "nwg0",
 				"Wireguard1": "nwg1",
 			}
-			response := make([]map[string]map[string]map[string]string, len(requests))
-			for i, req := range requests {
+			response := make([]map[string]map[string]map[string]string, len(rawReqs))
+			for i, req := range rawReqs {
+				if _, hasDetails := req["show"]["interface"]["details"]; hasDetails {
+					t.Fatalf("unexpected redundant details field in system-name request: %+v", req)
+				}
+				name := req["show"]["interface"]["name"]
 				response[i] = map[string]map[string]map[string]string{
 					"show": {
 						"interface": {
-							"system-name": responseByName[req.Show.Interface.Name],
+							"system-name": responseByName[name],
 						},
 					},
 				}
@@ -169,11 +174,11 @@ func TestParseKeeneticPoliciesEdgeCases(t *testing.T) {
 	invalid := map[string]string{
 		"empty":             ``,
 		"array":             `[]`,
-		"rci status error":   `{"status":[{"status":"error"}]}`,
-		"empty policy bits":  `{"Policy0":{"mark":"10000000"}}`,
-		"mark over 32 bits":  `{"Policy0":{"mark":"100000000"}}`,
-		"int over 32 bits":   `{"Policy0":{"mark":4294967296}}`,
-		"negative mark":      `{"Policy0":{"mark":-1}}`,
+		"rci status error":  `{"status":[{"status":"error"}]}`,
+		"empty policy bits": `{"Policy0":{"mark":"10000000"}}`,
+		"mark over 32 bits": `{"Policy0":{"mark":"100000000"}}`,
+		"int over 32 bits":  `{"Policy0":{"mark":4294967296}}`,
+		"negative mark":     `{"Policy0":{"mark":-1}}`,
 		"float mark":        `{"Policy0":{"mark":1.5}}`,
 		"bad hex":           `{"Policy0":{"mark":"xyz"}}`,
 		"non-object entry":  `{"Policy0":"bad"}`,
@@ -200,6 +205,24 @@ func TestParseKeeneticPoliciesEdgeCases(t *testing.T) {
 	sb.WriteByte('}')
 	if _, err := ParseKeeneticPolicies([]byte(sb.String())); err == nil {
 		t.Fatal("expected error for too many policies")
+	}
+
+	// Large route4 payload (>1 MiB) is skipped while streaming without hitting old 1 MiB limit.
+	var bigRoutes strings.Builder
+	bigRoutes.WriteString(`{"Policy0":{"description":"VPN","mark":"ffffd00","route4":[`)
+	for i := 0; i < 20000; i++ {
+		if i > 0 {
+			bigRoutes.WriteByte(',')
+		}
+		bigRoutes.WriteString(`{"destination":"198.51.100.0/24","gateway":"10.0.0.1","interface":"Wireguard0"}`)
+	}
+	bigRoutes.WriteString(`],"route6":[]}}`)
+	if bigRoutes.Len() <= 1<<20 {
+		t.Fatalf("expected test fixture > 1 MiB, got %d bytes", bigRoutes.Len())
+	}
+	got, err := ParseKeeneticPolicies([]byte(bigRoutes.String()))
+	if err != nil || len(got) != 1 || got[0].ID != "Policy0" || got[0].Name != "VPN" || got[0].Mark != 0xffffd00 || !got[0].Available {
+		t.Fatalf("large route4 parse = (%+v, %v)", got, err)
 	}
 }
 

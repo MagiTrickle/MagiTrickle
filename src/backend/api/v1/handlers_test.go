@@ -18,19 +18,21 @@ import (
 
 type handlerStubApp struct {
 	app.Main
-	groups         []*models.Group
-	replaceErr     error
-	addErr         error
-	updateErr      error
-	removeErr      error
-	forceRemoveRet *bool
-	interfaces     []models.InterfaceInfo
-	interfacesErr  error
-	saveErr        error
-	forceCommitErr error
-	forceCommits   int
-	saves          int
-	journal        *dnsJournal.Journal
+	groups          []*models.Group
+	replaceErr      error
+	addErr          error
+	updateErr       error
+	removeErr       error
+	forceRemoveRet  *bool
+	interfaces      []models.InterfaceInfo
+	interfacesErr   error
+	saveErr         error
+	forceCommitErr  error
+	forceCommits    int
+	lastCommitType  string
+	lastCommitTable string
+	saves           int
+	journal         *dnsJournal.Journal
 }
 
 func (a *handlerStubApp) DNSJournal() *dnsJournal.Journal { return a.journal }
@@ -95,8 +97,10 @@ func (a *handlerStubApp) SaveConfig() error {
 	a.saves++
 	return a.saveErr
 }
-func (a *handlerStubApp) ForceCommitIPTables() error {
+func (a *handlerStubApp) ForceCommitIPTables(nfType, table string) error {
 	a.forceCommits++
+	a.lastCommitType = nfType
+	a.lastCommitTable = table
 	return a.forceCommitErr
 }
 
@@ -122,8 +126,8 @@ func TestSystemHandlers(t *testing.T) {
 	if w := doReq(router, http.MethodPost, "/system/hooks/netfilterd", "{bad"); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad netfilterd = %d", w.Code)
 	}
-	if w := doReq(router, http.MethodPost, "/system/hooks/netfilterd", `{"type":"iptables","table":"mangle"}`); w.Code != http.StatusOK || a.forceCommits != 1 {
-		t.Fatalf("ok netfilterd = %d commits=%d", w.Code, a.forceCommits)
+	if w := doReq(router, http.MethodPost, "/system/hooks/netfilterd", `{"type":"iptables","table":"mangle"}`); w.Code != http.StatusOK || a.forceCommits != 1 || a.lastCommitType != "iptables" || a.lastCommitTable != "mangle" {
+		t.Fatalf("ok netfilterd = %d commits=%d type=%q table=%q", w.Code, a.forceCommits, a.lastCommitType, a.lastCommitTable)
 	}
 	a.forceCommitErr = errors.New("xtables fail")
 	if w := doReq(router, http.MethodPost, "/system/hooks/netfilterd", `{"type":"iptables","table":"mangle"}`); w.Code != http.StatusOK {

@@ -191,13 +191,14 @@ func TestKeeneticRCIClientAndErrorPaths(t *testing.T) {
 	}))
 	defer aliasSrv.Close()
 	aliasAPI := &KeeneticRouterSpecificAPI{BaseURL: aliasSrv.URL, Client: aliasSrv.Client(), TokenPath: filepath.Join(dir, "missing.tok")}
-	ifaceBody = []byte(`{"A":{"description":""},"B":{"interface-name":"eth0"},"C":{"description":"WAN"}}`)
+	ifaceBody = []byte(`{"A":{"description":""},"B":{"interface-name":"eth0"},"C":{"description":"WAN"},"D":{"description":"NoSys"}}`)
 	sysStatus = http.StatusBadGateway
 	if _, err := aliasAPI.GetIfaceAliases(); err == nil {
 		t.Fatal("expected GetIfaceAliases system-name error")
 	}
 	sysStatus = http.StatusOK
-	sysBody = []byte(`[{"show":{"interface":{"system-name":""}}},{"show":{"interface":{"system-name":"eth0"}}},{"show":{"interface":{"system-name":"eth1"}}}]`)
+	// A has no description or interface-name, so only B, C, D are queried.
+	sysBody = []byte(`[{"show":{"interface":{"system-name":"eth0"}}},{"show":{"interface":{"system-name":"eth1"}}},{"show":{"interface":{"system-name":""}}}]`)
 	aliases, err := aliasAPI.GetIfaceAliases()
 	if err != nil || len(aliases) != 1 || aliases["eth1"] != "WAN" {
 		t.Fatalf("GetIfaceAliases = (%v, %v), want map[eth1:WAN]", aliases, err)
