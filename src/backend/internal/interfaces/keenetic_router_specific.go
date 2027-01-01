@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +34,9 @@ const (
 	keeneticPolicyListLimit   = 256
 	keeneticPolicyMarkMask    = 0x0fffffff
 	keeneticPolicyMaxNameSize = 256
+	keeneticClientBodyLimit   = 2 << 20 // 2 MiB
+	keeneticClientListLimit   = 4096
+	keeneticClientMaxNameSize = 128
 )
 
 var ErrInvalidKeeneticRCIToken = errors.New("invalid keenetic RCI token")
@@ -463,4 +467,208 @@ func (a *KeeneticRouterSpecificAPI) interfaceSystemNames(interfaceIDs []string) 
 	}
 
 	return systemNames, nil
+}
+
+var keeneticDeviceListReqBody = []byte(`{"show":{"device-list":{"details":"none"}}}`)
+
+type keeneticDeviceListEnvelope struct {
+	Show struct {
+		DeviceList json.RawMessage `json:"device-list"`
+	} `json:"show"`
+	Status json.RawMessage `json:"status"`
+}
+
+type keeneticHostEntry struct {
+	IP         string            `json:"ip"`
+	IP6        []json.RawMessage `json:"ip6"`
+	Name       string            `json:"name"`
+	Hostname   string            `json:"hostname"`
+	Registered bool              `json:"registered"`
+	Active     bool              `json:"active"`
+}
+
+// GetClients queries Keenetic RCI for local network hosts and returns an IP -> display name map.
+// Prefers lightweight `show device-list` with `details=none` (KeeneticOS 5.x/NDW4),
+// falling back to `show ip hotspot` on older firmware where device-list is unavailable.
+func (a *KeeneticRouterSpecificAPI) GetClients(ctx context.Context) (map[string]string, error) {
+	resp, err := a.doRCIRequest(ctx, http.MethodPost, "/rci/", "application/json", keeneticDeviceListReqBody)
+	if err != nil {
+		return nil, err
+	}
+	body, statusCode, readErr := readLimitedBody(resp, keeneticClientBodyLimit)
+	if readErr != nil {
+		return nil, fmt.Errorf("read device list: %w", readErr)
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("unexpected device list status: %d", statusCode)
+	}
+	if statusCode == http.StatusOK {
+		var env keeneticDeviceListEnvelope
+		if json.Unmarshal(body, &env) == nil && len(bytes.TrimSpace(env.Status)) == 0 && len(bytes.TrimSpace(env.Show.DeviceList)) > 0 {
+			if clients, parseErr := ParseKeeneticClients(env.Show.DeviceList); parseErr == nil {
+				return clients, nil
+			}
+		}
+	}
+
+	// Fallback for KeeneticOS versions without `show device-list` (details=none).
+	resp, err = a.doRCIRequest(ctx, http.MethodGet, "/rci/show/ip/hotspot", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	body, statusCode, readErr = readLimitedBody(resp, keeneticClientBodyLimit)
+	if readErr != nil {
+		return nil, fmt.Errorf("read hotspot list: %w", readErr)
+	}
+	if statusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected hotspot list status: %d", statusCode)
+	}
+	return ParseKeeneticClients(body)
+}
+
+func readLimitedBody(resp *http.Response, limit int) ([]byte, int, error) {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if len(body) > limit {
+		return nil, resp.StatusCode, fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return body, resp.StatusCode, nil
+}
+
+// ParseKeeneticClients parses the JSON payload of `show device-list` or `show ip hotspot`
+// into a normalized IP -> client name map.
+func ParseKeeneticClients(data []byte) (map[string]string, error) {
+	if len(data) == 0 {
+		return nil, errors.New("empty client list response")
+	}
+	if len(data) > keeneticClientBodyLimit {
+		return nil, fmt.Errorf("client list response exceeds %d bytes", keeneticClientBodyLimit)
+	}
+
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("decode client list: %w", err)
+	}
+	if root == nil {
+		return nil, errors.New("client list response is not a JSON object")
+	}
+	if _, hasStatus := root["status"]; hasStatus {
+		return nil, errors.New("RCI returned error status")
+	}
+
+	rawHosts, ok := root["host"]
+	if !ok || bytes.Equal(bytes.TrimSpace(rawHosts), []byte("null")) {
+		return map[string]string{}, nil
+	}
+
+	var hosts []keeneticHostEntry
+	if err := json.Unmarshal(rawHosts, &hosts); err != nil {
+		return nil, fmt.Errorf("decode host entries: %w", err)
+	}
+	if len(hosts) > keeneticClientListLimit {
+		hosts = hosts[:keeneticClientListLimit]
+	}
+
+	clients := make(map[string]string, len(hosts))
+	ranks := make(map[string]uint8, len(hosts))
+	for _, h := range hosts {
+		label, fromName := sanitizeKeeneticClientName(h.Name)
+		if !fromName {
+			var ok bool
+			label, ok = sanitizeKeeneticClientName(h.Hostname)
+			if !ok {
+				continue
+			}
+		}
+
+		var rank uint8
+		if h.Active {
+			rank |= 4
+		}
+		if h.Registered {
+			rank |= 2
+		}
+		if fromName {
+			rank |= 1
+		}
+
+		recordIP := func(raw string) {
+			ip, ok := normalizeKeeneticClientIP(raw)
+			if !ok {
+				return
+			}
+			prevRank, exists := ranks[ip]
+			if exists && rank <= prevRank {
+				return
+			}
+			if !exists && len(clients) >= keeneticClientListLimit {
+				return
+			}
+			clients[ip] = label
+			ranks[ip] = rank
+		}
+
+		recordIP(h.IP)
+		for _, rawIP6 := range h.IP6 {
+			if addr := parseKeeneticIP6Item(rawIP6); addr != "" {
+				recordIP(addr)
+			}
+		}
+	}
+	return clients, nil
+}
+
+func sanitizeKeeneticClientName(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > keeneticClientMaxNameSize {
+		return "", false
+	}
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+func normalizeKeeneticClientIP(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return "", false
+	}
+	addr = addr.Unmap().WithZone("")
+	if !addr.IsValid() || addr.IsUnspecified() {
+		return "", false
+	}
+	return addr.String(), true
+}
+
+func parseKeeneticIP6Item(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	if trimmed[0] == '{' {
+		var obj struct {
+			Address string `json:"address"`
+		}
+		if json.Unmarshal(trimmed, &obj) == nil {
+			return obj.Address
+		}
+	}
+	return ""
 }

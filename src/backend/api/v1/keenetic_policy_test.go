@@ -20,6 +20,8 @@ type fakeKeeneticApp struct {
 	app.Main
 	policies   []models.KeeneticPolicy
 	listErr    error
+	clients    map[string]string
+	clientsErr error
 	status     models.KeeneticPolicyStatus
 	setErr     error
 	lastSet    models.AppConfigKeeneticPolicy
@@ -29,6 +31,10 @@ type fakeKeeneticApp struct {
 
 func (f *fakeKeeneticApp) ListKeeneticPolicies(context.Context) ([]models.KeeneticPolicy, error) {
 	return f.policies, f.listErr
+}
+
+func (f *fakeKeeneticApp) ListKeeneticClients(context.Context) (map[string]string, error) {
+	return f.clients, f.clientsErr
 }
 
 func (f *fakeKeeneticApp) KeeneticPolicyStatus() models.KeeneticPolicyStatus {
@@ -95,6 +101,34 @@ func TestKeeneticPolicyEndpoints(t *testing.T) {
 		t.Fatalf("GET /keenetic/policies on RCI failure = %d, want 502", rec.Code)
 	}
 	fa.listErr = nil
+
+	// GET /keenetic/clients
+	fa.clients = map[string]string{"192.168.10.37": "Vaultwarden"}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/keenetic/clients", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /keenetic/clients status = %d", rec.Code)
+	}
+	var clientsRes types.KeeneticClientsRes
+	if err := json.Unmarshal(rec.Body.Bytes(), &clientsRes); err != nil {
+		t.Fatal(err)
+	}
+	if clientsRes.Clients["192.168.10.37"] != "Vaultwarden" {
+		t.Fatalf("unexpected clients response: %+v", clientsRes)
+	}
+	fa.clients = nil
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/keenetic/clients", nil))
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"clients":{}`)) {
+		t.Fatalf("GET /keenetic/clients empty = %d %s", rec.Code, rec.Body.String())
+	}
+	fa.clientsErr = app.ErrKeeneticRCIUnavailable
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/keenetic/clients", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("GET /keenetic/clients on RCI failure = %d, want 502", rec.Code)
+	}
+	fa.clientsErr = nil
 
 	// GET /keenetic/policy
 	rec = httptest.NewRecorder()
@@ -233,6 +267,7 @@ func TestKeeneticPolicyEndpoints(t *testing.T) {
 	plainRouter := NewRouter(&handlerStubApp{})
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/keenetic/policies"},
+		{http.MethodGet, "/keenetic/clients"},
 		{http.MethodGet, "/keenetic/policy"},
 		{http.MethodPut, "/keenetic/policy"},
 		{http.MethodGet, "/keenetic/token"},

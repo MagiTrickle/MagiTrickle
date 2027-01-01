@@ -201,6 +201,22 @@ func TestKeeneticPolicyAdditionalPaths(t *testing.T) {
 	}
 	fetchErr = nil
 
+	// ListKeeneticClients success and RCI error.
+	a.keeneticPolicy.fetchClientsFunc = func(context.Context) (map[string]string, error) {
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		return map[string]string{"192.168.10.37": "Vaultwarden"}, nil
+	}
+	if clients, err := a.ListKeeneticClients(context.Background()); err != nil || clients["192.168.10.37"] != "Vaultwarden" {
+		t.Fatalf("ListKeeneticClients = (%+v, %v)", clients, err)
+	}
+	fetchErr = errors.New("down")
+	if _, err := a.ListKeeneticClients(context.Background()); !errors.Is(err, app.ErrKeeneticRCIUnavailable) {
+		t.Fatalf("ListKeeneticClients err = %v", err)
+	}
+	fetchErr = nil
+
 	// SetKeeneticPolicy rejects invalid settings with ErrKeeneticPolicyInvalid.
 	if _, err := a.SetKeeneticPolicy(context.Background(), models.AppConfigKeeneticPolicy{Enabled: true, PolicyID: "", Mode: "include"}); !errors.Is(err, app.ErrKeeneticPolicyInvalid) {
 		t.Fatalf("invalid policy err = %v", err)
