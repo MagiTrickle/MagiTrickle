@@ -49,6 +49,9 @@ func (a *App) startFakeIP(ctx context.Context) (stop func(), err error) {
 		if err := ipt.RegisterChainPatch("nat", "OUTPUT"); err != nil {
 			return nil, fmt.Errorf("failed to register chain: %w", err)
 		}
+		if err := ipt.RegisterChainPatch("filter", "OUTPUT"); err != nil {
+			return nil, fmt.Errorf("failed to register chain: %w", err)
+		}
 	}
 	a.nfHelper.FakeIP = true
 	nat := a.nfHelper.FakeNAT("FAKEIP", prefixes)

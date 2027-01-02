@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"magitrickle/utils/iptables"
+
+	"github.com/rs/zerolog/log"
 )
 
 var ErrFakeNATDisabled = errors.New("fake NAT is disabled")
@@ -30,6 +32,9 @@ type FakeNAT struct {
 
 // Цепочки nat с переходами в цепочку трансляции: OUTPUT — для запросов самого роутера.
 var fakeNATHooks = []string{"PREROUTING", "OUTPUT"}
+
+// Цепочки filter для сброса не-транслированных пакетов в пул FakeIP (после nat PREROUTING/OUTPUT).
+var fakeNATRejectHooks = []string{"FORWARD", "OUTPUT"}
 
 func (nh *Helper) FakeNAT(name string, pool []netip.Prefix) *FakeNAT {
 	return &FakeNAT{nh: nh, chainName: nh.ChainPrefix + name, pool: pool}
@@ -79,6 +84,45 @@ func (r *FakeNAT) Enable() error {
 	return nil
 }
 
+func (r *FakeNAT) rejectRules(ipt *iptables.IPTables) [][]string {
+	icmpReject := "icmp-host-unreachable"
+	if ipt.Proto() == iptables.ProtocolIPv6 {
+		icmpReject = "icmp6-addr-unreachable"
+	}
+	var rules [][]string
+	for _, prefix := range r.pool {
+		if !sameFamily(ipt, prefix.Addr()) {
+			continue
+		}
+		cidr := prefix.String()
+		rules = append(rules,
+			[]string{"-d", cidr, "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"},
+			[]string{"-d", cidr, "-j", "REJECT", "--reject-with", icmpReject},
+		)
+	}
+	return rules
+}
+
+func (r *FakeNAT) dropRules(ipt *iptables.IPTables) [][]string {
+	var rules [][]string
+	for _, prefix := range r.pool {
+		if sameFamily(ipt, prefix.Addr()) {
+			rules = append(rules, []string{"-d", prefix.String(), "-j", "DROP"})
+		}
+	}
+	return rules
+}
+
+func (r *FakeNAT) activeRejectHooks(ipt *iptables.IPTables) []string {
+	var hooks []string
+	for _, chain := range fakeNATRejectHooks {
+		if ipt.HasChain("filter", chain) {
+			hooks = append(hooks, chain)
+		}
+	}
+	return hooks
+}
+
 func (r *FakeNAT) insertIPTablesRules(ipt *iptables.IPTables) error {
 	if err := ipt.SetChain("nat", r.chainName, nil); err != nil {
 		return fmt.Errorf("failed to create chain: %w", err)
@@ -91,7 +135,29 @@ func (r *FakeNAT) insertIPTablesRules(ipt *iptables.IPTables) error {
 			}
 		}
 	}
+	rejectRules, hooks := r.rejectRules(ipt), r.activeRejectHooks(ipt)
+	hasReject := len(rejectRules) > 0 && len(hooks) > 0
+	if hasReject {
+		if err := ipt.SetChain("filter", r.chainName, rejectRules); err != nil {
+			return fmt.Errorf("failed to create filter chain: %w", err)
+		}
+		for _, chain := range hooks {
+			if err := ipt.Insert("filter", chain, 1, "-j", r.chainName); err != nil {
+				return fmt.Errorf("failed to link filter chain to %s: %w", chain, err)
+			}
+		}
+	}
 	if err := ipt.Commit(); err != nil {
+		if hasReject {
+			// Ядро без xt_REJECT / ip6t_REJECT: откатываемся на DROP,
+			// чтобы не сорвать запуск FakeIP и сохранить защиту от утечек.
+			log.Warn().Err(err).Int("proto", int(ipt.Proto())).Msg("fake IP REJECT rules failed, falling back to DROP")
+			if setErr := ipt.SetChain("filter", r.chainName, r.dropRules(ipt)); setErr == nil {
+				if retryErr := ipt.Commit(); retryErr == nil {
+					return nil
+				}
+			}
+		}
 		return fmt.Errorf("failed to commit iptables rules: %w", err)
 	}
 	return nil
@@ -127,12 +193,8 @@ func (r *FakeNAT) Set(mappings []NATMapping) error {
 	}
 	var errs []error
 	for _, ipt := range r.nh.Enabled() {
-		if err := ipt.SetChain("nat", r.chainName, r.rules(ipt, mappings)); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if err := ipt.Commit(); err != nil {
-			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
+		if err := ipt.ReplaceLive("nat", r.chainName, r.rules(ipt, mappings)); err != nil {
+			errs = append(errs, fmt.Errorf("failed to replace translations: %w", err))
 		}
 	}
 	return errors.Join(errs...)
@@ -152,12 +214,20 @@ func (r *FakeNAT) disable() error {
 	r.enabled = false
 	var errs []error
 	for _, ipt := range r.nh.Enabled() {
+		jumps := r.jumps(ipt)
 		for _, chain := range fakeNATHooks {
-			for _, jump := range r.jumps(ipt) {
+			for _, jump := range jumps {
 				errs = append(errs, ipt.Delete("nat", chain, jump...))
 			}
 		}
-		errs = append(errs, ipt.RegisterChainDelete("nat", r.chainName), ipt.Commit())
+		errs = append(errs, ipt.RegisterChainDelete("nat", r.chainName))
+		if hooks := r.activeRejectHooks(ipt); len(jumps) > 0 && len(hooks) > 0 {
+			for _, chain := range hooks {
+				errs = append(errs, ipt.Delete("filter", chain, "-j", r.chainName))
+			}
+			errs = append(errs, ipt.RegisterChainDelete("filter", r.chainName))
+		}
+		errs = append(errs, ipt.Commit())
 	}
 	return errors.Join(errs...)
 }
