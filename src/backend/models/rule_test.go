@@ -1,7 +1,9 @@
 package models
 
 import (
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestRule_IsMatch_Domain(t *testing.T) {
@@ -120,6 +122,18 @@ func TestRule_IsMatch_Wildcard(t *testing.T) {
 		{"API?.X.com", "api1.x.COM", true},
 		{"*.Example.COM", "Sub.example.com", true},
 		{"a?b", "ab", false},
+		// Граничные случаи для быстрых форм compileWildcard (литерал, **, pre*suf перекрытие, *needle*).
+		{"", "", true},
+		{"", "a", false},
+		{"**", "", true},
+		{"**", "anything", true},
+		{"foo*ob", "foob", false},
+		{"foo*ob", "fooob", true},
+		{"*NEEDLE*", "pre-needle-suf", true},
+		{"*needle*", "PRE-NEEDLE-SUF", true},
+		{"*needle*", "miss", false},
+		{"prefix*", "PREFIX.example", true},
+		{"prefix*", "xprefix", false},
 	}
 
 	for _, tt := range tests {
@@ -130,6 +144,9 @@ func TestRule_IsMatch_Wildcard(t *testing.T) {
 		if got := rule.IsMatch(tt.domain); got != tt.want {
 			t.Errorf("Rule{Type: %q, Rule: %q}.IsMatch(%q) = %v, want %v",
 				rule.Type, rule.Rule, tt.domain, got, tt.want)
+		}
+		if got := matchWildcard(tt.pattern, tt.domain); got != tt.want {
+			t.Errorf("matchWildcard(%q, %q) = %v, want %v", tt.pattern, tt.domain, got, tt.want)
 		}
 	}
 }
@@ -303,5 +320,20 @@ func BenchmarkRule_IsMatch_RegEx_NoCompile(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		rule.IsMatch("sub.example.com")
+	}
+}
+
+func TestRule_IsMatch_RegEx_MatchTimeout(t *testing.T) {
+	rule := &Rule{Type: RuleTypeRegEx, Rule: `^(a+)+$`}
+	if err := rule.Compile(); err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	start := time.Now()
+	// Evil input that triggers exponential backtracking without a timeout.
+	if rule.IsMatch(strings.Repeat("a", 30) + "!") {
+		t.Fatal("expected backtracking pattern not to match")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("IsMatch took %v, expected bounded timeout", elapsed)
 	}
 }

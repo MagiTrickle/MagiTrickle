@@ -101,6 +101,26 @@ func (m *Matcher) empty() bool {
 	return m == nil || len(m.domains)+len(m.namespaces)+len(m.suffixes)+len(m.patterns) == 0
 }
 
+// reserve заранее выделяет память под хэш-таблицы индекса, чтобы не
+// переаллоцировать их десяток раз при сборке больших подписок.
+func (m *Matcher) reserve(domains, namespaces, suffixes int) {
+	if domains > 0 && m.domains == nil {
+		m.domains = make(map[string]intID.ID, domains)
+	}
+	if namespaces > 0 && m.namespaces == nil {
+		m.namespaces = make(map[string]intID.ID, namespaces)
+	}
+	if suffixes > 0 && m.suffixes == nil {
+		m.suffixes = make(map[string]intID.ID, suffixes)
+	}
+}
+
+// suffixWildcard выделяет суффикс из wildcard-правила вида "*<суффикс>", которое попадает в индекс suffixes.
+func suffixWildcard(rule string) (string, bool) {
+	suffix, ok := strings.CutPrefix(rule, "*")
+	return suffix, ok && !strings.ContainsAny(suffix, "*?")
+}
+
 // add добавляет правило в индекс, а если индекс его не ускоряет — в
 // patterns, где оно проверяется через models.Rule.IsMatch.
 func (m *Matcher) add(id intID.ID, ruleType, rule string) {
@@ -112,7 +132,7 @@ func (m *Matcher) add(id intID.ID, ruleType, rule string) {
 		put(&m.namespaces, strings.ToLower(rule), id)
 		return
 	case models.RuleTypeWildcard:
-		if suffix, ok := strings.CutPrefix(rule, "*"); ok && !strings.ContainsAny(suffix, "*?") {
+		if suffix, ok := suffixWildcard(rule); ok {
 			put(&m.suffixes, strings.ToLower(suffix), id)
 			return
 		}
