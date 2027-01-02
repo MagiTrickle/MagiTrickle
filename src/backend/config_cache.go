@@ -13,12 +13,20 @@ import (
 	"os"
 
 	"magitrickle/models"
+
+	"github.com/rs/zerolog/log"
+	"golang.org/x/sys/unix"
 )
 
 const (
 	subCacheExt        = ".bin"
 	subCacheHeaderSize = 48
 	subCacheChunkRules = 512
+
+	// Минимальный и максимальный запас свободного места (10% ФС в этих границах),
+	// ниже которого запись временного кэша подписок пропускается, чтобы не забить /tmp.
+	subCacheReserveMin uint64 = 4 * 1024 * 1024
+	subCacheReserveMax uint64 = 16 * 1024 * 1024
 
 	// Ограничения на чтении защищают от OOM на битом заголовке в /tmp.
 	maxSubCacheRules         = 4_000_000
@@ -440,4 +448,67 @@ func readSubscriptionCache(path string) (lastUpdate uint32, bodyHash [32]byte, r
 
 	h.Sum(rawHash[:0])
 	return lastUpdate, bodyHash, rules, rawHash, nil
+}
+
+var subCacheFSStats = func(dir string) (total, avail uint64, err error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return 0, 0, err
+	}
+	bsize := st.Frsize
+	if bsize <= 0 {
+		bsize = st.Bsize
+	}
+	if bsize <= 0 {
+		return 0, 0, nil
+	}
+	unit := uint64(bsize)
+	return st.Blocks * unit, st.Bavail * unit, nil
+}
+
+func estimateSubCacheBytes(sub *models.Subscription) uint64 {
+	var count, ruleBytes uint64
+	for _, r := range sub.Rules {
+		if r == nil {
+			continue
+		}
+		count++
+		ruleBytes += uint64(len(r.Rule))
+	}
+	// Заголовок + CRC32 + несжатые 4-байтовые ID + оценка сжатого тела (~50% сырых строк + 64 KiB запаса).
+	return subCacheHeaderSize + 4 + count*4 + ruleBytes/2 + 64*1024
+}
+
+func subCacheHasRoom(dir string, need uint64) (ok bool, avail, required uint64) {
+	total, avail, err := subCacheFSStats(dir)
+	if err != nil || total == 0 {
+		return true, 0, 0
+	}
+	reserve := min(max(total/10, subCacheReserveMin), subCacheReserveMax)
+	if need > math.MaxUint64-reserve {
+		return false, avail, math.MaxUint64
+	}
+	required = need + reserve
+	return avail >= required, avail, required
+}
+
+// writeSubscriptionCacheFile пишет сжатый кэш подписки, если на ФС достаточно
+// свободного места. При нехватке места удаляет устаревший кэш этой подписки,
+// логирует предупреждение и возвращает written=false, err=nil.
+func writeSubscriptionCacheFile(subCacheDir, cachePath string, sub *models.Subscription) (bool, error) {
+	if ok, avail, required := subCacheHasRoom(subCacheDir, estimateSubCacheBytes(sub)); !ok {
+		log.Warn().
+			Str("subscription", sub.ID.String()).
+			Uint64("availBytes", avail).
+			Uint64("requiredBytes", required).
+			Msg("skipping subscription cache write: insufficient free space")
+		_ = os.Remove(cachePath)
+		return false, nil
+	}
+	if err := writeFileAtomicStreamOpt(cachePath, 0600, false, func(w io.Writer) error {
+		return writeSubscriptionCache(w, sub)
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }

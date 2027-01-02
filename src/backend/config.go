@@ -460,43 +460,17 @@ func (a *App) saveConfigDirLocked(dir string, appCfg *models.AppConfig, groups [
 	}
 	activeFiles := make(map[string]struct{}, len(subs))
 	activeIDs := make(map[intID.ID]struct{}, len(subs))
-	syncCacheDir := false
-	cacheDirReady := false
-
 	for _, sub := range subs {
 		if sub == nil || (len(sub.Rules) == 0 && sub.LastUpdate == 0) {
 			continue
 		}
-		name := sub.ID.String() + subCacheExt
-		activeFiles[name] = struct{}{}
+		activeFiles[sub.ID.String()+subCacheExt] = struct{}{}
 		activeIDs[sub.ID] = struct{}{}
-
-		subHash, err := hashSubscriptionCache(sub)
-		if err != nil {
-			return fmt.Errorf("failed to hash subscription %s cache: %w", sub.ID, err)
-		}
-		cachePath := filepath.Join(subCacheDir, name)
-		prevStamp, hasPrev := a.savedState.subs[sub.ID]
-		if matchesDiskStamp(cachePath, subHash, prevStamp, hasPrev) {
-			continue
-		}
-
-		if !cacheDirReady {
-			if err := os.MkdirAll(subCacheDir, 0700); err != nil {
-				return fmt.Errorf("failed to create subscription cache folder: %w", err)
-			}
-			cacheDirReady = true
-		}
-		if err := writeFileAtomicStreamOpt(cachePath, 0600, false, func(w io.Writer) error {
-			return writeSubscriptionCache(w, sub)
-		}); err != nil {
-			return fmt.Errorf("failed to write subscription %s cache: %w", sub.ID, err)
-		}
-		a.savedState.subs[sub.ID] = stampForPath(cachePath, subHash)
-		syncCacheDir = true
 	}
 
-	// Удаляем устаревшие файлы кэша для удалённых/сброшенных подписок и осиротевшие .tmp от прошлых сбоев.
+	syncCacheDir := false
+	// Удаляем устаревшие файлы удалённых/сброшенных подписок и осиротевшие .tmp до записи новых,
+	// чтобы освободить место в /tmp перед проверкой Statfs.
 	if entries, err := os.ReadDir(subCacheDir); err == nil {
 		for _, entry := range entries {
 			if entry.IsDir() {
@@ -517,6 +491,41 @@ func (a *App) saveConfigDirLocked(dir string, appCfg *models.AppConfig, groups [
 	for id := range a.savedState.subs {
 		if _, keep := activeIDs[id]; !keep {
 			delete(a.savedState.subs, id)
+		}
+	}
+
+	cacheDirReady := false
+	for _, sub := range subs {
+		if sub == nil || (len(sub.Rules) == 0 && sub.LastUpdate == 0) {
+			continue
+		}
+		name := sub.ID.String() + subCacheExt
+
+		subHash, err := hashSubscriptionCache(sub)
+		if err != nil {
+			return fmt.Errorf("failed to hash subscription %s cache: %w", sub.ID, err)
+		}
+		cachePath := filepath.Join(subCacheDir, name)
+		prevStamp, hasPrev := a.savedState.subs[sub.ID]
+		if matchesDiskStamp(cachePath, subHash, prevStamp, hasPrev) {
+			continue
+		}
+
+		if !cacheDirReady {
+			if err := os.MkdirAll(subCacheDir, 0700); err != nil {
+				return fmt.Errorf("failed to create subscription cache folder: %w", err)
+			}
+			cacheDirReady = true
+		}
+		written, err := writeSubscriptionCacheFile(subCacheDir, cachePath, sub)
+		if err != nil {
+			return fmt.Errorf("failed to write subscription %s cache: %w", sub.ID, err)
+		}
+		if written {
+			a.savedState.subs[sub.ID] = stampForPath(cachePath, subHash)
+			syncCacheDir = true
+		} else {
+			delete(a.savedState.subs, sub.ID)
 		}
 	}
 

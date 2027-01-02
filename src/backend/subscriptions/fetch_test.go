@@ -236,4 +236,16 @@ func TestFetchAndRefreshSkipsParseOnMatchingBodyHash(t *testing.T) {
 	if !changed || gotHash != wantHash2 || len(got) != 2 || got[0] != rules[0] || got[1].Rule != "gamma.example.com" {
 		t.Fatalf("changed fetch = (changed=%v, hash=%x, got=%+v)", changed, gotHash, got)
 	}
+
+	// Body larger than maxBodyHashBufBytes falls back to streaming parse while still computing full SHA-256.
+	origLimit := maxBodyHashBufBytes
+	maxBodyHashBufBytes = 16
+	t.Cleanup(func() { maxBodyHashBufBytes = origLimit })
+	got, gotHash, changed, err = FetchAndRefresh(context.Background(), server.URL, "", got, wantHash2)
+	if err != nil {
+		t.Fatalf("oversize streaming fallback: %v", err)
+	}
+	if changed || gotHash != wantHash2 || len(got) != 2 {
+		t.Fatalf("oversize streaming fallback = (changed=%v, hash=%x, len=%d), want (false, %x, 2)", changed, gotHash, len(got), wantHash2)
+	}
 }

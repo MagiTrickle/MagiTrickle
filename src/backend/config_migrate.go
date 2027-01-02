@@ -148,23 +148,26 @@ func (a *App) migrateLegacyConfigIfNeeded(dir string) error {
 	}
 
 	subCacheDir := a.subCacheDirPath()
+	cacheDirReady := false
 	syncCacheDir := false
 	for _, sub := range subs {
 		if len(sub.Rules) == 0 && sub.LastUpdate == 0 {
 			continue
 		}
-		if !syncCacheDir {
+		if !cacheDirReady {
 			if err := os.MkdirAll(subCacheDir, 0700); err != nil {
 				return fmt.Errorf("failed to create subscription cache folder: %w", err)
 			}
+			cacheDirReady = true
 		}
 		cachePath := filepath.Join(subCacheDir, sub.ID.String()+subCacheExt)
-		if err := writeFileAtomicStreamOpt(cachePath, 0600, false, func(w io.Writer) error {
-			return writeSubscriptionCache(w, sub)
-		}); err != nil {
+		written, err := writeSubscriptionCacheFile(subCacheDir, cachePath, sub)
+		if err != nil {
 			return fmt.Errorf("failed to write migrated subscription %s cache: %w", sub.ID, err)
 		}
-		syncCacheDir = true
+		if written {
+			syncCacheDir = true
+		}
 	}
 	if syncCacheDir {
 		syncDirBestEffort(subCacheDir)

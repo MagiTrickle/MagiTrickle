@@ -3,6 +3,7 @@ package magitrickle
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -194,6 +195,63 @@ func TestSubscriptionCacheRejectsCorruption(t *testing.T) {
 				t.Fatalf("readSubscriptionCache(%s) succeeded, want error", name)
 			}
 		})
+	}
+}
+
+func TestSubscriptionCacheSpaceCheck(t *testing.T) {
+	orig := subCacheFSStats
+	t.Cleanup(func() { subCacheFSStats = orig })
+
+	dir := t.TempDir()
+	sub := &models.Subscription{
+		ID:         intID.ID{0x12, 0x34, 0x56, 0x78},
+		LastUpdate: 1767200000,
+		Rules: []*models.SubscriptionRule{
+			{ID: intID.ID{1}, Type: models.RuleTypeNamespace, Rule: "example.com", Enable: true},
+		},
+	}
+	cachePath := filepath.Join(dir, sub.ID.String()+subCacheExt)
+
+	// Enough room: writes cache normally.
+	subCacheFSStats = func(string) (uint64, uint64, error) {
+		return 64 * 1024 * 1024, 20 * 1024 * 1024, nil
+	}
+	written, err := writeSubscriptionCacheFile(dir, cachePath, sub)
+	if err != nil || !written {
+		t.Fatalf("with enough space: written=%v err=%v, want true, nil", written, err)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("expected cache file to exist: %v", err)
+	}
+
+	// Low space (below 4 MiB reserve on 32 MiB tmpfs): skips write and removes stale cache file.
+	subCacheFSStats = func(string) (uint64, uint64, error) {
+		return 32 * 1024 * 1024, 2 * 1024 * 1024, nil
+	}
+	written, err = writeSubscriptionCacheFile(dir, cachePath, sub)
+	if err != nil || written {
+		t.Fatalf("with low space: written=%v err=%v, want false, nil", written, err)
+	}
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("stale cache file was not removed on low space: err=%v", err)
+	}
+
+	// Large disk (500 GiB) with 40 GiB free (8% < 10%) still succeeds because reserve caps at 16 MiB.
+	subCacheFSStats = func(string) (uint64, uint64, error) {
+		return 500 * 1024 * 1024 * 1024, 40 * 1024 * 1024 * 1024, nil
+	}
+	written, err = writeSubscriptionCacheFile(dir, cachePath, sub)
+	if err != nil || !written {
+		t.Fatalf("on large disk with 40 GiB free: written=%v err=%v, want true, nil", written, err)
+	}
+
+	// statfs error fails open so cache writing still works on unsupported filesystems.
+	subCacheFSStats = func(string) (uint64, uint64, error) {
+		return 0, 0, errors.New("statfs unsupported")
+	}
+	written, err = writeSubscriptionCacheFile(dir, cachePath, sub)
+	if err != nil || !written {
+		t.Fatalf("on statfs error: written=%v err=%v, want true, nil", written, err)
 	}
 }
 
