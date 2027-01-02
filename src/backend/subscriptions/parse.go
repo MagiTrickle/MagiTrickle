@@ -87,7 +87,13 @@ func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule, overrides
 				continue
 			}
 
-			line := string(part)
+			current := existingByRule[string(part)]
+			var line string
+			if current != nil {
+				line = current.Rule
+			} else {
+				line = string(part)
+			}
 			ruleType := detectSubscriptionRuleType(line)
 			if ruleType == "" {
 				continue
@@ -98,7 +104,6 @@ func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule, overrides
 			}
 			seenRules[key] = struct{}{}
 
-			current := existingByRule[line]
 			if current != nil && !current.ID.IsZero() && current.Type != "" {
 				if _, dup := usedRuleIDs[current.ID]; !dup {
 					usedRuleIDs[current.ID] = struct{}{}

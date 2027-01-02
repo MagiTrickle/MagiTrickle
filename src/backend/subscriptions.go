@@ -85,8 +85,10 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 	}
 	existingRules := sub.Rules
 	var existingOverrides []models.SubscriptionOverride
+	var expectedBodyHash [32]byte
 	if fetchURL == sub.URL {
 		existingOverrides = sub.Overrides
+		expectedBodyHash = sub.BodyHash
 	}
 	a.stateMu.RUnlock()
 
@@ -94,7 +96,7 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionInvalid
 	}
 
-	refreshed, rulesChanged, err := subscriptions.FetchAndRefresh(ctx, fetchURL, fetchInterface, existingRules, existingOverrides)
+	refreshed, bodyHash, rulesChanged, err := subscriptions.FetchAndRefresh(ctx, fetchURL, fetchInterface, existingRules, expectedBodyHash, existingOverrides)
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %w", app.ErrSubscriptionFetch, err)
 	}
@@ -118,6 +120,7 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 	updated := current.Clone()
 	updated.URL = fetchURL
 	updated.LastCheck = nowSeconds
+	updated.BodyHash = bodyHash
 	if urlChanged {
 		updated.Overrides = nil
 	}
@@ -182,7 +185,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		if ctx.Err() != nil {
 			break
 		}
-		refreshed, changed, err := subscriptions.FetchAndRefresh(ctx, sub.URL, sub.FetchInterface, sub.Rules, sub.Overrides)
+		refreshed, bodyHash, changed, err := subscriptions.FetchAndRefresh(ctx, sub.URL, sub.FetchInterface, sub.Rules, sub.BodyHash, sub.Overrides)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -206,6 +209,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		}
 		updated := a.subscriptions[idx].Clone()
 		updated.LastCheck = nowSeconds
+		updated.BodyHash = bodyHash
 		if changed {
 			updated.Rules = refreshed
 			updated.LastUpdate = nowSeconds
@@ -269,6 +273,7 @@ func (a *App) publishSubscriptionsLocked(subscriptions []*models.Subscription, r
 // скачивания, пока правила и URL подписки не менялись.
 func sameFetchInput(current, fetched *models.Subscription) bool {
 	return current.URL == fetched.URL &&
+		current.BodyHash == fetched.BodyHash &&
 		slices.Equal(current.Rules, fetched.Rules) &&
 		slices.EqualFunc(current.Overrides, fetched.Overrides, models.SubscriptionOverride.Equal)
 }

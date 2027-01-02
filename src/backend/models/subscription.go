@@ -41,6 +41,7 @@ type Subscription struct {
 	Interval       uint32                 `yaml:"interval"`
 	LastUpdate     uint32                 `yaml:"-"`
 	LastCheck      uint32                 `yaml:"-"`
+	BodyHash       [32]byte               `yaml:"-"`
 	Overrides      []SubscriptionOverride `yaml:"overrides,omitempty"`
 	Rules          []*SubscriptionRule    `yaml:"-"`
 }

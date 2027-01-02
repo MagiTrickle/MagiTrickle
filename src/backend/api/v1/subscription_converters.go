@@ -61,12 +61,30 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 		}
 		sub.Rules = newRules
 		sub.Overrides = subscriptions.SyncOverrides(prevOverrides, newRules)
+		if existing != nil && existing.URL == req.URL && sameRulePatterns(existing.Rules, newRules) {
+			sub.BodyHash = existing.BodyHash
+		}
 	} else if existing != nil {
 		sub.Rules = existing.Rules
 		sub.Overrides = slices.Clone(prevOverrides)
+		if existing.URL == req.URL {
+			sub.BodyHash = existing.BodyHash
+		}
 	}
 
 	return sub, nil
+}
+
+func sameRulePatterns(prev, next []*models.SubscriptionRule) bool {
+	if len(prev) != len(next) {
+		return false
+	}
+	for i := range prev {
+		if prev[i] == nil || next[i] == nil || prev[i].Rule != next[i].Rule || next[i].Type == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // SubscriptionRuleFromReq строит правило подписки из запроса. ID берётся из

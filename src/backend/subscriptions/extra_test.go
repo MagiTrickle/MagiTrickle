@@ -182,5 +182,5 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 		t.Fatal("bad redirect location succeeded")
 	}
 	// Dial via lo exercises SO_BINDTODEVICE control callback (succeeds as root or fails cleanly with EPERM).
-	_, _, _ = FetchAndRefresh(context.Background(), srv.URL+"/final", "lo", nil)
+	_, _, _, _ = FetchAndRefresh(context.Background(), srv.URL+"/final", "lo", nil, [32]byte{})
 }

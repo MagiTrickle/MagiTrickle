@@ -17,7 +17,7 @@ import (
 
 const (
 	subCacheExt        = ".bin"
-	subCacheHeaderSize = 16
+	subCacheHeaderSize = 48
 	subCacheChunkRules = 512
 
 	// Ограничения на чтении защищают от OOM на битом заголовке в /tmp.
@@ -39,7 +39,7 @@ const (
 var subCacheMagic = [4]byte{'M', 'T', 0, 1}
 
 // Формат файла кэша подписки (BinCol + flate.BestSpeed):
-//   - Заголовок (16 байт): magic "MT\x00\x01" (4) | LastUpdate uint32 LE (4) | Count uint32 LE (4) | TotalRuleBytes uint32 LE (4)
+//   - Заголовок (48 байт): magic "MT\x00\x01" (4) | LastUpdate uint32 LE (4) | Count uint32 LE (4) | TotalRuleBytes uint32 LE (4) | BodyHash [32]byte (32)
 //   - Колонка 1 (несжатая): Count * 4 байт сырых ID правил (случайные ID не сжимаются и не засоряют LZ77-словарь)
 //   - Поток flate (BestSpeed):
 //       Колонка 2: Count байт флагов (bit 7 = Enable, bits 0..6 = код типа; если 0x7f, следом идут uvarint+bytes кастомных типов)
@@ -112,12 +112,13 @@ func scanSubCacheStats(rules []*models.SubscriptionRule) (count, totalRuleBytes 
 	return uint32(totalCount), uint32(totalBytes), hasCustomTypes, nil
 }
 
-func encodeSubCacheHeader(lastUpdate, count, totalRuleBytes uint32) [subCacheHeaderSize]byte {
+func encodeSubCacheHeader(lastUpdate, count, totalRuleBytes uint32, bodyHash [32]byte) [subCacheHeaderSize]byte {
 	var hdr [subCacheHeaderSize]byte
 	copy(hdr[0:4], subCacheMagic[:])
 	binary.LittleEndian.PutUint32(hdr[4:8], lastUpdate)
 	binary.LittleEndian.PutUint32(hdr[8:12], count)
 	binary.LittleEndian.PutUint32(hdr[12:16], totalRuleBytes)
+	copy(hdr[16:48], bodyHash[:])
 	return hdr
 }
 
@@ -174,7 +175,7 @@ func writeSubCacheBody(bw *bufio.Writer, rules []*models.SubscriptionRule, hasCu
 
 func hashSubscriptionCache(sub *models.Subscription) ([32]byte, error) {
 	h := sha256.New()
-	if err := writeSubscriptionCacheRaw(h, sub.LastUpdate, sub.Rules); err != nil {
+	if err := writeSubscriptionCacheRaw(h, sub.LastUpdate, sub.BodyHash, sub.Rules); err != nil {
 		return [32]byte{}, err
 	}
 	var sum [32]byte
@@ -182,13 +183,13 @@ func hashSubscriptionCache(sub *models.Subscription) ([32]byte, error) {
 	return sum, nil
 }
 
-func writeSubscriptionCacheRaw(w io.Writer, lastUpdate uint32, rules []*models.SubscriptionRule) error {
+func writeSubscriptionCacheRaw(w io.Writer, lastUpdate uint32, bodyHash [32]byte, rules []*models.SubscriptionRule) error {
 	count, totalRuleBytes, hasCustomTypes, err := scanSubCacheStats(rules)
 	if err != nil {
 		return err
 	}
 	bw := bufio.NewWriterSize(w, 32*1024)
-	hdr := encodeSubCacheHeader(lastUpdate, count, totalRuleBytes)
+	hdr := encodeSubCacheHeader(lastUpdate, count, totalRuleBytes, bodyHash)
 	if _, err := bw.Write(hdr[:]); err != nil {
 		return err
 	}
@@ -215,7 +216,7 @@ func writeSubscriptionCache(w io.Writer, sub *models.Subscription) error {
 	bw := bufio.NewWriterSize(w, 32*1024)
 	crc := crc32.NewIEEE()
 
-	hdr := encodeSubCacheHeader(sub.LastUpdate, count, totalRuleBytes)
+	hdr := encodeSubCacheHeader(sub.LastUpdate, count, totalRuleBytes, sub.BodyHash)
 	_, _ = crc.Write(hdr[:])
 	if _, err := bw.Write(hdr[:]); err != nil {
 		return err
@@ -256,10 +257,10 @@ func writeSubscriptionCache(w io.Writer, sub *models.Subscription) error {
 	return bw.Flush()
 }
 
-func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.SubscriptionRule, rawHash [32]byte, err error) {
+func readSubscriptionCache(path string) (lastUpdate uint32, bodyHash [32]byte, rules []*models.SubscriptionRule, rawHash [32]byte, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, nil, [32]byte{}, err
+		return 0, [32]byte{}, nil, [32]byte{}, err
 	}
 	defer f.Close()
 
@@ -270,18 +271,19 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 
 	var hdr [subCacheHeaderSize]byte
 	if _, err := io.ReadFull(fbr, hdr[:]); err != nil {
-		return 0, nil, [32]byte{}, fmt.Errorf("failed to read cache header: %w", err)
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read cache header: %w", err)
 	}
 	if [4]byte(hdr[0:4]) != subCacheMagic {
-		return 0, nil, [32]byte{}, fmt.Errorf("unsupported subscription cache magic %x", hdr[0:4])
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("unsupported subscription cache magic %x", hdr[0:4])
 	}
 	_, _ = both.Write(hdr[:])
 
 	lastUpdate = binary.LittleEndian.Uint32(hdr[4:8])
 	count := binary.LittleEndian.Uint32(hdr[8:12])
 	totalRuleBytes := binary.LittleEndian.Uint32(hdr[12:16])
+	copy(bodyHash[:], hdr[16:48])
 	if count > maxSubCacheRules || totalRuleBytes > maxSubCacheRuleBytes {
-		return 0, nil, [32]byte{}, fmt.Errorf("subscription cache bounds exceeded: rules=%d bytes=%d", count, totalRuleBytes)
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("subscription cache bounds exceeded: rules=%d bytes=%d", count, totalRuleBytes)
 	}
 
 	var slab []models.SubscriptionRule
@@ -299,7 +301,7 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 		}
 		buf := idChunk[:n*4]
 		if _, err := io.ReadFull(fbr, buf); err != nil {
-			return 0, nil, [32]byte{}, fmt.Errorf("failed to read cache ids: %w", err)
+			return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read cache ids: %w", err)
 		}
 		_, _ = both.Write(buf)
 		for j := uint32(0); j < n; j++ {
@@ -326,7 +328,7 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 		}
 		buf := flagChunk[:n]
 		if _, err := io.ReadFull(br, buf); err != nil {
-			return 0, nil, [32]byte{}, fmt.Errorf("failed to read cache flags: %w", err)
+			return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read cache flags: %w", err)
 		}
 		for j := uint32(0); j < n; j++ {
 			idx := start + j
@@ -338,7 +340,7 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 			} else {
 				t, ok := decodeCacheRuleType(code)
 				if !ok {
-					return 0, nil, [32]byte{}, fmt.Errorf("invalid rule type code %d", code)
+					return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("invalid rule type code %d", code)
 				}
 				slab[idx].Type = t
 			}
@@ -351,16 +353,16 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 		for _, idx := range customIdx {
 			tlen, err := binary.ReadUvarint(br)
 			if err != nil {
-				return 0, nil, [32]byte{}, fmt.Errorf("failed to read custom rule type length: %w", err)
+				return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read custom rule type length: %w", err)
 			}
 			if tlen > maxSubCacheCustomTypeLen {
-				return 0, nil, [32]byte{}, fmt.Errorf("custom rule type length %d exceeds limit", tlen)
+				return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("custom rule type length %d exceeds limit", tlen)
 			}
 			if cap(tmp) < int(tlen) {
 				tmp = make([]byte, tlen)
 			}
 			if _, err := io.ReadFull(br, tmp[:tlen]); err != nil {
-				return 0, nil, [32]byte{}, fmt.Errorf("failed to read custom rule type: %w", err)
+				return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read custom rule type: %w", err)
 			}
 			slab[idx].Type = string(tmp[:tlen])
 		}
@@ -375,16 +377,16 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 	for i := uint32(0); i < count; i++ {
 		l, err := binary.ReadUvarint(br)
 		if err != nil {
-			return 0, nil, [32]byte{}, fmt.Errorf("failed to read rule length: %w", err)
+			return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read rule length: %w", err)
 		}
 		sumLens += l
 		if sumLens > uint64(totalRuleBytes) {
-			return 0, nil, [32]byte{}, fmt.Errorf("rule lengths exceed header byte count")
+			return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("rule lengths exceed header byte count")
 		}
 		ruleLens[i] = uint32(l)
 	}
 	if sumLens != uint64(totalRuleBytes) {
-		return 0, nil, [32]byte{}, fmt.Errorf("rule bytes mismatch: got %d, want %d", sumLens, totalRuleBytes)
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("rule bytes mismatch: got %d, want %d", sumLens, totalRuleBytes)
 	}
 
 	// Колонка 4: чанкованные строковые арены (по 512 правил — минимум аллокаций
@@ -403,7 +405,7 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 			chunkBuf = make([]byte, chunkBytes)
 		}
 		if _, err := io.ReadFull(br, chunkBuf[:chunkBytes]); err != nil {
-			return 0, nil, [32]byte{}, fmt.Errorf("failed to read rule data: %w", err)
+			return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read rule data: %w", err)
 		}
 		chunkStr := string(chunkBuf[:chunkBytes])
 		off := uint32(0)
@@ -417,25 +419,25 @@ func readSubscriptionCache(path string) (lastUpdate uint32, rules []*models.Subs
 	// Дочитываем flate до EOF, чтобы убедиться в отсутствии лишних данных внутри потока.
 	if n, err := br.Read(flagChunk[:1]); n != 0 || !errors.Is(err, io.EOF) {
 		if err == nil {
-			return 0, nil, [32]byte{}, fmt.Errorf("unexpected trailing data in compressed cache stream")
+			return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("unexpected trailing data in compressed cache stream")
 		}
-		return 0, nil, [32]byte{}, fmt.Errorf("corrupted compressed cache stream: %w", err)
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("corrupted compressed cache stream: %w", err)
 	}
 	if err := fr.Close(); err != nil {
-		return 0, nil, [32]byte{}, fmt.Errorf("corrupted compressed cache: %w", err)
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("corrupted compressed cache: %w", err)
 	}
 
 	var trailer [4]byte
 	if _, err := io.ReadFull(fbr, trailer[:]); err != nil {
-		return 0, nil, [32]byte{}, fmt.Errorf("failed to read cache crc32: %w", err)
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("failed to read cache crc32: %w", err)
 	}
 	if binary.LittleEndian.Uint32(trailer[:]) != crc.Sum32() {
-		return 0, nil, [32]byte{}, fmt.Errorf("subscription cache crc32 mismatch")
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("subscription cache crc32 mismatch")
 	}
 	if _, err := fbr.ReadByte(); !errors.Is(err, io.EOF) {
-		return 0, nil, [32]byte{}, fmt.Errorf("unexpected trailing bytes after cache trailer")
+		return 0, [32]byte{}, nil, [32]byte{}, fmt.Errorf("unexpected trailing bytes after cache trailer")
 	}
 
 	h.Sum(rawHash[:0])
-	return lastUpdate, rules, rawHash, nil
+	return lastUpdate, bodyHash, rules, rawHash, nil
 }

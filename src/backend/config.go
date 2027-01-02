@@ -192,7 +192,7 @@ func (a *App) loadConfigDir(dir string) error {
 			continue
 		}
 		cachePath := filepath.Join(subCacheDir, sub.ID.String()+subCacheExt)
-		lastUpdate, cachedRules, rawHash, err := readSubscriptionCache(cachePath)
+		lastUpdate, bodyHash, cachedRules, rawHash, err := readSubscriptionCache(cachePath)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				log.Warn().Err(err).Str("subscription", sub.ID.String()).Str("path", cachePath).
@@ -201,6 +201,7 @@ func (a *App) loadConfigDir(dir string) error {
 			continue
 		}
 		sub.LastUpdate = lastUpdate
+		sub.BodyHash = bodyHash
 		sub.Rules = cachedRules
 		loadedSubStamps[sub.ID] = stampForPath(cachePath, rawHash)
 	}
@@ -495,14 +496,19 @@ func (a *App) saveConfigDirLocked(dir string, appCfg *models.AppConfig, groups [
 		syncCacheDir = true
 	}
 
-	// Удаляем устаревшие файлы кэша для удалённых или сброшенных подписок.
+	// Удаляем устаревшие файлы кэша для удалённых/сброшенных подписок и осиротевшие .tmp от прошлых сбоев.
 	if entries, err := os.ReadDir(subCacheDir); err == nil {
 		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), subCacheExt) {
+			if entry.IsDir() {
 				continue
 			}
-			if _, keep := activeFiles[entry.Name()]; !keep {
-				if removeErr := os.Remove(filepath.Join(subCacheDir, entry.Name())); removeErr == nil {
+			name := entry.Name()
+			isStaleTmp := strings.HasSuffix(name, ".tmp")
+			if !isStaleTmp && !strings.HasSuffix(name, subCacheExt) {
+				continue
+			}
+			if _, keep := activeFiles[name]; !keep {
+				if removeErr := os.Remove(filepath.Join(subCacheDir, name)); removeErr == nil {
 					syncCacheDir = true
 				}
 			}

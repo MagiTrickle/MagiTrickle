@@ -1,7 +1,9 @@
 package subscriptions
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -36,18 +38,44 @@ func FetchList(rawURL, iface string) (string, error) {
 	return string(data), nil
 }
 
-// FetchAndRefresh скачивает список по URL и потоково обновляет правила подписки.
-func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule, overrides ...[]models.SubscriptionOverride) (refreshed []*models.SubscriptionRule, changed bool, err error) {
+// FetchAndRefresh скачивает список по URL и обновляет правила подписки.
+// Если передан ненулевой expectedBodyHash и SHA-256 скачанного тела с ним
+// совпадает, разбор пропускается и возвращаются прежние правила без изменений.
+func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule, expectedBodyHash [32]byte, overrides ...[]models.SubscriptionOverride) (refreshed []*models.SubscriptionRule, bodyHash [32]byte, changed bool, err error) {
 	var ov []models.SubscriptionOverride
 	if len(overrides) > 0 {
 		ov = overrides[0]
 	}
 	err = fetchStream(ctx, rawURL, iface, maxFetchBytes, func(r io.Reader) error {
+		if expectedBodyHash == ([32]byte{}) {
+			h := sha256.New()
+			var parseErr error
+			refreshed, changed, parseErr = parseAndRefresh(io.TeeReader(r, h), existing, ov)
+			if parseErr != nil {
+				return parseErr
+			}
+			h.Sum(bodyHash[:0])
+			return nil
+		}
+
+		data, readErr := io.ReadAll(r)
+		if readErr != nil {
+			return readErr
+		}
+		if int64(len(data)) > maxFetchBytes {
+			return nil
+		}
+		bodyHash = sha256.Sum256(data)
+		if bodyHash == expectedBodyHash {
+			refreshed = existing
+			changed = false
+			return nil
+		}
 		var parseErr error
-		refreshed, changed, parseErr = parseAndRefresh(r, existing, ov)
+		refreshed, changed, parseErr = parseAndRefresh(bytes.NewReader(data), existing, ov)
 		return parseErr
 	})
-	return refreshed, changed, err
+	return refreshed, bodyHash, changed, err
 }
 
 func fetchStream(ctx context.Context, rawURL, iface string, maxBytes int64, consume func(io.Reader) error) error {

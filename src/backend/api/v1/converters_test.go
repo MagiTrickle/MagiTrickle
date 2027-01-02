@@ -277,6 +277,62 @@ func TestSubscriptionFromReqResetsTimestampsOnURLChange(t *testing.T) {
 	}
 }
 
+func TestSubscriptionFromReqBodyHashLifecycle(t *testing.T) {
+	id := intID.ID{1, 2, 3, 4}
+	ruleID := intID.ID{9, 8, 7, 6}
+	hash := [32]byte{0xaa, 0xbb, 0xcc}
+	existing := &models.Subscription{
+		ID:       id,
+		URL:      "https://example.com/list.txt",
+		BodyHash: hash,
+		Rules: []*models.SubscriptionRule{
+			{ID: ruleID, Rule: "a.example", Type: models.RuleTypeNamespace, Enable: true},
+		},
+	}
+
+	// Metadata-only edit (nil rules) preserves BodyHash.
+	metaOnly, err := SubscriptionFromReq(types.SubscriptionReq{ID: &id, Name: "renamed", URL: existing.URL}, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metaOnly.BodyHash != hash {
+		t.Fatalf("meta-only edit cleared BodyHash: got %x", metaOnly.BodyHash)
+	}
+
+	// Toggling Enable/Type on the same rule patterns preserves BodyHash.
+	sameRules := []types.SubscriptionRuleReq{{ID: &ruleID, Rule: "a.example", Type: models.RuleTypeDomain, Enable: false}}
+	overrideEdit, err := SubscriptionFromReq(types.SubscriptionReq{
+		ID: &id, URL: existing.URL, SubscriptionRulesReq: types.SubscriptionRulesReq{Rules: &sameRules},
+	}, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overrideEdit.BodyHash != hash {
+		t.Fatalf("override edit cleared BodyHash: got %x", overrideEdit.BodyHash)
+	}
+
+	// Adding/removing/renaming a rule clears BodyHash so next sync re-parses from upstream.
+	editedRules := []types.SubscriptionRuleReq{{ID: &ruleID, Rule: "b.example", Type: models.RuleTypeNamespace, Enable: true}}
+	ruleEdit, err := SubscriptionFromReq(types.SubscriptionReq{
+		ID: &id, URL: existing.URL, SubscriptionRulesReq: types.SubscriptionRulesReq{Rules: &editedRules},
+	}, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ruleEdit.BodyHash != ([32]byte{}) {
+		t.Fatalf("rule edit kept BodyHash: got %x", ruleEdit.BodyHash)
+	}
+
+	// Changing URL clears BodyHash.
+	urlEdit, err := SubscriptionFromReq(types.SubscriptionReq{ID: &id, URL: "https://other.example/list.txt"}, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if urlEdit.BodyHash != ([32]byte{}) {
+		t.Fatalf("URL change kept BodyHash: got %x", urlEdit.BodyHash)
+	}
+}
+
 type priorityTestApp struct {
 	app.Main
 	groups []*models.Group

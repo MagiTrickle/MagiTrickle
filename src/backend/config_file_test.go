@@ -659,3 +659,54 @@ func TestDefaultSubCacheDirIsInTempDir(t *testing.T) {
 		t.Errorf("subCacheDirPath() = %q, want %q", got, want)
 	}
 }
+
+func TestSubCachePersistsBodyHashAndSweepsStaleTmp(t *testing.T) {
+	oldVer := constant.Version
+	constant.Version = "0.9.0"
+	t.Cleanup(func() { constant.Version = oldVer })
+
+	dir := t.TempDir()
+	a := &App{stateDir: dir}
+	defaults := constant.DefaultAppConfig
+	a.config.Store(&defaults)
+	if err := a.LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+
+	subID := intID.ID{0xca, 0xfe, 0xba, 0xbe}
+	wantHash := [32]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	if err := a.ReplaceSubscriptions([]*models.Subscription{
+		{
+			ID: subID, Name: "Hashed", Interface: "wg0", Enable: true,
+			Priority: models.DefaultSubscriptionPriority, URL: "https://example.com/list.txt",
+			Interval: 3600, LastUpdate: 1700000123, BodyHash: wantHash,
+			Rules: []*models.SubscriptionRule{{ID: intID.ID{1}, Rule: "a.example", Type: models.RuleTypeNamespace, Enable: true}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SaveConfig(); err != nil {
+		t.Fatal(err)
+	}
+
+	staleTmp := filepath.Join(a.subCacheDirPath(), subID.String()+".bin.12345.tmp")
+	if err := os.WriteFile(staleTmp, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SaveConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staleTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale temp file %s was not removed: %v", staleTmp, err)
+	}
+
+	b := &App{stateDir: dir}
+	defaults2 := constant.DefaultAppConfig
+	b.config.Store(&defaults2)
+	if err := b.LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Subscriptions()[0].BodyHash; got != wantHash {
+		t.Fatalf("reloaded BodyHash = %x, want %x", got, wantHash)
+	}
+}

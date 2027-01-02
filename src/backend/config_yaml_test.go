@@ -200,9 +200,12 @@ func TestWriteConfigYAMLRoundTrip(t *testing.T) {
 	if err := os.WriteFile(cachePath, cacheBuf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gotTS, gotRules, gotHash, err := readSubscriptionCache(cachePath)
+	gotTS, gotBodyHash, gotRules, gotHash, err := readSubscriptionCache(cachePath)
 	if err != nil {
 		t.Fatalf("readSubscriptionCache: %v", err)
+	}
+	if gotBodyHash != subs[0].BodyHash {
+		t.Errorf("cache bodyHash mismatch: got=%x want=%x", gotBodyHash, subs[0].BodyHash)
 	}
 	wantHash, err := hashSubscriptionCache(subs[0])
 	if err != nil {
@@ -385,7 +388,7 @@ func TestWriteConfigYAMLStreamingAllocations(t *testing.T) {
 
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	if err := writeSubscriptionCacheRaw(io.Discard, 1700000000, subRules); err != nil {
+	if err := writeSubscriptionCacheRaw(io.Discard, 1700000000, [32]byte{}, subRules); err != nil {
 		t.Fatalf("writeSubscriptionCacheRaw: %v", err)
 	}
 	runtime.ReadMemStats(&after)

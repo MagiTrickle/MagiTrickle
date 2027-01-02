@@ -16,16 +16,19 @@ func TestSubscriptionCacheRoundTrip(t *testing.T) {
 	cases := []struct {
 		name       string
 		lastUpdate uint32
+		bodyHash   [32]byte
 		rules      []*models.SubscriptionRule
 	}{
 		{
 			name:       "empty",
 			lastUpdate: 1700000000,
+			bodyHash:   [32]byte{0xe3, 0xb0, 0xc4, 0x42},
 			rules:      nil,
 		},
 		{
 			name:       "all rule types, custom type, nil entries, special chars",
 			lastUpdate: 1767200001,
+			bodyHash:   [32]byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04},
 			rules: []*models.SubscriptionRule{
 				{ID: intID.ID{1, 2, 3, 4}, Type: "", Rule: "empty-type.example", Enable: true},
 				nil,
@@ -65,10 +68,12 @@ func TestSubscriptionCacheRoundTrip(t *testing.T) {
 		cases = append(cases, struct {
 			name       string
 			lastUpdate uint32
+			bodyHash   [32]byte
 			rules      []*models.SubscriptionRule
 		}{
 			name:       fmt.Sprintf("chunk_boundary_%d", n),
 			lastUpdate: uint32(1700000000 + n),
+			bodyHash:   [32]byte{byte(n), byte(n >> 8)},
 			rules:      rules,
 		})
 	}
@@ -76,7 +81,7 @@ func TestSubscriptionCacheRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sub := &models.Subscription{LastUpdate: tc.lastUpdate, Rules: tc.rules}
+			sub := &models.Subscription{LastUpdate: tc.lastUpdate, BodyHash: tc.bodyHash, Rules: tc.rules}
 			var buf bytes.Buffer
 			if err := writeSubscriptionCache(&buf, sub); err != nil {
 				t.Fatalf("writeSubscriptionCache: %v", err)
@@ -87,12 +92,15 @@ func TestSubscriptionCacheRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			gotTS, gotRules, gotHash, err := readSubscriptionCache(path)
+			gotTS, gotBodyHash, gotRules, gotHash, err := readSubscriptionCache(path)
 			if err != nil {
 				t.Fatalf("readSubscriptionCache: %v", err)
 			}
 			if gotTS != tc.lastUpdate {
 				t.Fatalf("lastUpdate = %d, want %d", gotTS, tc.lastUpdate)
+			}
+			if gotBodyHash != tc.bodyHash {
+				t.Fatalf("bodyHash = %x, want %x", gotBodyHash, tc.bodyHash)
 			}
 
 			var wantRules []*models.SubscriptionRule
@@ -155,6 +163,10 @@ func TestSubscriptionCacheRejectsCorruption(t *testing.T) {
 			binary.LittleEndian.PutUint32(b[12:16], maxSubCacheRuleBytes+1)
 			return b
 		}),
+		"flipped bit in body hash": mutate(func(b []byte) []byte {
+			b[20] ^= 0x01
+			return b
+		}),
 		"flipped bit in raw ID": mutate(func(b []byte) []byte {
 			b[subCacheHeaderSize] ^= 0x01
 			return b
@@ -178,7 +190,7 @@ func TestSubscriptionCacheRejectsCorruption(t *testing.T) {
 			if err := os.WriteFile(path, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := readSubscriptionCache(path); err == nil {
+			if _, _, _, _, err := readSubscriptionCache(path); err == nil {
 				t.Fatalf("readSubscriptionCache(%s) succeeded, want error", name)
 			}
 		})
@@ -225,7 +237,7 @@ func BenchmarkSubscriptionCacheBinCol(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				_, got, _, err := readSubscriptionCache(path)
+				_, _, got, _, err := readSubscriptionCache(path)
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -461,6 +461,9 @@ func TestSyncDueSubscriptionsZeroIntervalColdStartAndRetryBackoff(t *testing.T) 
 	if got := a.Subscriptions()[0].Rules; len(got) != 1 || got[0].Rule != "cold.example.com" {
 		t.Fatalf("loaded rules = %#v, want [cold.example.com]", got)
 	}
+	if got := a.Subscriptions()[0].BodyHash; got == ([32]byte{}) {
+		t.Fatal("cold-start sync did not record BodyHash")
+	}
 
 	// Once rules are loaded, interval == 0 must not auto-update again.
 	changed, err = a.syncDueSubscriptions(context.Background(), start.Add(24*time.Hour))
