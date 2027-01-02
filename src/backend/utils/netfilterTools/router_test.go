@@ -3,6 +3,7 @@
 package netfilterTools
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"reflect"
@@ -994,5 +995,142 @@ func TestRouterDSCPDispatchAndRawOut(t *testing.T) {
 		return reflect.DeepEqual(r, []string{"-m", "dscp", "--dscp", "26", "-m", "mark", "--mark", "0x4d616769", "-j", "DROP"})
 	}) {
 		t.Fatalf("raw_out include missing scoped DSCP drops: %v", gotInclude)
+	}
+}
+
+func TestRouterMSSClamping(t *testing.T) {
+	fake := iptables.NewFakeIPTables(iptables.ProtocolIPv4)
+	for _, hook := range routerHooks {
+		fake.SetInitialRules(hook.table, hook.chain, [][]string{{"-j", "FOREIGN"}})
+	}
+	fake.SetInitialRules("mangle", "FORWARD", [][]string{{"-j", "FOREIGN"}})
+	ipt := iptables.NewIPTables(fake)
+	for _, hook := range routerHooks {
+		if err := ipt.RegisterChainPatch(hook.table, hook.chain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ipt.RegisterChainPatch("mangle", "FORWARD"); err != nil {
+		t.Fatal(err)
+	}
+
+	router := (&Helper{ChainPrefix: "MT_", IPTables4: ipt}).Router("ROUTING")
+	if err := router.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if got := fake.GetRules("mangle", "FORWARD"); !reflect.DeepEqual(got, [][]string{{"-j", "MT_MSS"}, {"-j", "FOREIGN"}}) {
+		t.Fatalf("mangle FORWARD = %v", got)
+	}
+
+	routes := []*Route{
+		{routeSet: newFakeSet("r1"), link: &fakeLink{chain: "MT_r1", iface: "wg1"}, spec: RouteSpec{Name: "r1", Interface: "wg1"}},
+		{routeSet: newFakeSet("r2"), link: &fakeLink{chain: "MT_r2", iface: "wg0"}, spec: RouteSpec{Name: "r2", Interface: "wg0"}},
+		{routeSet: newFakeSet("r3"), link: &fakeLink{chain: "MT_r3", iface: "wg1"}, spec: RouteSpec{Name: "r3", Interface: "wg1"}},
+		{routeSet: newFakeSet("bh"), link: &fakeLink{chain: "MT_bh", iface: Blackhole}, spec: RouteSpec{Name: "bh", Interface: Blackhole}},
+	}
+	if err := router.dispatch(routes); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	wantMSS := [][]string{
+		{"-o", "wg0", "-p", "tcp", "-m", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"},
+		{"-o", "wg1", "-p", "tcp", "-m", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"},
+	}
+	if got := fake.GetRules("mangle", "MT_MSS"); !reflect.DeepEqual(got, wantMSS) {
+		t.Fatalf("mangle MT_MSS = %v, want %v", got, wantMSS)
+	}
+
+	if err := router.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if got := fake.GetRules("mangle", "FORWARD"); !reflect.DeepEqual(got, [][]string{{"-j", "FOREIGN"}}) {
+		t.Fatalf("mangle FORWARD after Disable = %v", got)
+	}
+	if fake.ChainExists("mangle", "MT_MSS") {
+		t.Fatal("mangle MT_MSS still exists after Disable")
+	}
+}
+
+type rejectTokenIPTables struct {
+	*iptables.FakeIPTables
+	reject []byte
+}
+
+func (r *rejectTokenIPTables) Restore(data []byte) error {
+	if len(r.reject) > 0 && bytes.Contains(data, r.reject) {
+		return errors.New("unsupported target")
+	}
+	return r.FakeIPTables.Restore(data)
+}
+
+func TestRouterMSSClampingFallback(t *testing.T) {
+	t.Cleanup(iptables.SetCommitRetryDelay(0))
+
+	exec := &rejectTokenIPTables{
+		FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4),
+		reject:       []byte("TCPMSS"),
+	}
+	ipt := iptables.NewIPTables(exec)
+	for _, hook := range routerHooks {
+		_ = ipt.RegisterChainPatch(hook.table, hook.chain)
+	}
+	_ = ipt.RegisterChainPatch("mangle", "FORWARD")
+
+	router := (&Helper{ChainPrefix: "MT_", IPTables4: ipt}).Router("ROUTING")
+	if err := router.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	route := &Route{routeSet: newFakeSet("r1"), link: &fakeLink{chain: "MT_r1", iface: "wg0"}, spec: RouteSpec{Name: "r1", Interface: "wg0"}}
+	if err := router.dispatch([]*Route{route}); err != nil {
+		t.Fatalf("dispatch without TCPMSS support failed: %v", err)
+	}
+	if !router.mssDisabled[iptables.ProtocolIPv4] {
+		t.Fatal("expected mssDisabled[IPv4] = true after fallback")
+	}
+	if exec.ChainExists("mangle", "MT_MSS") {
+		t.Fatal("mangle MT_MSS still exists after fallback")
+	}
+	if got := exec.GetRules("mangle", "MT_ROUTING"); !reflect.DeepEqual(got, [][]string{{"-j", "MT_r1"}}) {
+		t.Fatalf("mangle MT_ROUTING = %v, want [[-j MT_r1]]", got)
+	}
+	if err := router.Disable(); err != nil {
+		t.Fatalf("Disable after fallback: %v", err)
+	}
+}
+
+func TestRouterMSSClampingRestoresStateWhenFallbackFails(t *testing.T) {
+	t.Cleanup(iptables.SetCommitRetryDelay(0))
+
+	exec := &rejectTokenIPTables{
+		FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4),
+	}
+	ipt := iptables.NewIPTables(exec)
+	for _, hook := range routerHooks {
+		_ = ipt.RegisterChainPatch(hook.table, hook.chain)
+	}
+	_ = ipt.RegisterChainPatch("mangle", "FORWARD")
+
+	router := (&Helper{ChainPrefix: "MT_", IPTables4: ipt}).Router("ROUTING")
+	if err := router.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	route := &Route{routeSet: newFakeSet("r1"), link: &fakeLink{chain: "MT_r1", iface: "wg0"}, spec: RouteSpec{Name: "r1", Interface: "wg0"}}
+	// Both the primary commit and the MSS fallback fail (unrelated error).
+	exec.reject = []byte("MT_r1")
+	if err := router.dispatch([]*Route{route}); err == nil {
+		t.Fatal("dispatch unexpectedly succeeded")
+	}
+	if router.mssDisabled[iptables.ProtocolIPv4] {
+		t.Fatal("mssDisabled set to true despite failed fallback commit")
+	}
+	// Once the transient failure clears, MSS jump and rules must still be present.
+	exec.reject = nil
+	if err := router.dispatch([]*Route{route}); err != nil {
+		t.Fatalf("subsequent dispatch: %v", err)
+	}
+	if got := exec.GetRules("mangle", "FORWARD"); !reflect.DeepEqual(got, [][]string{{"-j", "MT_MSS"}}) {
+		t.Fatalf("mangle FORWARD = %v, want [[-j MT_MSS]]", got)
+	}
+	if got := exec.GetRules("mangle", "MT_MSS"); len(got) != 1 {
+		t.Fatalf("mangle MT_MSS = %v, want 1 rule", got)
 	}
 }

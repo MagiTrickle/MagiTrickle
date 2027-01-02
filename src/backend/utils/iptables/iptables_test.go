@@ -5,6 +5,7 @@ package iptables
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -806,4 +807,81 @@ func TestProbe(t *testing.T) {
 			t.Fatalf("restores = %d, want %d", stub.restores, commitAttempts)
 		}
 	})
+}
+
+type countingExecutable struct {
+	*FakeIPTables
+	saves       int
+	restores    int
+	failRestore int
+	lastRestore string
+}
+
+func (c *countingExecutable) Save() ([]byte, error) {
+	c.saves++
+	return c.FakeIPTables.Save()
+}
+
+func (c *countingExecutable) Restore(data []byte) error {
+	c.restores++
+	c.lastRestore = string(data)
+	if c.failRestore > 0 {
+		c.failRestore--
+		return errors.New("restore failed")
+	}
+	return c.FakeIPTables.Restore(data)
+}
+
+func TestReplaceLiveSkipsSaveAndFallsBackOnError(t *testing.T) {
+	old := commitRetryDelay
+	commitRetryDelay = time.Millisecond
+	defer func() { commitRetryDelay = old }()
+
+	exec := &countingExecutable{FakeIPTables: NewFakeIPTables(ProtocolIPv4)}
+	ipt := NewIPTables(exec)
+	if err := ipt.SetChain("nat", "MT_FAKEIP", [][]string{{"-d", "198.19.0.1/32", "-j", "DNAT", "--to-destination", "192.0.2.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ipt.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	savesBefore := exec.saves
+
+	want := [][]string{{"-d", "198.19.0.2/32", "-j", "DNAT", "--to-destination", "192.0.2.2"}}
+	if err := ipt.ReplaceLive("nat", "MT_FAKEIP", want); err != nil {
+		t.Fatalf("ReplaceLive: %v", err)
+	}
+	if exec.saves != savesBefore {
+		t.Fatalf("ReplaceLive called Save() %d times, want 0", exec.saves-savesBefore)
+	}
+	if !strings.HasPrefix(exec.lastRestore, "*nat\n-F MT_FAKEIP\n") || strings.Contains(exec.lastRestore, ":MT_FAKEIP") {
+		t.Fatalf("ReplaceLive payload = %q, must flush existing chain without recreating it", exec.lastRestore)
+	}
+	if got := exec.GetRules("nat", "MT_FAKEIP"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("rules = %v, want %v", got, want)
+	}
+
+	// Empty replacement flushes the chain without calling Save().
+	if err := ipt.ReplaceLive("nat", "MT_FAKEIP", nil); err != nil {
+		t.Fatalf("ReplaceLive(nil): %v", err)
+	}
+	if exec.saves != savesBefore || len(exec.GetRules("nat", "MT_FAKEIP")) != 0 {
+		t.Fatalf("empty ReplaceLive: saves=%d rules=%v", exec.saves-savesBefore, exec.GetRules("nat", "MT_FAKEIP"))
+	}
+
+	// On Restore failure, falls back to Commit(); if Commit also fails, previous rules remain staged.
+	exec.failRestore = 1 + commitAttempts
+	if err := ipt.ReplaceLive("nat", "MT_FAKEIP", want); err == nil {
+		t.Fatal("ReplaceLive succeeded when all restores failed")
+	}
+	if exec.saves == savesBefore {
+		t.Fatal("ReplaceLive did not fall back to Commit()")
+	}
+	exec.failRestore = 0
+	if err := ipt.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := exec.GetRules("nat", "MT_FAKEIP"); len(got) != 0 {
+		t.Fatalf("failed ReplaceLive leaked new rules into staged state: %v", got)
+	}
 }

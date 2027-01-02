@@ -170,6 +170,7 @@ type Router struct {
 	dispatchedHasDSCP    bool
 	dispatchedLocalAddrs [2][]string
 	dispatchedValid      bool
+	mssDisabled          [2]bool
 }
 
 func (nh *Helper) Router(name string) *Router {
@@ -762,10 +763,58 @@ func (rt *Router) dispatchTo(ipt *iptables.IPTables, routes []*Route, chains []s
 			return nil, fmt.Errorf("failed to set raw_out chain: %w", err)
 		}
 	}
+	hasMSS := !rt.mssDisabled[ipt.Proto()] && ipt.HasChain("mangle", "FORWARD")
+	var mssRules [][]string
+	if hasMSS {
+		if rt.policy.Mode != PolicyTrafficNone {
+			mssRules = buildMSSRules(routes)
+		}
+		if err := ipt.SetChain("mangle", rt.mssChainName(), mssRules); err != nil {
+			return nil, fmt.Errorf("failed to set MSS chain: %w", err)
+		}
+	}
 	if err := ipt.Commit(); err != nil {
+		if hasMSS && len(mssRules) > 0 {
+			// Ядро без xt_TCPMSS: отключаем MSS clamping для этого семейства, чтобы не сломать маршрутизацию.
+			log.Warn().Err(err).Int("proto", int(ipt.Proto())).Msg("TCPMSS clamping failed, continuing without it")
+			_ = ipt.Delete("mangle", "FORWARD", "-j", rt.mssChainName())
+			_ = ipt.RegisterChainDelete("mangle", rt.mssChainName())
+			if retryErr := ipt.Commit(); retryErr == nil {
+				rt.mssDisabled[ipt.Proto()] = true
+				return localCIDRs, nil
+			}
+			// Повторный Commit тоже не удался: возвращаем staged-состояние MSS, чтобы следующий dispatch не потерял переход.
+			_ = ipt.SetChain("mangle", rt.mssChainName(), mssRules)
+			_ = ipt.Insert("mangle", "FORWARD", 1, "-j", rt.mssChainName())
+		}
 		return nil, fmt.Errorf("failed to commit iptables rules: %w", err)
 	}
 	return localCIDRs, nil
+}
+
+func (rt *Router) mssChainName() string {
+	return rt.nh.ChainPrefix + "MSS"
+}
+
+func buildMSSRules(routes []*Route) [][]string {
+	var ifaces []string
+	for _, route := range routes {
+		iface := route.link.routeIface()
+		if iface == "" || iface == Blackhole {
+			continue
+		}
+		ifaces = append(ifaces, iface)
+	}
+	if len(ifaces) == 0 {
+		return nil
+	}
+	slices.Sort(ifaces)
+	ifaces = slices.Compact(ifaces)
+	rules := make([][]string, len(ifaces))
+	for i, iface := range ifaces {
+		rules[i] = []string{"-o", iface, "-p", "tcp", "-m", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"}
+	}
+	return rules
 }
 
 // buildRawOutRules builds the egress leak-guard chain for Keenetic's raw_out POSTROUTING table,
@@ -856,6 +905,15 @@ func (rt *Router) hook(ipt *iptables.IPTables) error {
 			return fmt.Errorf("failed to link chain to raw_out POSTROUTING: %w", err)
 		}
 	}
+	rt.mssDisabled[ipt.Proto()] = false
+	if ipt.HasChain("mangle", "FORWARD") {
+		if err := ipt.RegisterChainOverride("mangle", rt.mssChainName()); err != nil {
+			return fmt.Errorf("failed to create MSS chain: %w", err)
+		}
+		if err := ipt.Insert("mangle", "FORWARD", 1, "-j", rt.mssChainName()); err != nil {
+			return fmt.Errorf("failed to link chain to mangle FORWARD: %w", err)
+		}
+	}
 	if err := ipt.Commit(); err != nil {
 		return fmt.Errorf("failed to commit iptables rules: %w", err)
 	}
@@ -879,6 +937,14 @@ func (rt *Router) unhook(ipt *iptables.IPTables) error {
 		}
 		if err := ipt.RegisterChainDelete("raw_out", rt.chainName); err != nil {
 			errs = append(errs, fmt.Errorf("failed to delete raw_out chain: %w", err))
+		}
+	}
+	if !rt.mssDisabled[ipt.Proto()] && ipt.HasChain("mangle", "FORWARD") {
+		if err := ipt.Delete("mangle", "FORWARD", "-j", rt.mssChainName()); err != nil {
+			errs = append(errs, fmt.Errorf("failed to unlink chain from mangle FORWARD: %w", err))
+		}
+		if err := ipt.RegisterChainDelete("mangle", rt.mssChainName()); err != nil {
+			errs = append(errs, fmt.Errorf("failed to delete MSS chain: %w", err))
 		}
 	}
 	if err := ipt.Commit(); err != nil {

@@ -5,6 +5,7 @@ package netfilterTools
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"reflect"
 	"testing"
 
@@ -197,6 +198,59 @@ func TestPortRemapPolicyGuards(t *testing.T) {
 	}
 	if got := fake.GetRules("nat", "MT_DNSOR"); len(got) != 2 {
 		t.Fatalf("off MT_DNSOR len = %d, want 2", len(got))
+	}
+}
+
+func TestPortRemapForceRemap(t *testing.T) {
+	fake4 := iptables.NewFakeIPTables(iptables.ProtocolIPv4)
+	ipt4 := iptables.NewIPTables(fake4)
+	_ = ipt4.RegisterChainPatch("nat", "PREROUTING")
+	fake6 := iptables.NewFakeIPTables(iptables.ProtocolIPv6)
+	ipt6 := iptables.NewIPTables(fake6)
+	_ = ipt6.RegisterChainPatch("nat", "PREROUTING")
+
+	pr := (&Helper{ChainPrefix: "MT_", IPTables4: ipt4, IPTables6: ipt6}).PortRemap("DNSOR", 53, 3553, []netlink.Addr{
+		{IPNet: mustCIDR("192.168.1.1/24")},
+	})
+	pr.SetForceRemap(
+		[]string{"br0", "", "br1"},
+		[]netip.Prefix{netip.MustParsePrefix("8.8.8.8/32"), netip.MustParsePrefix("2001:4860:4860::/48")},
+	)
+	if err := pr.Enable(); err != nil {
+		t.Fatal(err)
+	}
+
+	wantV4 := [][]string{
+		{"-p", "tcp", "-d", "192.168.1.1", "--dport", "53", "-j", "DNAT", "--to-destination", ":3553"},
+		{"-p", "udp", "-d", "192.168.1.1", "--dport", "53", "-j", "DNAT", "--to-destination", ":3553"},
+		{"-d", "10.0.0.0/8", "-j", "RETURN"},
+		{"-d", "100.64.0.0/10", "-j", "RETURN"},
+		{"-d", "169.254.0.0/16", "-j", "RETURN"},
+		{"-d", "172.16.0.0/12", "-j", "RETURN"},
+		{"-d", "192.168.0.0/16", "-j", "RETURN"},
+		{"-d", "224.0.0.0/3", "-j", "RETURN"},
+		{"-d", "8.8.8.8/32", "-j", "RETURN"},
+		{"-i", "br0", "-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+		{"-i", "br0", "-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+		{"-i", "br1", "-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+		{"-i", "br1", "-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+	}
+	if got := fake4.GetRules("nat", "MT_DNSOR"); !reflect.DeepEqual(got, wantV4) {
+		t.Fatalf("v4 MT_DNSOR =\n%v\nwant:\n%v", got, wantV4)
+	}
+
+	wantV6 := [][]string{
+		{"-d", "fc00::/7", "-j", "RETURN"},
+		{"-d", "fe80::/10", "-j", "RETURN"},
+		{"-d", "ff00::/8", "-j", "RETURN"},
+		{"-d", "2001:4860:4860::/48", "-j", "RETURN"},
+		{"-i", "br0", "-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+		{"-i", "br0", "-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+		{"-i", "br1", "-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+		{"-i", "br1", "-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "3553"},
+	}
+	if got := fake6.GetRules("nat", "MT_DNSOR"); !reflect.DeepEqual(got, wantV6) {
+		t.Fatalf("v6 MT_DNSOR =\n%v\nwant:\n%v", got, wantV6)
 	}
 }
 

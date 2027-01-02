@@ -3,6 +3,8 @@ package netfilterTools
 import (
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -10,6 +12,22 @@ import (
 	"magitrickle/utils/iptables"
 
 	"github.com/vishvananda/netlink"
+)
+
+var (
+	forceRemapLocalCIDRsV4 = []string{
+		"10.0.0.0/8",
+		"100.64.0.0/10",
+		"169.254.0.0/16",
+		"172.16.0.0/12",
+		"192.168.0.0/16",
+		"224.0.0.0/3",
+	}
+	forceRemapLocalCIDRsV6 = []string{
+		"fc00::/7",
+		"fe80::/10",
+		"ff00::/8",
+	}
 )
 
 type PortRemap struct {
@@ -20,9 +38,26 @@ type PortRemap struct {
 	addresses     []netlink.Addr
 	from          uint16
 	to            uint16
+	forceLinks    []string
+	forceExclude  []netip.Prefix
 	policy        PolicyScope
 	policyApplied bool
 	nh            *Helper
+}
+
+// SetForceRemap configures interception of external DNS queries arriving on
+// links, bypassing private/local networks and exclude prefixes.
+func (r *PortRemap) SetForceRemap(links []string, exclude []netip.Prefix) {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	r.forceLinks = nil
+	for _, link := range links {
+		if link != "" {
+			r.forceLinks = append(r.forceLinks, link)
+		}
+	}
+	r.forceExclude = slices.Clone(exclude)
 }
 
 // SetPolicy updates the Keenetic policy guard at the top of the PortRemap chain.
@@ -63,15 +98,38 @@ func (r *PortRemap) rules(ipt *iptables.IPTables) [][]string {
 	if guard, ok := policyMarkRule(r.policy, false); ok {
 		out = append(out, guard)
 	}
+	fromStr := strconv.Itoa(int(r.from))
+	toDest := fmt.Sprintf(":%d", r.to)
 	for _, addr := range r.addresses {
 		isV4 := addr.IP.To4() != nil
 		if (ipt.Proto() == iptables.ProtocolIPv4) != isV4 {
 			continue
 		}
 		out = append(out,
-			[]string{"-p", "tcp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
-			[]string{"-p", "udp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
+			[]string{"-p", "tcp", "-d", addr.IP.String(), "--dport", fromStr, "-j", "DNAT", "--to-destination", toDest},
+			[]string{"-p", "udp", "-d", addr.IP.String(), "--dport", fromStr, "-j", "DNAT", "--to-destination", toDest},
 		)
+	}
+	if len(r.forceLinks) > 0 {
+		localCIDRs := forceRemapLocalCIDRsV4
+		if ipt.Proto() == iptables.ProtocolIPv6 {
+			localCIDRs = forceRemapLocalCIDRsV6
+		}
+		for _, cidr := range localCIDRs {
+			out = append(out, []string{"-d", cidr, "-j", "RETURN"})
+		}
+		for _, prefix := range r.forceExclude {
+			if sameFamily(ipt, prefix.Addr()) {
+				out = append(out, []string{"-d", prefix.String(), "-j", "RETURN"})
+			}
+		}
+		toStr := strconv.Itoa(int(r.to))
+		for _, link := range r.forceLinks {
+			out = append(out,
+				[]string{"-i", link, "-p", "tcp", "--dport", fromStr, "-j", "REDIRECT", "--to-ports", toStr},
+				[]string{"-i", link, "-p", "udp", "--dport", fromStr, "-j", "REDIRECT", "--to-ports", toStr},
+			)
+		}
 	}
 	return out
 }

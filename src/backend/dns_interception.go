@@ -16,12 +16,16 @@ import (
 func (a *App) startDNSInterception(ctx context.Context, errChan chan error, interfaceAddrs []netlink.Addr) (stop func(), err error) {
 	cfg := a.cfg().DNSProxy
 	mode := cmp.Or(cfg.Mode, models.DNSModeAuto)
-	if mode == models.DNSModeAuto && cfg.DisableRemap53 {
-		// С disableRemap53 запросы в прокси шлёт DNS-сервер, поэтому прокси нужен.
+	if mode == models.DNSModeAuto && (cfg.DisableRemap53 || cfg.ForceRemap53) {
+		// С disableRemap53 запросы в прокси шлёт DNS-сервер; с forceRemap53 внешние запросы на порт 53
+		// заворачиваются в прокси (PortRemap), поэтому нужен режим proxy.
 		mode = models.DNSModeProxy
 	}
 
 	if mode != models.DNSModeProxy {
+		if cfg.ForceRemap53 {
+			log.Warn().Msg("forceRemap53 is ignored when dnsProxy.mode is nfqueue")
+		}
 		stop, err := a.startDNSQueue(ctx, errChan)
 		if err == nil {
 			log.Info().Uint16("queue", cfg.NFQueue.QueueNum).Msg("intercepting DNS responses with NFQUEUE")
@@ -89,9 +93,19 @@ func (a *App) startDNSProxy(ctx context.Context, errChan chan error, interfaceAd
 
 	cfg := a.cfg().DNSProxy
 	if cfg.DisableRemap53 {
+		if cfg.ForceRemap53 {
+			log.Warn().Msg("forceRemap53 is ignored when disableRemap53 is enabled")
+		}
 		return func() {}, nil
 	}
 	overrider := a.nfHelper.PortRemap("DNSOR", 53, cfg.Host.Port, interfaceAddrs)
+	if cfg.ForceRemap53 {
+		excludes, err := parseForceRemap53Exclude(cfg.ForceRemap53Exclude)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse forceRemap53Exclude: %w", err)
+		}
+		overrider.SetForceRemap(a.cfg().Link, excludes)
+	}
 	_ = overrider.SetPolicy(a.currentPolicyScope())
 	if err := overrider.Enable(); err != nil {
 		return nil, fmt.Errorf("failed to override DNS: %v", err)

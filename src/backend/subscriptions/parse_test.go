@@ -213,3 +213,16 @@ func TestDetectSubscriptionRuleTypeEdgeCases(t *testing.T) {
 		t.Fatal("invalid domain/wildcard patterns were accepted")
 	}
 }
+
+func TestValidateRejectsCatchAllRegex(t *testing.T) {
+	for _, pat := range []string{".*", ".+", "^.*$", ".", "[a-z]", `[a-z0-9.-]+`, `a?`, `^`, `$`, `\.`, `(?:|foo)`} {
+		if isValidRegex(pat) {
+			t.Errorf("isValidRegex(%q) = true, want false", pat)
+		}
+	}
+	for _, pat := range []string{`^ad\d+\.example\.com$`, `(^|\.)youtube\.com$`, `(?:foo|bar)\.site\.ru`} {
+		if !isValidRegex(pat) {
+			t.Errorf("isValidRegex(%q) = false, want true", pat)
+		}
+	}
+}

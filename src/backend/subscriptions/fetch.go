@@ -1,7 +1,9 @@
 package subscriptions
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +15,11 @@ import (
 	"magitrickle/models"
 
 	"golang.org/x/sys/unix"
+)
+
+var (
+	ErrBinaryResponse = errors.New("subscription response looks like binary data")
+	ErrHTMLResponse   = errors.New("subscription response looks like HTML, not a domain list (for GitHub, use the raw file URL)")
 )
 
 const (
@@ -109,7 +116,7 @@ func fetchStream(ctx context.Context, rawURL, iface string, maxBytes int64, cons
 		}
 
 		limited := &io.LimitedReader{R: resp.Body, N: maxBytes + 1}
-		if err := consume(limited); err != nil {
+		if err := consume(&validateListReader{r: limited}); err != nil {
 			return err
 		}
 		if limited.N == 0 {
@@ -117,6 +124,50 @@ func fetchStream(ctx context.Context, rawURL, iface string, maxBytes int64, cons
 		}
 		return nil
 	}
+}
+
+// validateListReader rejects binary (NUL-containing) payloads and HTML pages
+// (leading '<' after an optional UTF-8 BOM and ASCII whitespace) while streaming.
+type validateListReader struct {
+	r      io.Reader
+	done   bool
+	bomIdx uint8 // 0..2 matching "\xef\xbb\xbf", 3 = past BOM check
+}
+
+func (v *validateListReader) Read(p []byte) (int, error) {
+	n, err := v.r.Read(p)
+	if n == 0 {
+		return 0, err
+	}
+	chunk := p[:n]
+	if bytes.IndexByte(chunk, 0) >= 0 {
+		return 0, ErrBinaryResponse
+	}
+	if !v.done {
+		const utf8BOM = "\xef\xbb\xbf"
+		for _, b := range chunk {
+			if v.bomIdx < 3 {
+				if b == utf8BOM[v.bomIdx] {
+					v.bomIdx++
+					continue
+				}
+				if v.bomIdx > 0 {
+					v.done = true
+					break
+				}
+				v.bomIdx = 3
+			}
+			if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+				continue
+			}
+			v.done = true
+			if b == '<' {
+				return 0, ErrHTMLResponse
+			}
+			break
+		}
+	}
+	return n, err
 }
 
 func isSupportedFetchURL(parsed *url.URL) bool {

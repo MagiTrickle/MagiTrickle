@@ -219,6 +219,29 @@ func groupActive(group *models.Group) bool {
 	return group != nil && group.Enable && group.Interface != ""
 }
 
+func (rs *RuleSet) reserve(domains, namespaces, suffixes, subnets int) {
+	rs.Domains.reserve(domains, namespaces, suffixes)
+	if subnets > 0 {
+		rs.Subnets = make([]netip.Prefix, 0, subnets)
+		rs.subnetRules = make([]MatchedRule, 0, subnets)
+	}
+}
+
+func countRuleKinds(ruleType, rule string, domains, namespaces, suffixes, subnets *int) {
+	switch ruleType {
+	case models.RuleTypeDomain:
+		*domains++
+	case models.RuleTypeNamespace:
+		*namespaces++
+	case models.RuleTypeWildcard:
+		if _, ok := suffixWildcard(rule); ok {
+			*suffixes++
+		}
+	case models.RuleTypeSubnet, models.RuleTypeSubnet6:
+		*subnets++
+	}
+}
+
 // FromSubscription строит набор правил подписки. ok == false, если подписка
 // выключена или ей не назначен интерфейс.
 func FromSubscription(sub *models.Subscription) (rs RuleSet, ok bool) {
@@ -227,6 +250,13 @@ func FromSubscription(sub *models.Subscription) (rs RuleSet, ok bool) {
 	}
 
 	rs = RuleSet{ID: sub.ID, Name: sub.Name, Interface: sub.Interface, Priority: sub.Priority, Subscription: true, Domains: new(Matcher)}
+	var domains, namespaces, suffixes, subnets int
+	for _, rule := range sub.Rules {
+		if rule.Enable && rule.Type != models.RuleTypeDSCP {
+			countRuleKinds(rule.Type, rule.Rule, &domains, &namespaces, &suffixes, &subnets)
+		}
+	}
+	rs.reserve(domains, namespaces, suffixes, subnets)
 	for _, rule := range sub.Rules {
 		if rule.Enable && rule.Type != models.RuleTypeDSCP {
 			rs.add(rule.ID, rule.Type, rule.Rule)
@@ -243,6 +273,13 @@ func FromGroup(group *models.Group) (rs RuleSet, ok bool) {
 	}
 
 	rs = RuleSet{ID: group.ID, Name: group.Name, Interface: group.Interface, Priority: group.Priority, Domains: new(Matcher)}
+	var domains, namespaces, suffixes, subnets int
+	for _, rule := range group.Rules {
+		if rule.Enable {
+			countRuleKinds(rule.Type, rule.Rule, &domains, &namespaces, &suffixes, &subnets)
+		}
+	}
+	rs.reserve(domains, namespaces, suffixes, subnets)
 	for _, rule := range group.Rules {
 		if rule.Enable {
 			rs.add(rule.ID, rule.Type, rule.Rule)

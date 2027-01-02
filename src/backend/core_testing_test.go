@@ -94,6 +94,41 @@ func TestDNSInterceptionModes(t *testing.T) {
 		_ = a.dnsMITM.Close()
 	}
 
+	// 2b. Auto mode + ForceRemap53=true forces proxy mode and installs foreign redirect rules.
+	cfgForce := cfg
+	cfgForce.DNSProxy.Mode = models.DNSModeAuto
+	cfgForce.DNSProxy.DisableRemap53 = false
+	cfgForce.DNSProxy.ForceRemap53 = true
+	cfgForce.DNSProxy.ForceRemap53Exclude = []string{"8.8.8.8", "1.1.1.0/24"}
+	cfgForce.Link = []string{"br0"}
+	if err := validateAppConfig(&cfgForce); err != nil {
+		t.Fatalf("validateAppConfig(forceRemap53): %v", err)
+	}
+	a.config.Store(&cfgForce)
+	ctxForce, cancelForce := context.WithCancel(context.Background())
+	stopForce, err := a.startDNSInterception(ctxForce, errChan, addrs)
+	if err != nil {
+		cancelForce()
+		t.Fatalf("startDNSInterception(auto+forceRemap53): %v", err)
+	}
+	if !fake.ChainExists("nat", "MT_DNSOR") {
+		t.Error("MT_DNSOR not created when ForceRemap53=true")
+	}
+	if got := fake.GetRules("nat", "MT_DNSOR"); len(got) < 10 {
+		t.Errorf("MT_DNSOR missing forceRemap53 rules: %v", got)
+	}
+	stopForce()
+	cancelForce()
+	if a.dnsMITM != nil {
+		_ = a.dnsMITM.Close()
+	}
+
+	cfgBadExclude := cfgForce
+	cfgBadExclude.DNSProxy.ForceRemap53Exclude = []string{"not-an-ip"}
+	if err := validateAppConfig(&cfgBadExclude); err == nil {
+		t.Error("validateAppConfig accepted invalid forceRemap53Exclude")
+	}
+
 	// When unprivileged, NFQUEUE open fails: Mode=nfqueue returns error, Mode=auto falls back to proxy.
 	if os.Geteuid() != 0 {
 		cfg3 := cfg

@@ -18,11 +18,17 @@ import (
 
 var subscriptionAutoUpdateTick = time.Minute
 
-// subscriptionRetryDelay — через сколько повторить обновление подписки, если
-// новые правила не удалось применить (но не позже её обычного интервала).
-// Каждую минуту — слишком часто: список скачивается заново, а через интервал
-// — слишком долго для временного сбоя маршрутизации.
-const subscriptionRetryDelay = 5 * time.Minute
+// Экспоненциальный backoff для повторов после сбоя скачивания или применения
+// подписки: 1m -> 2m -> 4m -> ... -> 1h (но не дольше обычного интервала).
+const (
+	subscriptionRetryBase = time.Minute
+	subscriptionRetryMax  = time.Hour
+)
+
+type subscriptionRetryState struct {
+	until    time.Time
+	failures uint
+}
 
 func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 	if a == nil {
@@ -127,7 +133,7 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 		a.stateMu.Unlock()
 		return app.SubscriptionSyncResult{}, true, err
 	}
-	delete(a.subscriptionRetryAt, id)
+	delete(a.subscriptionRetry, id)
 	res := app.SubscriptionSyncResult{
 		URL:        updated.URL,
 		LastUpdate: updated.CheckedAt(),
@@ -154,7 +160,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		if !subscriptions.IsDue(sub, now) {
 			continue
 		}
-		if retryAt, ok := a.subscriptionRetryAt[sub.ID]; ok && now.Before(retryAt) {
+		if retry, ok := a.subscriptionRetry[sub.ID]; ok && now.Before(retry.until) {
 			continue
 		}
 		due = append(due, sub)
@@ -180,14 +186,23 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 			if ctx.Err() != nil {
 				break
 			}
-			log.Error().Err(err).Str("subscription", sub.ID.String()).Msg("failed to fetch subscription")
+			a.stateMu.Lock()
+			idx := subscriptionIndex(a.subscriptions, sub.ID)
+			var delay time.Duration
+			if idx < 0 {
+				delete(a.subscriptionRetry, sub.ID)
+			} else if sameFetchInput(a.subscriptions[idx], sub) {
+				delay = a.scheduleRetry(sub.ID, a.subscriptions[idx].Interval, now)
+			}
+			a.stateMu.Unlock()
+			log.Error().Err(err).Str("subscription", sub.ID.String()).Dur("retryIn", delay).Msg("failed to fetch subscription")
 			continue
 		}
 
 		a.stateMu.Lock()
 		idx := subscriptionIndex(a.subscriptions, sub.ID)
 		if idx < 0 {
-			delete(a.subscriptionRetryAt, sub.ID)
+			delete(a.subscriptionRetry, sub.ID)
 			a.stateMu.Unlock()
 			continue
 		}
@@ -214,7 +229,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 			a.stateMu.Unlock()
 			continue
 		}
-		delete(a.subscriptionRetryAt, sub.ID)
+		delete(a.subscriptionRetry, sub.ID)
 		anyChanged = anyChanged || changed
 		a.stateMu.Unlock()
 	}
@@ -228,14 +243,28 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 	return anyChanged, errors.Join(errs...)
 }
 
-// scheduleRetry откладывает следующее обновление подписки на
-// subscriptionRetryDelay, но не дальше её обычного интервала. Вызывается
-// под stateMu.
-func (a *App) scheduleRetry(id intID.ID, interval uint32, now time.Time) {
-	if a.subscriptionRetryAt == nil {
-		a.subscriptionRetryAt = make(map[intID.ID]time.Time)
+// scheduleRetry откладывает следующее обновление подписки с экспоненциальным
+// backoff (1m..1h), но не дальше её обычного интервала. Вызывается под stateMu.
+func (a *App) scheduleRetry(id intID.ID, interval uint32, now time.Time) time.Duration {
+	if a.subscriptionRetry == nil {
+		a.subscriptionRetry = make(map[intID.ID]subscriptionRetryState)
 	}
-	a.subscriptionRetryAt[id] = now.Add(min(subscriptionRetryDelay, time.Duration(interval)*time.Second))
+	failures := a.subscriptionRetry[id].failures + 1
+	delay := subscriptionRetryDelayFor(failures, interval)
+	a.subscriptionRetry[id] = subscriptionRetryState{
+		until:    now.Add(delay),
+		failures: failures,
+	}
+	return delay
+}
+
+func subscriptionRetryDelayFor(failures uint, interval uint32) time.Duration {
+	shift := min(max(failures, 1)-1, 6) // 1m, 2m, 4m, 8m, 16m, 32m, 64m -> capped at 1h
+	delay := min(subscriptionRetryBase<<shift, subscriptionRetryMax)
+	if interval > 0 {
+		delay = min(delay, time.Duration(interval)*time.Second)
+	}
+	return delay
 }
 
 // publishSubscriptionsLocked публикует обновлённые подписки. Если правила не

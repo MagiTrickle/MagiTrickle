@@ -55,9 +55,9 @@ type App struct {
 	subscriptionSyncInit sync.Once
 	subscriptionSyncLock chan struct{}
 	configSaveMu         sync.Mutex // serializes SaveConfig
-	// subscriptionRetryAt — когда повторить обновление подписки, новые
-	// правила которой не удалось применить; защищён stateMu.
-	subscriptionRetryAt map[intID.ID]time.Time
+	// subscriptionRetry — состояние экспоненциального backoff при ошибках
+	// скачивания или применения подписки; защищено stateMu.
+	subscriptionRetry map[intID.ID]subscriptionRetryState
 	groups              []*models.Group
 	subscriptions       []*models.Subscription
 
@@ -230,7 +230,7 @@ func (a *App) ReplaceSubscriptions(subscriptions []*models.Subscription) error {
 		return err
 	}
 	// Подписки заменены целиком — отложенные повторы относились к прежним.
-	clear(a.subscriptionRetryAt)
+	clear(a.subscriptionRetry)
 	return nil
 }
 
@@ -242,7 +242,7 @@ func (a *App) AddSubscription(subscription *models.Subscription) error {
 	if err := a.setSubscriptionsLocked(append(slices.Clone(a.subscriptions), subscription)); err != nil {
 		return err
 	}
-	delete(a.subscriptionRetryAt, subscription.ID)
+	delete(a.subscriptionRetry, subscription.ID)
 	return nil
 }
 
@@ -258,7 +258,7 @@ func (a *App) RemoveSubscriptionByID(id intID.ID) (bool, error) {
 	if err := a.setSubscriptionsLocked(slices.Delete(slices.Clone(a.subscriptions), idx, idx+1)); err != nil {
 		return true, err
 	}
-	delete(a.subscriptionRetryAt, id)
+	delete(a.subscriptionRetry, id)
 	return true, nil
 }
 

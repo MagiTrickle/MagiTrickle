@@ -166,11 +166,40 @@ func validateAppConfig(c *models.AppConfig) error {
 	if err := models.ValidateKeeneticPolicy(c.KeeneticPolicy); err != nil {
 		return err
 	}
+	if _, err := parseForceRemap53Exclude(c.DNSProxy.ForceRemap53Exclude); err != nil {
+		return err
+	}
 	return validateFakeIP(c.DNSProxy.FakeIP)
 }
 
 func validSkinName(skin string) bool {
 	return skin != "" && skin != "." && skin != ".." && !strings.ContainsAny(skin, `/\`+"\x00")
+}
+
+func parseForceRemap53Exclude(entries []string) ([]netip.Prefix, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(entries))
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return nil, errors.New("app.dnsProxy.forceRemap53Exclude: empty entry")
+		}
+		prefix, err := netip.ParsePrefix(s)
+		if err == nil {
+			prefix = prefix.Masked()
+		} else if addr, addrErr := netip.ParseAddr(s); addrErr == nil {
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		} else {
+			return nil, fmt.Errorf("app.dnsProxy.forceRemap53Exclude: invalid address or CIDR %q", s)
+		}
+		if prefix.Addr().Is4In6() {
+			return nil, fmt.Errorf("app.dnsProxy.forceRemap53Exclude: %s cannot be used", s)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }
 
 func validateFakeIP(c models.AppConfigFakeIP) error {

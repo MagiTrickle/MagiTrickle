@@ -4,11 +4,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"magitrickle/utils/intID"
 
 	"github.com/dlclark/regexp2"
 )
+
+// regexMatchTimeout bounds backtracking regex evaluation on DNS names so a
+// pathological pattern cannot stall DNS handling.
+const regexMatchTimeout = 10 * time.Millisecond
 
 const (
 	RuleTypeDomain    string = "domain"
@@ -90,10 +95,13 @@ func (d *Rule) Compile() error {
 				d.compiled = func(string) bool { return false }
 				return
 			}
+			re.MatchTimeout = regexMatchTimeout
 			d.compiled = func(s string) bool {
 				ok, _ := re.MatchString(s)
 				return ok
 			}
+		case RuleTypeWildcard:
+			d.compiled = compileWildcard(d.Rule)
 		}
 	})
 	return d.compileErr
@@ -117,7 +125,8 @@ func (d *Rule) IsMatch(domainName string) bool {
 		return domainName[domainLen-ruleLen-1] == '.' && strings.EqualFold(domainName[domainLen-ruleLen:], d.Rule)
 
 	case RuleTypeWildcard:
-		return matchWildcard(d.Rule, domainName)
+		_ = d.Compile()
+		return d.compiled(domainName)
 
 	case RuleTypeRegEx:
 		err := d.Compile()
@@ -165,4 +174,48 @@ func asciiLower(b byte) byte {
 		return b + ('a' - 'A')
 	}
 	return b
+}
+
+func asciiLowerString(s string) string {
+	for i := 0; i < len(s); i++ {
+		if 'A' <= s[i] && s[i] <= 'Z' {
+			b := make([]byte, len(s))
+			copy(b, s[:i])
+			for j := i; j < len(s); j++ {
+				b[j] = asciiLower(s[j])
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+// compileWildcard выделяет частые формы wildcard (литерал, "*", "pre*suf", "*needle*")
+// в быстрые строковые проверки без посимвольного бэктрекинга.
+func compileWildcard(pattern string) func(string) bool {
+	p := asciiLowerString(pattern)
+	if strings.IndexByte(p, '?') < 0 {
+		star := strings.IndexByte(p, '*')
+		if star < 0 {
+			return func(s string) bool { return asciiLowerString(s) == p }
+		}
+		if len(p) > 0 && strings.Trim(p, "*") == "" {
+			return func(string) bool { return true }
+		}
+		pre, suf := p[:star], p[star+1:]
+		if strings.IndexByte(suf, '*') < 0 {
+			minLen := len(pre) + len(suf)
+			return func(s string) bool {
+				low := asciiLowerString(s)
+				return len(low) >= minLen && strings.HasPrefix(low, pre) && strings.HasSuffix(low, suf)
+			}
+		}
+		if len(p) >= 2 && p[0] == '*' && p[len(p)-1] == '*' {
+			needle := p[1 : len(p)-1]
+			if strings.IndexByte(needle, '*') < 0 {
+				return func(s string) bool { return strings.Contains(asciiLowerString(s), needle) }
+			}
+		}
+	}
+	return func(s string) bool { return matchWildcard(p, s) }
 }

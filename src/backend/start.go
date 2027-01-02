@@ -98,6 +98,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 		ipt.RegisterChainPatch("filter", "FORWARD")
 		ipt.RegisterChainPatch("mangle", "PREROUTING")
+		ipt.RegisterChainPatch("mangle", "FORWARD")
 		ipt.RegisterChainPatch("mangle", "POSTROUTING")
 		ipt.RegisterChainPatch("nat", "PREROUTING")
 		ipt.RegisterChainPatch("nat", "POSTROUTING")
@@ -414,6 +415,7 @@ func (a *App) newDNSProxy() *dnsMITMProxy.DNSMITMProxy {
 		cfg.Timeout,
 	)
 	proxy.RequestHook = a.dnsRequestHook
+	proxy.RawRequestHook = a.dnsRawRequestHook
 	return proxy
 }
 

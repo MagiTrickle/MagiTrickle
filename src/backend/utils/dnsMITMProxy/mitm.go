@@ -20,22 +20,33 @@ const (
 	// tcpConnsPerSlot is how many client TCP connections may be open per concurrent request slot. A connection waits
 	// for its next query without holding a slot, but the number of connections still needs a ceiling.
 	tcpConnsPerSlot = 2
+
+	// smallBufSize covers standard UDP/EDNS0 and typical TCP DNS messages without pinning 64 KiB
+	// buffers across concurrent in-flight upstream queries on low-RAM routers.
+	smallBufSize = 4096
 )
 
 // ResponseHook belongs to one request. A nil response means that the
 // upstream exchange failed before a DNS response could be decoded.
 type ResponseHook func(*dns.Msg) (*dns.Msg, error)
 
+// RawResponseHook is the wire-level counterpart of ResponseHook used with RawRequestHook.
+type RawResponseHook func([]byte) ([]byte, error)
+
 type DNSMITMProxy struct {
 	RequestHook func(net.Addr, dns.Msg, string) (request, local *dns.Msg, onResponse ResponseHook, err error)
+	// RawRequestHook, when set, runs on raw wire bytes before RequestHook.
+	// If handled is true, RequestHook is skipped and req is not unpacked.
+	RawRequestHook func(net.Addr, []byte, string) (handled bool, local []byte, onResponse RawResponseHook, err error)
 
 	// Private fields
-	bufferPool  *sync.Pool
-	tcpConnPool *connPool
-	udpConnPool *connPool
-	semaphore   chan struct{} // limits requests being processed (UDP and TCP)
-	tcpConns    chan struct{} // limits open client TCP connections
-	timeout     time.Duration
+	bufferPool   *sync.Pool
+	smallBufPool *sync.Pool
+	tcpConnPool  *connPool
+	udpConnPool  *connPool
+	semaphore    chan struct{} // limits requests being processed (UDP and TCP)
+	tcpConns     chan struct{} // limits open client TCP connections
+	timeout      time.Duration
 }
 
 func NewDNSMITMProxy(addr string, maxIdleConns, maxConcurrent uint, timeout time.Duration) *DNSMITMProxy {
@@ -46,12 +57,52 @@ func NewDNSMITMProxy(addr string, maxIdleConns, maxConcurrent uint, timeout time
 				return &buf
 			},
 		},
+		smallBufPool: &sync.Pool{
+			New: func() interface{} {
+				// +2 bytes of headroom for the 2-byte TCP length prefix.
+				buf := make([]byte, smallBufSize+2)
+				return &buf
+			},
+		},
 		timeout:     timeout,
 		tcpConnPool: newConnPool("tcp", addr, maxIdleConns),
 		udpConnPool: newConnPool("udp", addr, maxIdleConns),
 		semaphore:   make(chan struct{}, maxConcurrent),
 		tcpConns:    make(chan struct{}, maxConcurrent*tcpConnsPerSlot),
 	}
+}
+
+func (p *DNSMITMProxy) borrowSmall(n int) ([]byte, *[]byte) {
+	if n <= smallBufSize+2 {
+		bufPtr := p.smallBufPool.Get().(*[]byte)
+		return (*bufPtr)[:n], bufPtr
+	}
+	return make([]byte, n), nil
+}
+
+func (p *DNSMITMProxy) releaseSmall(bufPtr *[]byte) {
+	if bufPtr != nil {
+		p.smallBufPool.Put(bufPtr)
+	}
+}
+
+func (p *DNSMITMProxy) detachSmall(data []byte, bufPtr *[]byte) []byte {
+	if bufPtr == nil {
+		return data
+	}
+	cp := append([]byte(nil), data...)
+	p.smallBufPool.Put(bufPtr)
+	return cp
+}
+
+func (p *DNSMITMProxy) writeTCPFrame(conn net.Conn, payload []byte) error {
+	frame, bufPtr := p.borrowSmall(2 + len(payload))
+	defer p.releaseSmall(bufPtr)
+	frame[0] = byte(len(payload) >> 8)
+	frame[1] = byte(len(payload))
+	copy(frame[2:], payload)
+	_, err := conn.Write(frame)
+	return err
 }
 
 // Close closes all connection pools and releases resources
@@ -66,6 +117,11 @@ func (p *DNSMITMProxy) Close() error {
 }
 
 func (p *DNSMITMProxy) requestUpstreamDNS(ctx context.Context, req []byte, network string) ([]byte, error) {
+	resp, bufPtr, err := p.requestUpstreamDNSPooled(ctx, req, network)
+	return p.detachSmall(resp, bufPtr), err
+}
+
+func (p *DNSMITMProxy) requestUpstreamDNSPooled(ctx context.Context, req []byte, network string) ([]byte, *[]byte, error) {
 	var pool *connPool
 	if network == "tcp" {
 		pool = p.tcpConnPool
@@ -75,7 +131,7 @@ func (p *DNSMITMProxy) requestUpstreamDNS(ctx context.Context, req []byte, netwo
 
 	upstreamConn, err := pool.Get(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to dial DNS upstream: %w", err)
+		return nil, nil, fmt.Errorf("failed to dial DNS upstream: %w", err)
 	}
 
 	// Set deadline based on context or default timeout
@@ -86,96 +142,123 @@ func (p *DNSMITMProxy) requestUpstreamDNS(ctx context.Context, req []byte, netwo
 	err = upstreamConn.SetDeadline(deadline)
 	if err != nil {
 		_ = upstreamConn.Close()
-		return nil, fmt.Errorf("failed to set deadline: %w", err)
+		return nil, nil, fmt.Errorf("failed to set deadline: %w", err)
 	}
 
 	if network == "tcp" {
-		lenBuf := []byte{byte(len(req) >> 8), byte(len(req))}
-		_, err = upstreamConn.Write(lenBuf)
-		if err != nil {
+		if err = p.writeTCPFrame(upstreamConn, req); err != nil {
 			_ = upstreamConn.Close()
-			return nil, fmt.Errorf("failed to write length: %w", err)
+			return nil, nil, fmt.Errorf("failed to write request: %w", err)
 		}
-	}
-
-	_, err = upstreamConn.Write(req)
-	if err != nil {
-		_ = upstreamConn.Close()
-		return nil, fmt.Errorf("failed to write request: %w", err)
+	} else {
+		if _, err = upstreamConn.Write(req); err != nil {
+			_ = upstreamConn.Close()
+			return nil, nil, fmt.Errorf("failed to write request: %w", err)
+		}
 	}
 
 	var resp []byte
+	var respBuf *[]byte
 	if network == "tcp" {
-		// Read length prefix directly with bytes
-		lenBuf := make([]byte, 2)
-		_, err = io.ReadFull(upstreamConn, lenBuf)
+		var lenBuf [2]byte
+		_, err = io.ReadFull(upstreamConn, lenBuf[:])
 		if err != nil {
 			_ = upstreamConn.Close()
-			return nil, fmt.Errorf("failed to read length: %w", err)
+			return nil, nil, fmt.Errorf("failed to read length: %w", err)
 		}
 		respLen := int(lenBuf[0])<<8 | int(lenBuf[1])
 
-		resp = make([]byte, respLen)
+		resp, respBuf = p.borrowSmall(respLen)
 		_, err = io.ReadFull(upstreamConn, resp)
 		if err != nil {
+			p.releaseSmall(respBuf)
 			_ = upstreamConn.Close()
-			return nil, fmt.Errorf("failed to read response: %w", err)
+			return nil, nil, fmt.Errorf("failed to read response: %w", err)
 		}
 	} else {
 		bufPtr := p.bufferPool.Get().(*[]byte)
-		defer p.bufferPool.Put(bufPtr)
 		buf := *bufPtr
 
 		n, err := upstreamConn.Read(buf)
 		if err != nil {
+			p.bufferPool.Put(bufPtr)
 			_ = upstreamConn.Close()
-			return nil, fmt.Errorf("failed to read response: %w", err)
+			return nil, nil, fmt.Errorf("failed to read response: %w", err)
 		}
-		resp = make([]byte, n)
+		resp, respBuf = p.borrowSmall(n)
 		copy(resp, buf[:n])
+		p.bufferPool.Put(bufPtr)
 	}
 
 	// Return connection to pool
 	pool.Put(upstreamConn)
 
-	return resp, nil
+	return resp, respBuf, nil
 }
 
 func (p *DNSMITMProxy) processReq(ctx context.Context, clientAddr net.Addr, req []byte, network string) ([]byte, error) {
+	resp, bufPtr, err := p.processReqPooled(ctx, clientAddr, req, network)
+	return p.detachSmall(resp, bufPtr), err
+}
+
+func (p *DNSMITMProxy) processReqPooled(ctx context.Context, clientAddr net.Addr, req []byte, network string) ([]byte, *[]byte, error) {
 	// Check context before processing
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 
+	var onRawResponse RawResponseHook
 	var onResponse ResponseHook
-	if p.RequestHook != nil {
+	rawHandled := false
+
+	if p.RawRequestHook != nil {
+		handled, local, hook, err := p.RawRequestHook(clientAddr, req, network)
+		if err != nil {
+			return nil, nil, fmt.Errorf("request hook error: %w", err)
+		}
+		if handled {
+			rawHandled = true
+			if local != nil {
+				return local, nil, nil
+			}
+			onRawResponse = hook
+		}
+	}
+
+	if !rawHandled && p.RequestHook != nil {
 		var reqMsg dns.Msg
 		if err := reqMsg.Unpack(req); err != nil {
-			return nil, fmt.Errorf("failed to parse request: %w", err)
+			return nil, nil, fmt.Errorf("failed to parse request: %w", err)
 		}
 		modifiedReq, modifiedResp, hook, err := p.RequestHook(clientAddr, reqMsg, network)
 		onResponse = hook
 		if err != nil {
-			return nil, fmt.Errorf("request hook error: %w", err)
+			return nil, nil, fmt.Errorf("request hook error: %w", err)
 		}
 		if modifiedResp != nil {
 			resp, err := modifiedResp.Pack()
 			if err != nil {
-				return nil, fmt.Errorf("failed to send modified response: %w", err)
+				return nil, nil, fmt.Errorf("failed to send modified response: %w", err)
 			}
-			return resp, nil
+			return resp, nil, nil
 		}
 		if modifiedReq != nil {
 			req, err = modifiedReq.Pack()
 			if err != nil {
-				return nil, fmt.Errorf("failed to pack modified request: %w", err)
+				return nil, nil, fmt.Errorf("failed to pack modified request: %w", err)
 			}
 		}
 	}
 
 	// Each forwarded request completes exactly once, including cancellation,
 	// transport errors and invalid replies.
-	if onResponse != nil {
+	if onRawResponse != nil {
+		defer func() {
+			if onRawResponse != nil {
+				_, _ = onRawResponse(nil)
+			}
+		}()
+	} else if onResponse != nil {
 		defer func() {
 			if onResponse != nil {
 				_, _ = onResponse(nil)
@@ -185,12 +268,27 @@ func (p *DNSMITMProxy) processReq(ctx context.Context, clientAddr net.Addr, req 
 
 	// Check context before making upstream request
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 
-	resp, err := p.requestUpstreamDNS(ctx, req, network)
+	resp, respBuf, err := p.requestUpstreamDNSPooled(ctx, req, network)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, nil, fmt.Errorf("failed to send request: %w", err)
+	}
+
+	if onRawResponse != nil {
+		hook := onRawResponse
+		onRawResponse = nil
+		modifiedResp, err := hook(resp)
+		if err != nil {
+			p.releaseSmall(respBuf)
+			return nil, nil, fmt.Errorf("response hook error: %w", err)
+		}
+		if modifiedResp != nil {
+			p.releaseSmall(respBuf)
+			return modifiedResp, nil, nil
+		}
+		return resp, respBuf, nil
 	}
 
 	if onResponse != nil {
@@ -198,37 +296,40 @@ func (p *DNSMITMProxy) processReq(ctx context.Context, clientAddr net.Addr, req 
 		err = respMsg.Unpack(resp)
 		respMsg.Compress = true
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse response: %w", err)
+			p.releaseSmall(respBuf)
+			return nil, nil, fmt.Errorf("failed to parse response: %w", err)
 		}
 
 		hook := onResponse
 		onResponse = nil
 		modifiedResp, err := hook(&respMsg)
 		if err != nil {
-			return nil, fmt.Errorf("response hook error: %w", err)
+			p.releaseSmall(respBuf)
+			return nil, nil, fmt.Errorf("response hook error: %w", err)
 		}
 		if modifiedResp != nil {
-			resp, err = modifiedResp.Pack()
+			p.releaseSmall(respBuf)
+			packed, err := modifiedResp.Pack()
 			if err != nil {
-				return nil, fmt.Errorf("failed to send modified response: %w", err)
+				return nil, nil, fmt.Errorf("failed to send modified response: %w", err)
 			}
-			return resp, nil
+			return packed, nil, nil
 		}
 	}
 
-	return resp, nil
+	return resp, respBuf, nil
 }
 
 // processReqLimited waits for a free request slot and processes the request. A TCP connection holds a slot only while
 // its query is processed, not while it waits for the client to send the next one.
-func (p *DNSMITMProxy) processReqLimited(ctx context.Context, clientAddr net.Addr, req []byte, network string) ([]byte, error) {
+func (p *DNSMITMProxy) processReqLimited(ctx context.Context, clientAddr net.Addr, req []byte, network string) ([]byte, *[]byte, error) {
 	select {
 	case p.semaphore <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	defer func() { <-p.semaphore }()
-	return p.processReq(ctx, clientAddr, req, network)
+	return p.processReqPooled(ctx, clientAddr, req, network)
 }
 
 func (p *DNSMITMProxy) handleTCPConnection(ctx context.Context, clientConn net.Conn) {
@@ -249,8 +350,8 @@ func (p *DNSMITMProxy) serveTCPRequest(ctx context.Context, clientConn net.Conn)
 	_ = clientConn.SetReadDeadline(time.Now().Add(p.timeout))
 
 	// Read length prefix directly with bytes
-	lenBuf := make([]byte, 2)
-	_, err := io.ReadFull(clientConn, lenBuf)
+	var lenBuf [2]byte
+	_, err := io.ReadFull(clientConn, lenBuf[:])
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, io.EOF) {
 			var networkErr net.Error
@@ -264,7 +365,8 @@ func (p *DNSMITMProxy) serveTCPRequest(ctx context.Context, clientConn net.Conn)
 	}
 	reqLen := int(lenBuf[0])<<8 | int(lenBuf[1])
 
-	req := make([]byte, reqLen)
+	req, reqBuf := p.borrowSmall(reqLen)
+	defer p.releaseSmall(reqBuf)
 	_, err = io.ReadFull(clientConn, req)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -282,7 +384,8 @@ func (p *DNSMITMProxy) serveTCPRequest(ctx context.Context, clientConn net.Conn)
 		_ = clientConn.SetDeadline(deadline)
 	}
 
-	resp, err := p.processReqLimited(reqCtx, clientConn.RemoteAddr(), req, "tcp")
+	resp, respBuf, err := p.processReqLimited(reqCtx, clientConn.RemoteAddr(), req, "tcp")
+	defer p.releaseSmall(respBuf)
 	if err != nil {
 		if reqCtx.Err() != nil {
 			log.Debug().Msg("request cancelled by context")
@@ -297,17 +400,7 @@ func (p *DNSMITMProxy) serveTCPRequest(ctx context.Context, clientConn net.Conn)
 		return false
 	}
 
-	// Write length prefix directly with bytes
-	respLenBuf := []byte{byte(len(resp) >> 8), byte(len(resp))}
-	_, err = clientConn.Write(respLenBuf)
-	if err != nil {
-		if reqCtx.Err() == nil {
-			log.Error().Err(err).Msg("failed to send length")
-		}
-		return false
-	}
-	_, err = clientConn.Write(resp)
-	if err != nil {
+	if err = p.writeTCPFrame(clientConn, resp); err != nil {
 		if reqCtx.Err() == nil {
 			log.Error().Err(err).Msg("failed to send response")
 		}
@@ -362,7 +455,8 @@ func (p *DNSMITMProxy) handleUDPConnection(ctx context.Context, write udpWriter,
 	reqCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
-	resp, err := p.processReq(reqCtx, clientAddr, req, "udp")
+	resp, respBuf, err := p.processReqPooled(reqCtx, clientAddr, req, "udp")
+	defer p.releaseSmall(respBuf)
 	if err != nil {
 		if reqCtx.Err() != nil {
 			log.Debug().Msg("request cancelled by context")
@@ -524,17 +618,19 @@ func (p *DNSMITMProxy) serveUDP(ctx context.Context, conn *net.UDPConn, read udp
 			continue
 		}
 
-		// Copy request data
-		req := make([]byte, n)
+		// Copy request data into a small pooled buffer to release the 64 KiB read buffer immediately.
+		req, reqBuf := p.borrowSmall(n)
 		copy(req, buf[:n])
 		p.bufferPool.Put(bufPtr)
 
 		clientUDPAddr, ok := clientAddr.(*net.UDPAddr)
 		if !ok {
+			p.releaseSmall(reqBuf)
 			log.Error().Msg("client addr is not a UDPAddr")
 			continue
 		}
 		if requestedAddr == nil {
+			p.releaseSmall(reqBuf)
 			log.Error().Msg("no destination IP in control message")
 			continue
 		}
@@ -543,11 +639,15 @@ func (p *DNSMITMProxy) serveUDP(ctx context.Context, conn *net.UDPConn, read udp
 		select {
 		case p.semaphore <- struct{}{}:
 		case <-ctx.Done():
+			p.releaseSmall(reqBuf)
 			return
 		}
 
 		go func() {
-			defer func() { <-p.semaphore }()
+			defer func() {
+				p.releaseSmall(reqBuf)
+				<-p.semaphore
+			}()
 			p.handleUDPConnection(ctx, write, requestedAddr, clientUDPAddr, req, ifIndex)
 		}()
 	}

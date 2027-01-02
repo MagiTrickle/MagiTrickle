@@ -61,8 +61,10 @@ type AppConfigDNSProxy struct {
 	NFQueue         AppConfigDNSProxyNFQueue `yaml:"nfqueue"`
 	Host            AppConfigDNSProxyServer  `yaml:"host"`
 	Upstream        AppConfigDNSProxyServer  `yaml:"upstream"`
-	DisableRemap53  bool                     `yaml:"disableRemap53"`
-	DisableFakePTR  bool                     `yaml:"disableFakePTR"`
+	DisableRemap53      bool                     `yaml:"disableRemap53"`
+	ForceRemap53        bool                     `yaml:"forceRemap53,omitempty"`
+	ForceRemap53Exclude []string                 `yaml:"forceRemap53Exclude,omitempty"`
+	DisableFakePTR      bool                     `yaml:"disableFakePTR"`
 	DisableDropAAAA bool                     `yaml:"disableDropAAAA"`
 	MaxIdleConns    uint                     `yaml:"maxIdleConns"`
 	MaxConcurrent   uint                     `yaml:"maxConcurrent"`
