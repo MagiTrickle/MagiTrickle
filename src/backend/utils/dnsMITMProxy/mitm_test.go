@@ -243,3 +243,60 @@ func TestResponseHookCompletesOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestRawRequestHookFastPathAndCompletion(t *testing.T) {
+	addr := startUpstream(t)
+	proxy := NewDNSMITMProxy(addr.String(), 2, 2, time.Second)
+	defer proxy.Close()
+
+	reqCalls := 0
+	proxy.RequestHook = func(net.Addr, dns.Msg, string) (*dns.Msg, *dns.Msg, ResponseHook, error) {
+		reqCalls++
+		return nil, nil, nil, nil
+	}
+
+	rawRespCalls := 0
+	proxy.RawRequestHook = func(_ net.Addr, req []byte, _ string) (bool, []byte, RawResponseHook, error) {
+		return true, nil, func(resp []byte) ([]byte, error) {
+			rawRespCalls++
+			return nil, nil
+		}, nil
+	}
+
+	query := new(dns.Msg).SetQuestion("fast.example.", dns.TypeA)
+	wire, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	respWire, err := proxy.processReq(context.Background(), nil, wire, "tcp")
+	if err != nil {
+		t.Fatalf("processReq: %v", err)
+	}
+	if reqCalls != 0 || rawRespCalls != 1 {
+		t.Fatalf("reqCalls=%d rawRespCalls=%d, want 0 and 1", reqCalls, rawRespCalls)
+	}
+	var parsed dns.Msg
+	if err := parsed.Unpack(respWire); err != nil || len(parsed.Answer) != 1 {
+		t.Fatalf("parsed response: err=%v answers=%v", err, parsed.Answer)
+	}
+
+	// Cancelled context after RawRequestHook must still invoke RawResponseHook(nil) once.
+	ctx, cancel := context.WithCancel(context.Background())
+	nilCalls := 0
+	proxy.RawRequestHook = func(net.Addr, []byte, string) (bool, []byte, RawResponseHook, error) {
+		cancel()
+		return true, nil, func(resp []byte) ([]byte, error) {
+			if resp == nil {
+				nilCalls++
+			}
+			return nil, nil
+		}, nil
+	}
+	if _, err := proxy.processReq(ctx, nil, wire, "tcp"); err != context.Canceled {
+		t.Fatalf("cancelled err = %v, want context.Canceled", err)
+	}
+	if nilCalls != 1 {
+		t.Fatalf("nilCalls = %d, want 1", nilCalls)
+	}
+}

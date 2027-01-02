@@ -414,6 +414,7 @@ func (a *App) newDNSProxy() *dnsMITMProxy.DNSMITMProxy {
 		cfg.Timeout,
 	)
 	proxy.RequestHook = a.dnsRequestHook
+	proxy.RawRequestHook = a.dnsRawRequestHook
 	return proxy
 }
 

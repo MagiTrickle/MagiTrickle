@@ -168,20 +168,21 @@ func TestServeTCPRequestWriteAndErrorPaths(t *testing.T) {
 		t.Error("expected false on cancelled ctx")
 	}
 
-	// 4. Write length error (1st Write) & write payload error (2nd Write).
+	// 4. Write frame error (1st Write) & single-write success.
 	p.RequestHook = func(_ net.Addr, req dns.Msg, _ string) (*dns.Msg, *dns.Msg, ResponseHook, error) {
 		r := new(dns.Msg)
 		r.SetReply(&req)
 		return nil, r, nil, nil
 	}
 	if p.serveTCPRequest(context.Background(), &errConn{readBuf: framed, writeErrAt: 1}) {
-		t.Error("expected false on length write error")
+		t.Error("expected false on frame write error")
 	}
-	if p.serveTCPRequest(context.Background(), &errConn{readBuf: framed, writeErrAt: 2}) {
-		t.Error("expected false on payload write error")
-	}
-	if !p.serveTCPRequest(context.Background(), &errConn{readBuf: framed}) {
+	okConn := &errConn{readBuf: framed}
+	if !p.serveTCPRequest(context.Background(), okConn) {
 		t.Error("expected true on successful TCP request")
+	}
+	if okConn.writes != 1 {
+		t.Errorf("TCP response writes = %d, want 1", okConn.writes)
 	}
 }
 

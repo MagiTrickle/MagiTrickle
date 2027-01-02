@@ -282,6 +282,85 @@ func TestDNSAndFakeIPEdgeCases(t *testing.T) {
 		t.Fatal("fakePTR returned reply when disabled")
 	}
 
+	// dnsRawRequestHook: delegates on debug log / journal / PTR, handles A at InfoLevel and skips empty NOERROR.
+	aWire, err := aReq.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptrWire, err := ptrReq.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevLevel := zerolog.GlobalLevel()
+	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	t.Cleanup(func() { zerolog.SetGlobalLevel(prevLevel) })
+
+	if handled, _, _, err := a.dnsRawRequestHook(client, aWire, "udp"); handled || err != nil {
+		t.Fatalf("journal enabled: handled=%v err=%v, want false, nil", handled, err)
+	}
+	a.dnsJournal.SetRecording(false)
+	cfg = a.Config()
+	cfg.DNSProxy.DisableFakePTR = false
+	a.config.Store(&cfg)
+	if handled, _, _, err := a.dnsRawRequestHook(client, ptrWire, "udp"); handled || err != nil {
+		t.Fatalf("PTR query: handled=%v err=%v, want false, nil", handled, err)
+	}
+	handled, localWire, rawOnResp, err := a.dnsRawRequestHook(client, aWire, "udp")
+	if !handled || localWire != nil || rawOnResp == nil || err != nil {
+		t.Fatalf("A raw hook = (%v, %v, %v, %v)", handled, localWire, rawOnResp, err)
+	}
+	nodata := new(dns.Msg)
+	nodata.SetReply(aReq)
+	nodataWire, _ := nodata.Pack()
+	if mod, err := rawOnResp(nodataWire); mod != nil || err != nil {
+		t.Fatalf("NODATA raw response = (%v, %v), want nil, nil", mod, err)
+	}
+	if mod, err := rawOnResp(nil); mod != nil || err != nil {
+		t.Fatalf("nil raw response = (%v, %v), want nil, nil", mod, err)
+	}
+	// Wire validation edge cases: QR=1 request, non-zero Opcode, QDCOUNT=0, truncated QNAME, overlong QNAME, QR=0 response.
+	badReqQR := append([]byte(nil), aWire...)
+	badReqQR[2] |= 0x80
+	if handled, _, _, err := a.dnsRawRequestHook(client, badReqQR, "udp"); handled || err != nil {
+		t.Fatalf("QR=1 request: handled=%v err=%v, want false, nil", handled, err)
+	}
+	badReqOpcode := append([]byte(nil), aWire...)
+	badReqOpcode[2] |= 0x08
+	if handled, _, _, err := a.dnsRawRequestHook(client, badReqOpcode, "udp"); handled || err != nil {
+		t.Fatalf("Opcode!=0 request: handled=%v err=%v, want false, nil", handled, err)
+	}
+	badReqQD := append([]byte(nil), aWire...)
+	badReqQD[5] = 0
+	if handled, _, _, err := a.dnsRawRequestHook(client, badReqQD, "udp"); handled || err != nil {
+		t.Fatalf("QDCOUNT=0 request: handled=%v err=%v, want false, nil", handled, err)
+	}
+	if handled, _, _, err := a.dnsRawRequestHook(client, aWire[:len(aWire)-2], "udp"); handled || err != nil {
+		t.Fatalf("truncated request: handled=%v err=%v, want false, nil", handled, err)
+	}
+	overlongReq := make([]byte, 12, 12+5*60+5)
+	overlongReq[5] = 1
+	for range 5 {
+		overlongReq = append(overlongReq, 59)
+		overlongReq = append(overlongReq, make([]byte, 59)...)
+	}
+	overlongReq = append(overlongReq, 0, 0, 1, 0, 1)
+	if handled, _, _, err := a.dnsRawRequestHook(client, overlongReq, "udp"); handled || err != nil {
+		t.Fatalf("overlong QNAME request: handled=%v err=%v, want false, nil", handled, err)
+	}
+	// Truncated packet with QR=0, NOERROR, ANCOUNT=0 must NOT bypass Unpack.
+	badRespQR0 := make([]byte, 13)
+	badRespQR0[5] = 1  // QDCOUNT=1
+	badRespQR0[12] = 5 // label claims 5 bytes with 0 remaining -> Unpack fails
+	if _, err := rawOnResp(badRespQR0); err == nil {
+		t.Fatal("QR=0 truncated response bypassed Unpack")
+	}
+	zerolog.SetGlobalLevel(zerolog.DebugLevel)
+	if handled, _, _, err := a.dnsRawRequestHook(client, aWire, "udp"); handled || err != nil {
+		t.Fatalf("debug enabled: handled=%v err=%v, want false, nil", handled, err)
+	}
+	zerolog.SetGlobalLevel(prevLevel)
+	a.dnsJournal.SetRecording(true)
+
 	// handleMessage edge cases: non-Success rcode, nil RR, malformed A/AAAA, CNAME with pre-cached target IP.
 	router := &setRouter{routes: make(map[string]*setRoute)}
 	a.routing.Store(routing.New(router, a.recordsCache))

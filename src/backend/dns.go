@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"strings"
@@ -53,6 +54,62 @@ func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
 			errChan <- fmt.Errorf("failed to serve DNS TCP proxy: %v", err)
 		}
 	}()
+}
+
+// dnsWireSingleQType извлекает QTYPE из стандартного запроса (QR=0, Opcode=0) с ровно одним вопросом без распаковки miekg/dns.
+func dnsWireSingleQType(req []byte) (uint16, bool) {
+	if len(req) < 12 || (req[2]&0xf8) != 0 || req[4] != 0 || req[5] != 1 {
+		return 0, false
+	}
+	off := 12
+	for off < len(req) {
+		l := int(req[off])
+		off++
+		if l == 0 {
+			if off+4 > len(req) {
+				return 0, false
+			}
+			return binary.BigEndian.Uint16(req[off : off+2]), true
+		}
+		if (l&0xc0) != 0 || off+l > len(req) {
+			return 0, false
+		}
+		off += l
+		if off-12 >= 255 {
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+// dnsRawRequestHook пропускает распаковку запроса (и пустых NOERROR-ответов без секции Answer)
+// на горячем пути, когда выключены журнал DNS, debug-логи и запрос не подлежит подмене PTR.
+func (a *App) dnsRawRequestHook(clientAddr net.Addr, req []byte, network string) (bool, []byte, dnsMITMProxy.RawResponseHook, error) {
+	if a.dnsJournal.State().Enabled || log.Debug().Enabled() {
+		return false, nil, nil, nil
+	}
+	qtype, ok := dnsWireSingleQType(req)
+	if !ok || (!a.cfg().DNSProxy.DisableFakePTR && qtype == dns.TypePTR) {
+		return false, nil, nil, nil
+	}
+	return true, nil, func(resp []byte) ([]byte, error) {
+		if resp == nil {
+			return nil, nil
+		}
+		if len(resp) >= 12 && (resp[2]&0x80) != 0 && (resp[3]&0x0f) == 0 && resp[6] == 0 && resp[7] == 0 {
+			return nil, nil
+		}
+		var respMsg dns.Msg
+		if err := respMsg.Unpack(resp); err != nil {
+			return nil, fmt.Errorf("failed to parse response: %w", err)
+		}
+		respMsg.Compress = true
+		reply, changed := a.processResponse(respMsg, clientAddr, network, true, dnsCapture{})
+		if !changed {
+			return nil, nil
+		}
+		return reply.Pack()
+	}, nil
 }
 
 // Режим записи и время фиксируются на входе. После очистки или остановки
