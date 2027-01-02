@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // Hosts behind the router. A host on the far end of a veth pair is modelled with raw frames, without network namespaces: the kernel would route anything sent through ordinary sockets to itself.
@@ -150,9 +150,20 @@ func echo(dev string) error {
 	}
 }
 
+func pickAskPort(port uint16) uint16 {
+	if port != 0 {
+		return port
+	}
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return 20000 + binary.BigEndian.Uint16(b[:])%40000
+	}
+	return 20000
+}
+
 // ask sends count packets of one connection, each after the answer to the previous one, and prints every answer that
 // differs from the one before it.
-func ask(dev, routerDev, src, dst string, count int, dscp uint8) error {
+func ask(dev, routerDev, src, dst string, count int, dscp uint8, srcPort uint16) error {
 	srcAddr, err := netip.ParseAddr(src)
 	if err != nil {
 		return err
@@ -178,7 +189,7 @@ func ask(dev, routerDev, src, dst string, count int, dscp uint8) error {
 	}
 
 	// A new source port every time: an old conntrack entry must not answer for the current rules.
-	port := uint16(20000 + time.Now().UnixNano()/1000%40000)
+	port := pickAskPort(srcPort)
 	p := udpPacket{
 		srcMAC: iface.HardwareAddr, dstMAC: routerMAC,
 		src: netip.AddrPortFrom(srcAddr, port), dst: netip.AddrPortFrom(dstAddr, 7777),

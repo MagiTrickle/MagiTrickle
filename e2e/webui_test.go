@@ -87,10 +87,10 @@ func TestWebUILiveSmoke(t *testing.T) {
 	}
 
 	// Confirm the browser's save persisted to disk and the DNS query populated the real kernel ipset.
-	cfg := rt.MustRun(t, "cat "+configPath)
+	rules := rt.MustRun(t, "cat "+rulesPath)
 	for _, want := range []string{groupName, domain} {
-		if !strings.Contains(cfg, want) {
-			t.Errorf("saved config missing %q:\n%s", want, cfg)
+		if !strings.Contains(rules, want) {
+			t.Errorf("saved rules missing %q:\n%s", want, rules)
 		}
 	}
 	WaitFor(t, 5*time.Second, "ipset member "+addr, func() bool {

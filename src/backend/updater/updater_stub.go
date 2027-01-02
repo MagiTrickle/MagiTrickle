@@ -29,4 +29,6 @@ func (m *Manager) StartInstall(_ InstallRequest, _ func() error) (Status, int, s
 	return Status{}, http.StatusForbidden, "Unsupported build target"
 }
 
+func (m *Manager) CleanupStale() {}
+
 func (m *Manager) Shutdown() {}

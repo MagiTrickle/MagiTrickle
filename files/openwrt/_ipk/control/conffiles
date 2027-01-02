@@ -1,2 +1,3 @@
 /etc/config/magitrickle
 /etc/magitrickle/state/config.yaml
+/etc/magitrickle/state/rules.yaml

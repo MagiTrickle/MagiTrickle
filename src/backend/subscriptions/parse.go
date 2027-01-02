@@ -18,7 +18,7 @@ type ruleKey struct {
 }
 
 func ParseRules(list string) []*models.SubscriptionRule {
-	rules, _, _ := parseAndRefresh(strings.NewReader(list), nil)
+	rules, _, _ := parseAndRefresh(strings.NewReader(list), nil, nil)
 	return rules
 }
 
@@ -36,7 +36,7 @@ func scanLinesCRorLF(data []byte, atEOF bool) (advance int, token []byte, err er
 	return 0, nil, nil
 }
 
-func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule) ([]*models.SubscriptionRule, bool, error) {
+func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule, overrides []models.SubscriptionOverride) ([]*models.SubscriptionRule, bool, error) {
 	var existingByRule map[string]*models.SubscriptionRule
 	if len(existing) > 0 {
 		existingByRule = make(map[string]*models.SubscriptionRule, len(existing))
@@ -47,6 +47,16 @@ func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule) ([]*model
 			if _, exists := existingByRule[rule.Rule]; !exists {
 				existingByRule[rule.Rule] = rule
 			}
+		}
+	}
+	var overrideByRule map[string]models.SubscriptionOverride
+	if len(overrides) > 0 {
+		overrideByRule = make(map[string]models.SubscriptionOverride, len(overrides))
+		for _, ov := range overrides {
+			if ov.Rule == "" {
+				continue
+			}
+			overrideByRule[ov.Rule] = ov
 		}
 	}
 
@@ -77,7 +87,13 @@ func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule) ([]*model
 				continue
 			}
 
-			line := string(part)
+			current := existingByRule[string(part)]
+			var line string
+			if current != nil {
+				line = current.Rule
+			} else {
+				line = string(part)
+			}
 			ruleType := detectSubscriptionRuleType(line)
 			if ruleType == "" {
 				continue
@@ -88,7 +104,6 @@ func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule) ([]*model
 			}
 			seenRules[key] = struct{}{}
 
-			current := existingByRule[line]
 			if current != nil && !current.ID.IsZero() && current.Type != "" {
 				if _, dup := usedRuleIDs[current.ID]; !dup {
 					usedRuleIDs[current.ID] = struct{}{}
@@ -108,6 +123,13 @@ func parseAndRefresh(r io.Reader, existing []*models.SubscriptionRule) ([]*model
 						usedRuleIDs[current.ID] = struct{}{}
 						rule.ID = current.ID
 					}
+				}
+			} else if ov, ok := overrideByRule[line]; ok {
+				if ov.Type != "" {
+					rule.Type = ov.Type
+				}
+				if ov.Enable != nil {
+					rule.Enable = *ov.Enable
 				}
 			}
 			if rule.ID.IsZero() {
@@ -218,6 +240,118 @@ func detectSubscriptionRuleType(pattern string) string {
 	}
 
 	return ""
+}
+
+// SyncOverrides обновляет список пользовательских правок (отключённые правила
+// и переопределённые типы) по текущим правилам подписки, сохраняя правки для
+// правил, которых сейчас нет в rules (например, до первого скачивания кэша).
+func SyncOverrides(prev []models.SubscriptionOverride, rules []*models.SubscriptionRule) []models.SubscriptionOverride {
+	order := make([]string, 0, len(prev))
+	byRule := make(map[string]models.SubscriptionOverride, len(prev))
+	upsert := func(ov models.SubscriptionOverride) {
+		if _, exists := byRule[ov.Rule]; !exists {
+			order = append(order, ov.Rule)
+		}
+		byRule[ov.Rule] = ov
+	}
+
+	for _, ov := range prev {
+		if ov.Rule == "" {
+			continue
+		}
+		norm := models.SubscriptionOverride{Rule: ov.Rule}
+		if ov.Type != "" && ov.Type != detectSubscriptionRuleType(ov.Rule) {
+			norm.Type = ov.Type
+		}
+		if ov.Enable != nil && !*ov.Enable {
+			f := false
+			norm.Enable = &f
+		}
+		if norm.Type == "" && norm.Enable == nil {
+			continue
+		}
+		upsert(norm)
+	}
+
+	for _, rule := range rules {
+		if rule == nil || rule.Rule == "" {
+			continue
+		}
+		norm := models.SubscriptionOverride{Rule: rule.Rule}
+		if rule.Type != "" && rule.Type != detectSubscriptionRuleType(rule.Rule) {
+			norm.Type = rule.Type
+		}
+		if !rule.Enable {
+			f := false
+			norm.Enable = &f
+		}
+		if norm.Type == "" && norm.Enable == nil {
+			delete(byRule, rule.Rule)
+			continue
+		}
+		upsert(norm)
+	}
+
+	if len(byRule) == 0 {
+		return nil
+	}
+	out := make([]models.SubscriptionOverride, 0, len(byRule))
+	for _, key := range order {
+		if ov, ok := byRule[key]; ok {
+			out = append(out, ov)
+		}
+	}
+	return out
+}
+
+// ApplyOverrides применяет пользовательские правки из rules.yaml к правилам подписки.
+func ApplyOverrides(rules []*models.SubscriptionRule, overrides []models.SubscriptionOverride) []*models.SubscriptionRule {
+	if len(rules) == 0 || len(overrides) == 0 {
+		return rules
+	}
+	byRule := make(map[string]models.SubscriptionOverride, len(overrides))
+	for _, ov := range overrides {
+		if ov.Rule != "" {
+			byRule[ov.Rule] = ov
+		}
+	}
+	if len(byRule) == 0 {
+		return rules
+	}
+
+	var out []*models.SubscriptionRule
+	for i, rule := range rules {
+		if rule == nil {
+			continue
+		}
+		ov, ok := byRule[rule.Rule]
+		if !ok {
+			continue
+		}
+		wantType := rule.Type
+		if ov.Type != "" {
+			wantType = ov.Type
+		}
+		wantEnable := rule.Enable
+		if ov.Enable != nil {
+			wantEnable = *ov.Enable
+		}
+		if wantType == rule.Type && wantEnable == rule.Enable {
+			continue
+		}
+		if out == nil {
+			out = make([]*models.SubscriptionRule, len(rules))
+			copy(out, rules)
+		}
+		copied := *rule
+		copied.Type = wantType
+		copied.Enable = wantEnable
+		out[i] = &copied
+	}
+	if out == nil {
+		return rules
+	}
+	return out
 }
 
 // EnsureUniqueRuleIDs выдаёт новые ID правилам с пустым или повторяющимся

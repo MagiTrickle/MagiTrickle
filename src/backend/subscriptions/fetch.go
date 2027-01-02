@@ -1,7 +1,9 @@
 package subscriptions
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +22,10 @@ const (
 	maxFetchRedirects = 5
 )
 
+// maxBodyHashBufBytes ограничивает буфер в памяти при проверке совпадения SHA-256
+// до разбора: списки крупнее этого порога читаются потоково, чтобы не раздувать RSS.
+var maxBodyHashBufBytes int64 = 4 * 1024 * 1024
+
 // FetchList скачивает список по URL. Непустой iface привязывает соединения
 // к этому интерфейсу (SO_BINDTODEVICE, как curl --interface); имя хоста при
 // этом разрешается как обычно, через системный DNS.
@@ -36,14 +42,47 @@ func FetchList(rawURL, iface string) (string, error) {
 	return string(data), nil
 }
 
-// FetchAndRefresh скачивает список по URL и потоково обновляет правила подписки.
-func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule) (refreshed []*models.SubscriptionRule, changed bool, err error) {
+// FetchAndRefresh скачивает список по URL и обновляет правила подписки.
+// Если передан ненулевой expectedBodyHash и SHA-256 скачанного тела с ним
+// совпадает, разбор пропускается и возвращаются прежние правила без изменений.
+func FetchAndRefresh(ctx context.Context, rawURL, iface string, existing []*models.SubscriptionRule, expectedBodyHash [32]byte, overrides ...[]models.SubscriptionOverride) (refreshed []*models.SubscriptionRule, bodyHash [32]byte, changed bool, err error) {
+	var ov []models.SubscriptionOverride
+	if len(overrides) > 0 {
+		ov = overrides[0]
+	}
 	err = fetchStream(ctx, rawURL, iface, maxFetchBytes, func(r io.Reader) error {
+		streamParse := func(src io.Reader) error {
+			h := sha256.New()
+			var parseErr error
+			refreshed, changed, parseErr = parseAndRefresh(io.TeeReader(src, h), existing, ov)
+			if parseErr != nil {
+				return parseErr
+			}
+			h.Sum(bodyHash[:0])
+			return nil
+		}
+		if expectedBodyHash == ([32]byte{}) {
+			return streamParse(r)
+		}
+
+		prefix, readErr := io.ReadAll(io.LimitReader(r, maxBodyHashBufBytes+1))
+		if readErr != nil {
+			return readErr
+		}
+		if int64(len(prefix)) > maxBodyHashBufBytes {
+			return streamParse(io.MultiReader(bytes.NewReader(prefix), r))
+		}
+		bodyHash = sha256.Sum256(prefix)
+		if bodyHash == expectedBodyHash {
+			refreshed = existing
+			changed = false
+			return nil
+		}
 		var parseErr error
-		refreshed, changed, parseErr = parseAndRefresh(r, existing)
+		refreshed, changed, parseErr = parseAndRefresh(bytes.NewReader(prefix), existing, ov)
 		return parseErr
 	})
-	return refreshed, changed, err
+	return refreshed, bodyHash, changed, err
 }
 
 func fetchStream(ctx context.Context, rawURL, iface string, maxBytes int64, consume func(io.Reader) error) error {

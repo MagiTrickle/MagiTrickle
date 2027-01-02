@@ -156,7 +156,7 @@ func TestDNSJournalPingInvalidCursorEpochChangeAndUpdateStatusErr(t *testing.T) 
 	// 5. GetUpdateStatus returns 500 when Updater.Status() fails (lock path is a directory).
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	if err := os.MkdirAll(filepath.Join(tmp, "magitrickle-update", "lock"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(tmp, "magitrickle", "update", "lock"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()

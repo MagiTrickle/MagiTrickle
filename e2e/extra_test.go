@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os/exec"
@@ -85,9 +86,7 @@ func TestLogLevels(t *testing.T) {
 		{"disabled", false, false, false, false},
 	} {
 		t.Run("level="+tc.level, func(t *testing.T) {
-			cfg := DaemonConfig{ShowAll: true}.YAML()
-			cfg = strings.Replace(cfg, "logLevel: debug", "logLevel: "+tc.level, 1)
-			d := StartDaemonRaw(t, cfg)
+			d := StartDaemon(t, DaemonConfig{ShowAll: true, LogLevel: tc.level})
 			api.CreateGroup(t, Group{Name: "lvl", Interface: wan, Enable: ptr(true),
 				Rules: &[]Rule{{Type: "domain", Rule: "lvl.test", Enable: true}}})
 			query(t, "lvl.test", "A")
@@ -178,7 +177,7 @@ func TestGroupPutValidation(t *testing.T) {
 	var saved Group
 	g.Name = "v2"
 	api.OK(t, "PUT", "/groups/"+g.ID+"?save=true", g, &saved)
-	if !strings.Contains(rt.MustRun(t, "cat "+configPath), "name: v2") {
+	if !strings.Contains(rt.MustRun(t, "cat "+rulesPath), "name: v2") {
 		t.Error("PUT ?save=true did not persist")
 	}
 	// Duplicate ids in PUT /groups are not accepted silently.
@@ -257,9 +256,18 @@ func TestSubscriptionResyncOfUnchangedListKeepsState(t *testing.T) {
 	if len(subs) != 1 || subs[0].LastUpdate == nil || *subs[0].LastUpdate != second.LastUpdate {
 		t.Errorf("GET /subscriptions lastUpdate = %+v, want %d", subs, second.LastUpdate)
 	}
-	wantConfigLine := fmt.Sprintf("last_update: %d", first.LastUpdate)
-	if cfg := rt.MustRun(t, "cat "+configPath); !strings.Contains(cfg, wantConfigLine) {
-		t.Errorf("config last_update changed for an unchanged list (want %q):\n%s", wantConfigLine, cfg)
+	hdr := rt.MustRun(t, "head -c 8 "+subCacheDir+"/"+sub.ID+".bin")
+	if len(hdr) != 8 {
+		t.Fatalf("failed to read subscription cache header: len=%d", len(hdr))
+	}
+	if hdr[:4] != "MT\x00\x01" {
+		t.Errorf("unexpected subscription cache magic: %x", hdr[:4])
+	}
+	if gotTS := binary.LittleEndian.Uint32([]byte(hdr[4:8])); gotTS != first.LastUpdate {
+		t.Errorf("cache last_update changed for an unchanged list: got=%d want=%d", gotTS, first.LastUpdate)
+	}
+	if rules := rt.MustRun(t, "cat "+rulesPath); strings.Contains(rules, "last_update:") {
+		t.Errorf("rules.yaml should not contain last_update:\n%s", rules)
 	}
 	ids := map[string]string{}
 	for _, r := range first.Rules {

@@ -30,8 +30,17 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 	if IsDue(&models.Subscription{Enable: true, URL: "", Interval: 60}, now) {
 		t.Error("empty URL due")
 	}
-	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0}, now) {
-		t.Error("zero interval due")
+	if !IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0}, now) {
+		t.Error("zero interval sub without rules should be due on cold start")
+	}
+	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0, Rules: []*models.SubscriptionRule{{Rule: "a.com"}}}, now) {
+		t.Error("zero interval sub with loaded rules should not be due")
+	}
+	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0, LastCheck: 1}, now) {
+		t.Error("zero interval sub already checked should not be due")
+	}
+	if IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 0, LastUpdate: 1}, now) {
+		t.Error("zero interval sub already cached should not be due")
 	}
 	if !IsDue(&models.Subscription{Enable: true, URL: "https://a", Interval: 60}, now) {
 		t.Error("never-checked sub not due")
@@ -84,7 +93,7 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 		{ID: id2, Rule: "dup1.com", Type: models.RuleTypeNamespace, Enable: true},
 		{ID: id2, Rule: "dup2.com", Type: models.RuleTypeNamespace, Enable: false},
 	}
-	got, _, err := parseAndRefresh(strings.NewReader("zero-id.com\nno-type.com\ndup1.com\ndup2.com\n"), existing)
+	got, _, err := parseAndRefresh(strings.NewReader("zero-id.com\nno-type.com\ndup1.com\ndup2.com\n"), existing, nil)
 	if err != nil {
 		t.Fatalf("parseAndRefresh: %v", err)
 	}
@@ -97,8 +106,33 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 	if got[2].ID != id2 || got[3].ID == id2 || got[3].ID.IsZero() || got[3].Enable {
 		t.Fatalf("dup rules = %+v, %+v", got[2], got[3])
 	}
-	if _, _, err := parseAndRefresh(errReader{}, nil); err == nil {
+	if _, _, err := parseAndRefresh(errReader{}, nil, nil); err == nil {
 		t.Fatal("parseAndRefresh with failing reader succeeded")
+	}
+
+	// SyncOverrides & ApplyOverrides edge cases
+	disabled := false
+	ov := SyncOverrides(
+		[]models.SubscriptionOverride{
+			{Rule: "stale.example", Enable: &disabled},
+			{Rule: "re-enabled.example", Enable: &disabled},
+			{Rule: "retyped.example", Type: models.RuleTypeDomain},
+		},
+		[]*models.SubscriptionRule{
+			{ID: id1, Rule: "re-enabled.example", Type: models.RuleTypeNamespace, Enable: true},
+			{ID: id2, Rule: "retyped.example", Type: models.RuleTypeDomain, Enable: true},
+			{ID: intID.ID{9}, Rule: "newly-muted.example", Type: models.RuleTypeNamespace, Enable: false},
+		},
+	)
+	if len(ov) != 3 || ov[0].Rule != "stale.example" || ov[1].Rule != "retyped.example" || ov[2].Rule != "newly-muted.example" {
+		t.Fatalf("SyncOverrides = %+v", ov)
+	}
+	applied := ApplyOverrides([]*models.SubscriptionRule{
+		{ID: id1, Rule: "newly-muted.example", Type: models.RuleTypeNamespace, Enable: true},
+		{ID: id2, Rule: "retyped.example", Type: models.RuleTypeNamespace, Enable: true},
+	}, ov)
+	if applied[0].Enable || applied[1].Type != models.RuleTypeDomain {
+		t.Fatalf("ApplyOverrides = %+v, %+v", applied[0], applied[1])
 	}
 
 	// validate.go edge cases
@@ -148,5 +182,5 @@ func TestIsDueAndSameRulesAndValidateEdgeCases(t *testing.T) {
 		t.Fatal("bad redirect location succeeded")
 	}
 	// Dial via lo exercises SO_BINDTODEVICE control callback (succeeds as root or fails cleanly with EPERM).
-	_, _, _ = FetchAndRefresh(context.Background(), srv.URL+"/final", "lo", nil)
+	_, _, _, _ = FetchAndRefresh(context.Background(), srv.URL+"/final", "lo", nil, [32]byte{})
 }

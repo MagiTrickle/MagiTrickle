@@ -84,13 +84,19 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 		fetchInterface = *fetchInterfaceOverride
 	}
 	existingRules := sub.Rules
+	var existingOverrides []models.SubscriptionOverride
+	var expectedBodyHash [32]byte
+	if fetchURL == sub.URL {
+		existingOverrides = sub.Overrides
+		expectedBodyHash = sub.BodyHash
+	}
 	a.stateMu.RUnlock()
 
 	if fetchURL == "" {
 		return app.SubscriptionSyncResult{}, false, app.ErrSubscriptionInvalid
 	}
 
-	refreshed, rulesChanged, err := subscriptions.FetchAndRefresh(ctx, fetchURL, fetchInterface, existingRules)
+	refreshed, bodyHash, rulesChanged, err := subscriptions.FetchAndRefresh(ctx, fetchURL, fetchInterface, existingRules, expectedBodyHash, existingOverrides)
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, fmt.Errorf("%w: %w", app.ErrSubscriptionFetch, err)
 	}
@@ -114,6 +120,10 @@ func (a *App) SyncSubscriptionByID(ctx context.Context, id intID.ID, now time.Ti
 	updated := current.Clone()
 	updated.URL = fetchURL
 	updated.LastCheck = nowSeconds
+	updated.BodyHash = bodyHash
+	if urlChanged {
+		updated.Overrides = nil
+	}
 	if rulesChanged {
 		updated.Rules = refreshed
 	}
@@ -175,7 +185,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		if ctx.Err() != nil {
 			break
 		}
-		refreshed, changed, err := subscriptions.FetchAndRefresh(ctx, sub.URL, sub.FetchInterface, sub.Rules)
+		refreshed, bodyHash, changed, err := subscriptions.FetchAndRefresh(ctx, sub.URL, sub.FetchInterface, sub.Rules, sub.BodyHash, sub.Overrides)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -199,6 +209,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		}
 		updated := a.subscriptions[idx].Clone()
 		updated.LastCheck = nowSeconds
+		updated.BodyHash = bodyHash
 		if changed {
 			updated.Rules = refreshed
 			updated.LastUpdate = nowSeconds
@@ -235,7 +246,11 @@ func (a *App) scheduleRetry(id intID.ID, interval uint32, now time.Time) {
 	if a.subscriptionRetryAt == nil {
 		a.subscriptionRetryAt = make(map[intID.ID]time.Time)
 	}
-	a.subscriptionRetryAt[id] = now.Add(min(subscriptionRetryDelay, time.Duration(interval)*time.Second))
+	delay := subscriptionRetryDelay
+	if interval > 0 {
+		delay = min(delay, time.Duration(interval)*time.Second)
+	}
+	a.subscriptionRetryAt[id] = now.Add(delay)
 }
 
 // publishSubscriptionsLocked публикует обновлённые подписки. Если правила не
@@ -257,7 +272,10 @@ func (a *App) publishSubscriptionsLocked(subscriptions []*models.Subscription, r
 // так что сохранение списка подписок из UI не сбрасывает идущие
 // скачивания, пока правила и URL подписки не менялись.
 func sameFetchInput(current, fetched *models.Subscription) bool {
-	return current.URL == fetched.URL && slices.Equal(current.Rules, fetched.Rules)
+	return current.URL == fetched.URL &&
+		current.BodyHash == fetched.BodyHash &&
+		slices.Equal(current.Rules, fetched.Rules) &&
+		slices.EqualFunc(current.Overrides, fetched.Overrides, models.SubscriptionOverride.Equal)
 }
 
 func subscriptionIndex(subs []*models.Subscription, id intID.ID) int {

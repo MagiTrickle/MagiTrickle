@@ -36,7 +36,7 @@ func FuzzParseAndRefreshRules(f *testing.F) {
 			seen[key] = struct{}{}
 		}
 		// Refreshing with identical input must be idempotent (preserve IDs & report unchanged).
-		refreshed, _, err := parseAndRefresh(strings.NewReader(input), rules)
+		refreshed, _, err := parseAndRefresh(strings.NewReader(input), rules, nil)
 		if err != nil {
 			t.Fatalf("parseAndRefresh failed: %v", err)
 		}

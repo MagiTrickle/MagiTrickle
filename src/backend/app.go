@@ -54,7 +54,10 @@ type App struct {
 	// источника не ждут.
 	subscriptionSyncInit sync.Once
 	subscriptionSyncLock chan struct{}
-	configSaveMu         sync.Mutex // serializes SaveConfig
+	configSaveMu         sync.Mutex // serializes LoadConfig/SaveConfig and protects savedState
+	// stateDir переопределяет constant.AppStateDir (используется в тестах).
+	stateDir   string
+	savedState persistedConfigHashes
 	// subscriptionRetryAt — когда повторить обновление подписки, новые
 	// правила которой не удалось применить; защищён stateMu.
 	subscriptionRetryAt map[intID.ID]time.Time
@@ -93,6 +96,9 @@ func New() (*App, error) {
 	}
 	defaults := constant.DefaultAppConfig
 	a.config.Store(&defaults)
+	if err := a.migrateLegacyConfigIfNeeded(a.stateDirPath()); err != nil {
+		return nil, fmt.Errorf("failed to load config file: %w", err)
+	}
 	if err := a.LoadConfig(); err != nil {
 		return nil, fmt.Errorf("failed to load config file: %w", err)
 	}

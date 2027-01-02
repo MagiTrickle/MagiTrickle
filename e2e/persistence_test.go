@@ -16,11 +16,14 @@ func TestConfigSaveAndReload(t *testing.T) {
 	off := api.CreateGroup(t, Group{Name: "disabled", Interface: lanIface, Enable: ptr(false)})
 	api.Save(t)
 
-	yaml := rt.MustRun(t, "cat "+configPath)
+	rulesYAML := rt.MustRun(t, "cat "+rulesPath)
 	for _, want := range []string{"name: persist", "p.persist.test", "192.0.2.50", "enable: false", g.ID, off.ID} {
-		if !strings.Contains(yaml, want) {
-			t.Errorf("saved config misses %q:\n%s", want, yaml)
+		if !strings.Contains(rulesYAML, want) {
+			t.Errorf("saved rules.yaml misses %q:\n%s", want, rulesYAML)
 		}
+	}
+	if appYAML := rt.MustRun(t, "cat "+configPath); strings.Contains(appYAML, "p.persist.test") {
+		t.Errorf("config.yaml must not contain user rules:\n%s", appYAML)
 	}
 
 	Restart(t)
@@ -41,14 +44,14 @@ func TestConfigSaveAndReload(t *testing.T) {
 
 func TestSaveQueryParameter(t *testing.T) {
 	StartDaemon(t, DaemonConfig{ShowAll: true})
-	before := rt.MustRun(t, "cat "+configPath)
+	before := rt.MustRun(t, "cat "+rulesPath)
 	api.CreateGroup(t, Group{Name: "unsaved", Interface: wan})
-	if after := rt.MustRun(t, "cat "+configPath); after != before {
-		t.Errorf("config changed without save=true")
+	if after := rt.MustRun(t, "cat "+rulesPath); after != before {
+		t.Errorf("rules.yaml changed without save=true")
 	}
 	var g Group
 	api.OK(t, "POST", "/groups?save=true", Group{Name: "saved", Interface: wan}, &g)
-	after := rt.MustRun(t, "cat "+configPath)
+	after := rt.MustRun(t, "cat "+rulesPath)
 	if !strings.Contains(after, "name: saved") || !strings.Contains(after, "name: unsaved") {
 		t.Errorf("save=true did not persist:\n%s", after)
 	}
@@ -101,18 +104,27 @@ func TestConfigEnableDefaultsToFalse(t *testing.T) {
 		t.Error("disabled group got an ipset")
 	}
 
-	// Saving overwrites the file without the legacy rule "name" comments.
+	// Startup migration splits the legacy monolithic file into config.yaml + rules.yaml
+	// (dropping legacy rule "name" comments) and keeps a backup in config.yaml.bak.
+	if bak := rt.MustRun(t, "cat "+configPath+".bak"); !strings.Contains(bak, "name: r") {
+		t.Errorf("legacy backup missing original content:\n%s", bak)
+	}
 	api.Save(t)
-	saved := rt.MustRun(t, "cat "+configPath)
-	if strings.Contains(saved, "name: r") {
-		t.Errorf("legacy rule name survived save:\n%s", saved)
+	savedRules := rt.MustRun(t, "cat "+rulesPath)
+	if strings.Contains(savedRules, "name: r") {
+		t.Errorf("legacy rule name survived save:\n%s", savedRules)
+	}
+	if savedApp := rt.MustRun(t, "cat "+configPath); strings.Contains(savedApp, "groups:") {
+		t.Errorf("legacy groups section stayed in config.yaml after save:\n%s", savedApp)
 	}
 }
 
 func TestMissingConfigStartsWithDefaults(t *testing.T) {
 	StopAll(t)
-	rt.MustRun(t, "mv "+configPath+" /opt/tmp/config.bak; true")
-	t.Cleanup(func() { rt.Run("test -f /opt/tmp/config.bak && mv /opt/tmp/config.bak " + configPath) })
+	rt.MustRun(t, "mv "+configPath+" /opt/tmp/config.bak 2>/dev/null; mv "+rulesPath+" /opt/tmp/rules.bak 2>/dev/null; rm -rf "+subCacheDir+"; true")
+	t.Cleanup(func() {
+		rt.Run("test -f /opt/tmp/config.bak && mv /opt/tmp/config.bak " + configPath + "; test -f /opt/tmp/rules.bak && mv /opt/tmp/rules.bak " + rulesPath)
+	})
 	d := spawnDaemon(t)
 	if d.Exited() {
 		t.Fatal("daemon died without config")
@@ -120,9 +132,9 @@ func TestMissingConfigStartsWithDefaults(t *testing.T) {
 	if got := api.Groups(t, false); len(got) != 0 {
 		t.Errorf("default groups without config = %+v, want empty", got)
 	}
-	// First save creates the file.
+	// First save creates both files.
 	api.Save(t)
-	rt.MustRun(t, "test -s "+configPath)
+	rt.MustRun(t, "test -s "+configPath+" && test -s "+rulesPath)
 }
 
 // A graceful restart preserves non-expired DNS records in /tmp so ipsets are repopulated immediately.
@@ -176,7 +188,7 @@ func TestUnusableConfigStopsTheDaemon(t *testing.T) {
 	}
 }
 
-// SIGHUP reloads config.yaml in place without restarting the daemon; a broken file leaves the running state intact.
+// SIGHUP reloads config.yaml and rules.yaml in place without restarting the daemon; a broken file leaves the running state intact.
 func TestSIGHUPReloadsConfigAndKeepsStateOnError(t *testing.T) {
 	d := StartDaemon(t, DaemonConfig{ShowAll: true})
 	pid1 := pidOf(t)
@@ -189,7 +201,7 @@ func TestSIGHUPReloadsConfigAndKeepsStateOnError(t *testing.T) {
 	api.Save(t)
 	waitMembers(t, ipsetName(g1.ID, false), "198.51.100.76")
 
-	reloadedCfg := DaemonConfig{ShowAll: true, Groups: `  - id: aabbcc01
+	reloadedRules := DaemonConfig{ShowAll: true, Groups: `  - id: aabbcc01
     name: after-hup
     interface: ` + wan + `
     enable: true
@@ -198,8 +210,8 @@ func TestSIGHUPReloadsConfigAndKeepsStateOnError(t *testing.T) {
         type: subnet
         rule: 198.51.100.77
         enable: true
-`}.YAML()
-	rt.MustPut(t, configPath, []byte(reloadedCfg), 0o644)
+`}.RulesYAML()
+	rt.MustPut(t, rulesPath, []byte(reloadedRules), 0o644)
 	d.Signal("HUP")
 
 	WaitFor(t, 10*time.Second, "groups reloaded on SIGHUP", func() bool {
@@ -215,7 +227,7 @@ func TestSIGHUPReloadsConfigAndKeepsStateOnError(t *testing.T) {
 	}
 
 	// Broken YAML on SIGHUP must be rejected while keeping the live state and ability to save.
-	rt.MustPut(t, configPath, []byte("app: [broken yaml\n"), 0o644)
+	rt.MustPut(t, rulesPath, []byte("groups: [broken yaml\n"), 0o644)
 	d.Signal("HUP")
 	d.WaitLog(`failed to reload config`, 10*time.Second)
 	if d.Exited() || pidOf(t) != pid1 {
@@ -226,7 +238,7 @@ func TestSIGHUPReloadsConfigAndKeepsStateOnError(t *testing.T) {
 	}
 	waitMembers(t, ipsetName("aabbcc01", false), "198.51.100.77")
 	api.Save(t)
-	if saved := rt.MustRun(t, "cat "+configPath); !strings.Contains(saved, "name: after-hup") {
-		t.Errorf("Save after failed SIGHUP did not restore config.yaml:\n%s", saved)
+	if saved := rt.MustRun(t, "cat "+rulesPath); !strings.Contains(saved, "name: after-hup") {
+		t.Errorf("Save after failed SIGHUP did not restore rules.yaml:\n%s", saved)
 	}
 }

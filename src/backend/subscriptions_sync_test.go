@@ -417,3 +417,60 @@ func TestSyncUnchangedListReportsLastCheckWithoutUpdatingLastUpdate(t *testing.T
 		t.Fatalf("after auto-update timestamps = (LastCheck=%d, LastUpdate=%d), want (1700005000, 1700000000)", stored.LastCheck, stored.LastUpdate)
 	}
 }
+
+func TestSyncDueSubscriptionsZeroIntervalColdStartAndRetryBackoff(t *testing.T) {
+	fetches := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches++
+		_, _ = w.Write([]byte("cold.example.com\n"))
+	}))
+	defer server.Close()
+
+	router := &fakeRouter{broken: map[string]bool{}}
+	a := newRunningApp(t, router)
+	sub := &models.Subscription{
+		ID:        intID.ID{0x77, 0x88, 0x99, 0xaa},
+		Enable:    true,
+		Priority:  models.DefaultSubscriptionPriority,
+		Interface: "wg0",
+		URL:       server.URL,
+		Interval:  0,
+	}
+	if err := a.AddSubscription(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	router.broken["wg0"] = true
+	start := time.Unix(1800000000, 0)
+	if _, err := a.syncDueSubscriptions(context.Background(), start); err == nil {
+		t.Fatal("expected apply error on broken interface")
+	}
+	// Failed apply with interval == 0 must still back off by subscriptionRetryDelay.
+	if _, err := a.syncDueSubscriptions(context.Background(), start.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if fetches != 1 {
+		t.Fatalf("fetches during retry backoff = %d, want 1", fetches)
+	}
+
+	router.broken["wg0"] = false
+	changed, err := a.syncDueSubscriptions(context.Background(), start.Add(subscriptionRetryDelay))
+	if err != nil || !changed {
+		t.Fatalf("cold-start sync = (%v, %v), want (true, nil)", changed, err)
+	}
+	if got := a.Subscriptions()[0].Rules; len(got) != 1 || got[0].Rule != "cold.example.com" {
+		t.Fatalf("loaded rules = %#v, want [cold.example.com]", got)
+	}
+	if got := a.Subscriptions()[0].BodyHash; got == ([32]byte{}) {
+		t.Fatal("cold-start sync did not record BodyHash")
+	}
+
+	// Once rules are loaded, interval == 0 must not auto-update again.
+	changed, err = a.syncDueSubscriptions(context.Background(), start.Add(24*time.Hour))
+	if err != nil || changed {
+		t.Fatalf("repeat sync with interval=0 = (%v, %v), want (false, nil)", changed, err)
+	}
+	if fetches != 2 {
+		t.Fatalf("total fetches = %d, want 2", fetches)
+	}
+}

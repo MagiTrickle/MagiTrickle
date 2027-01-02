@@ -140,35 +140,35 @@ func TestAppMethodsAndErrorPaths(t *testing.T) {
 }
 
 func TestConfigLoadEdgeCases(t *testing.T) {
-	a := &App{}
-	dir := t.TempDir()
-
-	// Missing file returns nil (uses defaults).
-	if err := a.loadConfigFile(filepath.Join(dir, "nonexistent.yaml")); err != nil {
+	// Missing files return nil (uses defaults).
+	a := &App{stateDir: t.TempDir()}
+	if err := a.LoadConfig(); err != nil {
 		t.Fatalf("missing config = %v", err)
 	}
 
 	// Directory at config path -> open/read error or decode error.
-	if err := a.loadConfigFile(dir); err == nil {
+	dirAsFile := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dirAsFile, appConfigFileName), 0o700)
+	if err := (&App{stateDir: dirAsFile}).LoadConfig(); err == nil {
 		t.Fatal("directory config succeeded")
 	}
 
 	// Malformed YAML
-	badYAML := filepath.Join(dir, "bad.yaml")
-	_ = os.WriteFile(badYAML, []byte(":\t:\n\t[invalid"), 0o600)
-	if err := a.loadConfigFile(badYAML); err == nil {
+	badDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badDir, appConfigFileName), []byte(":\t:\n\t[invalid"), 0o600)
+	if err := (&App{stateDir: badDir}).LoadConfig(); err == nil {
 		t.Fatal("malformed YAML succeeded")
 	}
 
 	// Unsupported version
-	badVer := filepath.Join(dir, "ver.yaml")
-	_ = os.WriteFile(badVer, []byte("configVersion: \"2.0\"\n"), 0o600)
-	if err := a.loadConfigFile(badVer); !errors.Is(err, ErrConfigUnsupportedVersion) {
+	badVerDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badVerDir, appConfigFileName), []byte("configVersion: \"2.0\"\n"), 0o600)
+	if err := (&App{stateDir: badVerDir}).LoadConfig(); !errors.Is(err, ErrConfigUnsupportedVersion) {
 		t.Fatalf("unsupported version = %v", err)
 	}
 
 	// Legacy millisecond/second alignment + color normalization (bad -> #ffffff, uppercase -> lower)
-	legacyPath := filepath.Join(dir, "legacy.yaml")
+	legacyDir := t.TempDir()
 	legacyYAML := `configVersion: "0.1"
 app:
   dnsProxy:
@@ -188,8 +188,12 @@ groups:
     interface: "wg0"
     enable: true
 `
-	_ = os.WriteFile(legacyPath, []byte(legacyYAML), 0o600)
-	if err := a.loadConfigFile(legacyPath); err != nil {
+	_ = os.WriteFile(filepath.Join(legacyDir, appConfigFileName), []byte(legacyYAML), 0o600)
+	a = &App{stateDir: legacyDir}
+	if err := a.migrateLegacyConfigIfNeeded(legacyDir); err != nil {
+		t.Fatalf("migrate legacy config = %v", err)
+	}
+	if err := a.LoadConfig(); err != nil {
 		t.Fatalf("legacy config = %v", err)
 	}
 	if got := a.Config().DNSProxy.Timeout; got != 500*time.Millisecond {
@@ -205,19 +209,17 @@ groups:
 		t.Errorf("upper color = %q, want #aabbcc", got)
 	}
 
-	// Save round-trip via saveConfigFileLocked
+	// Save round-trip via split SaveConfig / LoadConfig
 	oldVer := constant.Version
 	constant.Version = "0.9.0"
 	t.Cleanup(func() { constant.Version = oldVer })
-	outPath := filepath.Join(dir, "saved.yaml")
-	a.stateMu.RLock()
-	err := a.saveConfigFileLocked(outPath)
-	a.stateMu.RUnlock()
-	if err != nil {
-		t.Fatalf("saveConfigFileLocked: %v", err)
+	saveDir := t.TempDir()
+	a.stateDir = saveDir
+	if err := a.SaveConfig(); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
 	}
-	b := &App{}
-	if err := b.loadConfigFile(outPath); err != nil || len(b.Groups()) != 2 {
+	b := &App{stateDir: saveDir}
+	if err := b.LoadConfig(); err != nil || len(b.Groups()) != 2 {
 		t.Fatalf("reload saved config: err=%v groups=%d", err, len(b.Groups()))
 	}
 

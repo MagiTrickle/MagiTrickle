@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"magitrickle/models"
+	"magitrickle/utils/intID"
 )
 
 func TestFetchListFollowsRedirects(t *testing.T) {
@@ -143,7 +147,7 @@ func TestFetchAndRefreshRespectsContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		_, _, err := FetchAndRefresh(ctx, server.URL, "", nil)
+		_, _, _, err := FetchAndRefresh(ctx, server.URL, "", nil, [32]byte{})
 		errCh <- err
 	}()
 
@@ -190,5 +194,58 @@ func TestFetchListReportsTruncatedBody(t *testing.T) {
 
 	if _, err := FetchList(server.URL, ""); err == nil {
 		t.Fatal("truncated body succeeded, want error")
+	}
+}
+
+func TestFetchAndRefreshSkipsParseOnMatchingBodyHash(t *testing.T) {
+	body := "alpha.example.com\nbeta.example.com\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+
+	// Cold fetch (zero expected hash) parses and returns SHA-256 of raw body.
+	rules, hash, changed, err := FetchAndRefresh(context.Background(), server.URL, "", nil, [32]byte{})
+	if err != nil {
+		t.Fatalf("cold FetchAndRefresh: %v", err)
+	}
+	wantHash := sha256.Sum256([]byte(body))
+	if hash != wantHash || !changed || len(rules) != 2 {
+		t.Fatalf("cold fetch = (len=%d, hash=%x, changed=%v), want (2, %x, true)", len(rules), hash, changed, wantHash)
+	}
+
+	// Matching hash skips parsing and returns the existing slice untouched.
+	sentinel := []*models.SubscriptionRule{
+		{ID: intID.ID{9, 9, 9, 9}, Rule: "kept-without-reparse.example", Type: models.RuleTypeDomain, Enable: true},
+	}
+	got, gotHash, changed, err := FetchAndRefresh(context.Background(), server.URL, "", sentinel, wantHash)
+	if err != nil {
+		t.Fatalf("unchanged FetchAndRefresh: %v", err)
+	}
+	if changed || gotHash != wantHash || len(got) != 1 || got[0] != sentinel[0] {
+		t.Fatalf("unchanged fetch did not skip parse: changed=%v hash=%x got=%+v", changed, gotHash, got)
+	}
+
+	// Changed body invalidates fast-path and parses the new content.
+	body = "alpha.example.com\ngamma.example.com\n"
+	got, gotHash, changed, err = FetchAndRefresh(context.Background(), server.URL, "", rules, wantHash)
+	if err != nil {
+		t.Fatalf("changed FetchAndRefresh: %v", err)
+	}
+	wantHash2 := sha256.Sum256([]byte(body))
+	if !changed || gotHash != wantHash2 || len(got) != 2 || got[0] != rules[0] || got[1].Rule != "gamma.example.com" {
+		t.Fatalf("changed fetch = (changed=%v, hash=%x, got=%+v)", changed, gotHash, got)
+	}
+
+	// Body larger than maxBodyHashBufBytes falls back to streaming parse while still computing full SHA-256.
+	origLimit := maxBodyHashBufBytes
+	maxBodyHashBufBytes = 16
+	t.Cleanup(func() { maxBodyHashBufBytes = origLimit })
+	got, gotHash, changed, err = FetchAndRefresh(context.Background(), server.URL, "", got, wantHash2)
+	if err != nil {
+		t.Fatalf("oversize streaming fallback: %v", err)
+	}
+	if changed || gotHash != wantHash2 || len(got) != 2 {
+		t.Fatalf("oversize streaming fallback = (changed=%v, hash=%x, len=%d), want (false, %x, 2)", changed, gotHash, len(got), wantHash2)
 	}
 }

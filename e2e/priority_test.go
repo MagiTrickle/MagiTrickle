@@ -11,7 +11,7 @@ func TestPriorityDecidesWhereTheTrafficGoes(t *testing.T) {
 	fakeIPNetwork(t)
 	SetZone(t, ZoneRecord{Name: "priority.test", Type: "A", Value: cdnAddr4})
 	// The config has no priorities, like one saved by an older version.
-	StartDaemon(t, DaemonConfig{ShowAll: true, Subscriptions: `  - id: 5ab5c000
+	StartDaemonRaw(t, DaemonConfig{ShowAll: true, Subscriptions: `  - id: 5ab5c000
     name: block
     interface: blackhole
     enable: true
@@ -22,7 +22,7 @@ func TestPriorityDecidesWhereTheTrafficGoes(t *testing.T) {
         rule: 203.0.113.0/24
         type: subnet
         enable: true
-`})
+`}.YAML())
 	group := vpnGroup(t, "vpn", "domain", "priority.test")
 	addr := one(t, "priority.test", "A")
 	sub := api.Subscriptions(t)[0]

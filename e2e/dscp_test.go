@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,26 +9,17 @@ import (
 // DSCP routing: packets marked with a configured DSCP value take the group's tunnel without DNS/ipset matching,
 // while unmarked packets and router-local traffic keep their normal paths.
 
-func askCDNWithDSCP(addr string, dscp int) string {
-	client := "198.18.1.2"
-	if strings.Contains(addr, ":") {
-		client = "2001:db8:1::2"
-	}
-	out, err := rt.Run(fmt.Sprintf("/opt/tmp/helper ask mtlan1 mtlan0 %s %s 15 %d", client, addr, dscp))
-	if err != nil {
-		return strings.TrimSpace("no answer " + out)
-	}
-	return strings.TrimSpace(out)
-}
+func askCDNWithDSCP(addr string, dscp int) string { return askPeer(addr, dscp) }
 
 func expectDSCPPath(t *testing.T, what, addr string, dscp int, server string) {
 	t.Helper()
 	if got := askCDNWithDSCP(addr, dscp); got != answerOf(server, addr) {
+		ipv6 := strings.Contains(addr, ":")
 		t.Errorf("%s (dscp=%d) via %s: got %q, want %q\nmangle:\n%s\nfilter:\n%s\nnat:\n%s",
 			what, dscp, addr, got, answerOf(server, addr),
-			strings.Join(mtRules(t, "mangle", false), "\n"),
-			strings.Join(mtRules(t, "filter", false), "\n"),
-			strings.Join(mtRules(t, "nat", false), "\n"))
+			strings.Join(mtRules(t, "mangle", ipv6), "\n"),
+			strings.Join(mtRules(t, "filter", ipv6), "\n"),
+			strings.Join(mtRules(t, "nat", ipv6), "\n"))
 	}
 }
 

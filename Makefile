@@ -255,6 +255,10 @@ prepare_files: build
 	$(if $(filter entware,$(PLATFORM)), $(call _copy_files,./files/entware))
 	$(if $(filter entware,$(PLATFORM)), $(if $(filter %_kn,$(TARGET)), $(call _copy_files,./files/entware_kn)))
 	$(if $(filter openwrt,$(PLATFORM)), $(call _copy_files,./files/openwrt))
+	# Strip CRLF from packaged text files when built from a Windows checkout.
+	for d in "$(IPK_CONTROL_DIR)" "$(APK_DIR)" "$(ETC_DIR)" "$(LIB_DIR)" "$(STATE_DIR)"; do \
+		if [ -d "$$d" ]; then find "$$d" -type f -exec sed -i 's/\r$$//' {} +; fi; \
+	done
 
 $(BUILD_KEY_APK_SEC):
 	openssl ecparam -name prime256v1 -genkey -noout -out $(BUILD_KEY_APK_SEC)

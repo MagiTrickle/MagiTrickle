@@ -25,7 +25,7 @@ func TestRefreshRulesPreservesExistingOverrides(t *testing.T) {
 		},
 	}
 
-	refreshed, _, err := parseAndRefresh(strings.NewReader("example.com\nsub.example.net\n"), existing)
+	refreshed, _, err := parseAndRefresh(strings.NewReader("example.com\nsub.example.net\n"), existing, nil)
 	if err != nil {
 		t.Fatalf("parseAndRefresh: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestPlanRefreshReusesUnchangedRulesAndHandlesLineEndings(t *testing.T) {
 	existing := []*models.SubscriptionRule{first, second}
 
 	// Reordered with mixed \r and \r\n endings: unchanged content must report changed=false and reuse pointers.
-	refreshed, changed, err := parseAndRefresh(strings.NewReader("192.168.1.0/24\r1password.com\r\n"), existing)
+	refreshed, changed, err := parseAndRefresh(strings.NewReader("192.168.1.0/24\r1password.com\r\n"), existing, nil)
 	if err != nil {
 		t.Fatalf("parseAndRefresh: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestPlanRefreshReusesUnchangedRulesAndHandlesLineEndings(t *testing.T) {
 	}
 
 	// Adding a new rule keeps existing pointers and assigns a fresh non-zero unique ID to the new rule.
-	refreshed, changed, err = parseAndRefresh(strings.NewReader("new.example.com\n1password.com\n192.168.1.0/24\n"), existing)
+	refreshed, changed, err = parseAndRefresh(strings.NewReader("new.example.com\n1password.com\n192.168.1.0/24\n"), existing, nil)
 	if err != nil {
 		t.Fatalf("parseAndRefresh: %v", err)
 	}
