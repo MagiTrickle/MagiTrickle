@@ -159,6 +159,40 @@ func TestFetchAndRefreshRespectsContextCancel(t *testing.T) {
 	}
 }
 
+func TestFetchRejectsHTMLAndBinaryResponses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/html":
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body>404</body></html>"))
+		case "/bom-html":
+			_, _ = w.Write([]byte("\xef\xbb\xbf  \n<html>github page</html>"))
+		case "/binary":
+			_, _ = w.Write([]byte("example.com\n\x00binary"))
+		case "/bom-ok":
+			_, _ = w.Write([]byte("\xef\xbb\xbfexample.com\n"))
+		}
+	}))
+	defer server.Close()
+
+	for _, path := range []string{"/html", "/bom-html"} {
+		if _, err := FetchList(server.URL+path, ""); !errors.Is(err, ErrHTMLResponse) {
+			t.Errorf("FetchList(%s) err = %v, want ErrHTMLResponse", path, err)
+		}
+		if _, _, err := FetchAndRefresh(context.Background(), server.URL+path, "", nil); !errors.Is(err, ErrHTMLResponse) {
+			t.Errorf("FetchAndRefresh(%s) err = %v, want ErrHTMLResponse", path, err)
+		}
+	}
+	if _, err := FetchList(server.URL+"/binary", ""); !errors.Is(err, ErrBinaryResponse) {
+		t.Errorf("FetchList(/binary) err = %v, want ErrBinaryResponse", err)
+	}
+	if _, _, err := FetchAndRefresh(context.Background(), server.URL+"/binary", "", nil); !errors.Is(err, ErrBinaryResponse) {
+		t.Errorf("FetchAndRefresh(/binary) err = %v, want ErrBinaryResponse", err)
+	}
+	if _, err := FetchList(server.URL+"/bom-ok", ""); err != nil {
+		t.Errorf("FetchList(/bom-ok) unexpected err = %v", err)
+	}
+}
+
 func TestFetchListRejectsUnsupportedRedirectScheme(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "ftp://example.com/list.txt")

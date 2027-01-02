@@ -113,8 +113,8 @@ func TestSyncDueSubscriptionsRetriesFailedApplyAfterDelay(t *testing.T) {
 		t.Fatalf("failed update was not rolled back: rule %q, LastCheck %d", stored.Rules[0].Rule, stored.LastCheck)
 	}
 
-	// Через минуту — рано: не скачиваем заново.
-	if _, err := a.syncDueSubscriptions(context.Background(), start.Add(time.Minute)); err != nil {
+	// Через полминуты — рано: не скачиваем заново.
+	if _, err := a.syncDueSubscriptions(context.Background(), start.Add(30*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if fetches != 1 {
@@ -123,7 +123,7 @@ func TestSyncDueSubscriptionsRetriesFailedApplyAfterDelay(t *testing.T) {
 
 	// Через задержку повтора (а не через сутки интервала) — пробуем снова.
 	router.broken["wg0"] = false
-	changed, err := a.syncDueSubscriptions(context.Background(), start.Add(subscriptionRetryDelay))
+	changed, err := a.syncDueSubscriptions(context.Background(), start.Add(subscriptionRetryBase))
 	if err != nil || !changed {
 		t.Fatalf("retry after the delay: changed %v, err %v", changed, err)
 	}
@@ -415,5 +415,68 @@ func TestSyncUnchangedListReportsLastCheckWithoutUpdatingLastUpdate(t *testing.T
 	stored = a.Subscriptions()[0]
 	if stored.LastCheck != 1700005000 || stored.LastUpdate != 1700000000 || stored.CheckedAt() != 1700005000 {
 		t.Fatalf("after auto-update timestamps = (LastCheck=%d, LastUpdate=%d), want (1700005000, 1700000000)", stored.LastCheck, stored.LastUpdate)
+	}
+}
+
+func TestSyncDueSubscriptionsExponentialBackoff(t *testing.T) {
+	failFetch := true
+	fetches := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches++
+		if failFetch {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte("recovered.example.com\n"))
+	}))
+	defer server.Close()
+
+	a := newRunningApp(t, &fakeRouter{broken: map[string]bool{}})
+	sub := dueSubscription(1, "wg0", server.URL)
+	sub.Interval = 24 * 3600
+	if err := a.AddSubscription(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(1800000000, 0)
+	wantDelays := []time.Duration{
+		time.Minute,
+		2 * time.Minute,
+		4 * time.Minute,
+		8 * time.Minute,
+		16 * time.Minute,
+		32 * time.Minute,
+		time.Hour,
+		time.Hour, // capped at subscriptionRetryMax
+	}
+
+	for i, wantDelay := range wantDelays {
+		if _, err := a.syncDueSubscriptions(context.Background(), now); err != nil {
+			t.Fatalf("failure %d: unexpected err %v", i+1, err)
+		}
+		if fetches != i+1 {
+			t.Fatalf("failure %d: fetches = %d, want %d", i+1, fetches, i+1)
+		}
+		// One second before backoff expires: must skip fetch.
+		if _, err := a.syncDueSubscriptions(context.Background(), now.Add(wantDelay-time.Second)); err != nil {
+			t.Fatalf("before backoff %d: %v", i+1, err)
+		}
+		if fetches != i+1 {
+			t.Fatalf("fetched early during %v backoff (step %d)", wantDelay, i+1)
+		}
+		now = now.Add(wantDelay)
+	}
+
+	// Recovery resets backoff counter back to base delay on a subsequent failure.
+	failFetch = false
+	changed, err := a.syncDueSubscriptions(context.Background(), now)
+	if err != nil || !changed {
+		t.Fatalf("recovery sync = (%v, %v), want (true, nil)", changed, err)
+	}
+	if _, hasRetry := a.subscriptionRetry[sub.ID]; hasRetry {
+		t.Fatal("retry state was not cleared after successful sync")
+	}
+	if got := subscriptionRetryDelayFor(5, 90); got != 90*time.Second {
+		t.Fatalf("subscriptionRetryDelayFor(5, 90) = %v, want 90s cap", got)
 	}
 }

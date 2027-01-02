@@ -807,7 +807,7 @@ func TestSubscriptionAutoUpdateTickerAndRetrySchedule(t *testing.T) {
 	// Subscription deleted/changed mid-fetch in syncDueSubscriptions is skipped gracefully.
 	fcr.failOnCommit = false
 	a.stateMu.Lock()
-	a.subscriptionRetryAt = nil
+	a.subscriptionRetry = nil
 	a.stateMu.Unlock()
 	started := make(chan struct{})
 	cont := make(chan struct{})
@@ -867,7 +867,7 @@ func TestSubscriptionAutoUpdateTickerAndRetrySchedule(t *testing.T) {
 	defer delSrv.Close()
 
 	a.stateMu.Lock()
-	a.subscriptionRetryAt = map[intID.ID]time.Time{}
+	a.subscriptionRetry = map[intID.ID]subscriptionRetryState{}
 	a.subscriptions = []*models.Subscription{
 		{ID: sid3, Name: "notdue", Interface: "wg0", Enable: false, URL: delSrv.URL, Interval: 60, Priority: models.DefaultSubscriptionPriority},
 		{ID: sid, Name: "deleted", Interface: "wg0", Enable: true, URL: delSrv.URL + "/del", Interval: 60, Priority: models.DefaultSubscriptionPriority},
@@ -898,7 +898,7 @@ func TestSubscriptionAutoUpdateTickerAndRetrySchedule(t *testing.T) {
 	a.subscriptions = []*models.Subscription{{
 		ID: sid, Name: "tickererr", Interface: "wg0", Enable: true, URL: srv.URL, Interval: 60, Priority: models.DefaultSubscriptionPriority,
 	}}
-	a.subscriptionRetryAt = map[intID.ID]time.Time{sid: time.Now().Add(8 * time.Millisecond)}
+	a.subscriptionRetry = map[intID.ID]subscriptionRetryState{sid: {until: time.Now().Add(8 * time.Millisecond), failures: 1}}
 	a.stateMu.Unlock()
 	tCtx, tCancel := context.WithCancel(context.Background())
 	tDone := make(chan struct{})

@@ -3,10 +3,23 @@ package subscriptions
 import (
 	"net/netip"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/dlclark/regexp2"
 )
+
+const regexValidateTimeout = 50 * time.Millisecond
+
+// regexCanaries are unrelated synthetic inputs that a valid domain regex must
+// not match; matching any of them (or timing out) indicates a catch-all or
+// catastrophic pattern.
+var regexCanaries = []string{
+	"",
+	"a",
+	"qx7vnb2mkl.invalid",
+	"p4q8r2s6.z9y8x7w6v5.invalid",
+}
 
 func isDomainChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'
@@ -112,8 +125,18 @@ func isValidRegex(pattern string) bool {
 	if pattern[len(pattern)-1] == '|' {
 		return false
 	}
-	re, err := regexp2.Compile(pattern, 0)
-	return err == nil && re != nil
+	re, err := regexp2.Compile(pattern, regexp2.IgnoreCase)
+	if err != nil || re == nil {
+		return false
+	}
+	re.MatchTimeout = regexValidateTimeout
+	for _, canary := range regexCanaries {
+		matched, err := re.MatchString(canary)
+		if err != nil || matched {
+			return false
+		}
+	}
+	return true
 }
 
 func toInt(s string) int {
