@@ -53,6 +53,14 @@ func (ipt *IPTables) HasTable(table string) bool {
 	return len(ipt.rules[table]) > 0
 }
 
+// HasChain reports whether chain is registered in table.
+func (ipt *IPTables) HasChain(table, chain string) bool {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+
+	return ipt.rules[table] != nil && ipt.rules[table][chain] != nil
+}
+
 func (ipt *IPTables) RegisterChainDelete(table, chainName string) error {
 	ipt.sync.Lock()
 	defer ipt.sync.Unlock()
@@ -292,6 +300,44 @@ func (ipt *IPTables) AppendLive(table, chainName string, rules [][]string) error
 	log.Debug().Err(err).Str("chain", chainName).Msg("failed to append rules, committing the whole state")
 	if err := ipt.commitLocked(); err != nil {
 		override.truncate(len(rules))
+		return err
+	}
+	return nil
+}
+
+// ReplaceLive целиком заменяет содержимое цепочки, заданной SetChain, без iptables-save и сверки всех таблиц.
+// При ошибке откатывается на полный Commit; если и он не удался, возвращает прежнее состояние цепочки.
+func (ipt *IPTables) ReplaceLive(table, chainName string, rules [][]string) error {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+
+	prev, ok := ipt.rules[table][chainName].(*chainOverride)
+	if !ok {
+		return ErrChainNotInitialized
+	}
+
+	next := &chainOverride{rules: make([]Rule, len(rules))}
+	buf := new(bytes.Buffer)
+	// Не пишем :<chain> - [0:0]: если цепочку снесли извне (например, NDM),
+	// -F должен вернуть ошибку и запустить commitLocked для восстановления переходов.
+	fmt.Fprintf(buf, "*%s\n-F %s\n", table, chainName)
+	for i, args := range rules {
+		rule := ruleFromStrings(args)
+		next.rules[i] = rule
+		fmt.Fprintf(buf, "-A %s ", chainName)
+		ruleWriteTo(buf, rule)
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("COMMIT\n")
+
+	ipt.rules[table][chainName] = next
+	err := ipt.executable.Restore(buf.Bytes())
+	if err == nil {
+		return nil
+	}
+	log.Debug().Err(err).Str("chain", chainName).Msg("failed to replace chain, committing the whole state")
+	if err := ipt.commitLocked(); err != nil {
+		ipt.rules[table][chainName] = prev
 		return err
 	}
 	return nil
